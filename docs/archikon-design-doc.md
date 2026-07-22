@@ -26,6 +26,15 @@
 
 Вшито из рецензий: retry на WORM (§5.3), два сканера (§5.2), LOCKED vs RECOVERY (§6), GFS не ретроактивно (§5.4).
 
+## 0.1 Правки от реализации
+
+| Версия | Что | Почему |
+|--------|-----|--------|
+| 1.1 | `ValidateRestorability` и `Restore` принимают `ConnectionInfo` | Обе операции выполняет СУБД, а не файл: `RESTORE VERIFYONLY` и `RESTORE DATABASE` — команды сервера. Из одного артефакта координату не вывести, а знает её только ядро. Без этого реализация `mssql_native` не выражается в контракте |
+| 1.1 | `R_RecoveryPoints.artifact_removed_at` | Операционная метка ротации (не третье состояние точки): повторный проход не дёргает `delete` по вычищенным ключам, а провалившееся удаление ретраится само |
+| 1.1 | `R_Policies.naming_template` | Поле шаблона именования из naming §8 отсутствовало в DDL |
+| 1.1 | `R_ExclusionMasks` | Журнал намерений оперирует сущностью `Mask`, таблицы проекции под неё не было (инв. 14: хранится правило, «исключён» вычисляется) |
+
 ---
 
 ## 1. Физическая схема (SQLite DDL)
@@ -487,11 +496,13 @@ type MethodStrategy interface {
     Produce(ctx context.Context, conn ConnectionInfo, target ProduceTarget) (ProduceResult, error)
 
     // Deep-проверка. Артефакт даёт ядро: поток ИЛИ путь (если VerifyRequiresFile).
-    ValidateRestorability(ctx context.Context, artifact ArtifactSource) (bool, error)
+    // conn — v1.1: проверку выполняет СУБД, а не файл сам по себе
+    // (RESTORE VERIFYONLY — операция сервера), координату знает только ядро.
+    ValidateRestorability(ctx context.Context, conn ConnectionInfo, artifact ArtifactSource) (bool, error)
 
     // Одношаговый (цепочек нет → нет finalStep/NORECOVERY).
-    // Возвращает СЫРЬЁ, не тип события.
-    Restore(ctx context.Context, artifact ArtifactSource, target string, mode string) (RestoreEvidence, error)
+    // Возвращает СЫРЬЁ, не тип события. conn — координата ЦЕЛИ (v1.1).
+    Restore(ctx context.Context, conn ConnectionInfo, artifact ArtifactSource, target string, mode string) (RestoreEvidence, error)
 
     // Зовутся и из цикла скана, не только из backup/restore
     ReadLineage(ctx context.Context, conn ConnectionInfo) (string, error)

@@ -28,10 +28,10 @@ func (f *fakeMethod) Estimate(context.Context, sdk.ConnectionInfo) (sdk.Estimate
 func (f *fakeMethod) Produce(context.Context, sdk.ConnectionInfo, sdk.ProduceTarget) (sdk.ProduceResult, error) {
 	return sdk.ProduceResult{}, nil
 }
-func (f *fakeMethod) ValidateRestorability(context.Context, sdk.ArtifactSource) (bool, error) {
+func (f *fakeMethod) ValidateRestorability(context.Context, sdk.ConnectionInfo, sdk.ArtifactSource) (bool, error) {
 	return true, nil
 }
-func (f *fakeMethod) Restore(context.Context, sdk.ArtifactSource, string, string) (sdk.RestoreEvidence, error) {
+func (f *fakeMethod) Restore(context.Context, sdk.ConnectionInfo, sdk.ArtifactSource, string, string) (sdk.RestoreEvidence, error) {
 	return sdk.RestoreEvidence{}, nil
 }
 func (f *fakeMethod) ReadLineage(context.Context, sdk.ConnectionInfo) (string, error) { return "", nil }

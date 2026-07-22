@@ -122,11 +122,15 @@ type MethodStrategy interface {
 	// Снять полную копию в поток или путь, данный ядром.
 	Produce(ctx context.Context, conn ConnectionInfo, target ProduceTarget) (ProduceResult, error)
 
-	// Deep-проверка восстановимости. Артефакт даёт ядро; в хранилище стратегия не ходит.
-	ValidateRestorability(ctx context.Context, artifact ArtifactSource) (bool, error)
+	// Deep-проверка восстановимости. Артефакт даёт ядро; в хранилище стратегия
+	// не ходит. Координата нужна потому, что проверку выполняет СУБД, а не файл
+	// сам по себе: RESTORE VERIFYONLY — команда сервера, и знает, к какому
+	// серверу идти, только ядро.
+	ValidateRestorability(ctx context.Context, conn ConnectionInfo, artifact ArtifactSource) (bool, error)
 
 	// Одношаговый restore (цепочек нет). Возвращает сырьё, не тип события.
-	Restore(ctx context.Context, artifact ArtifactSource, target string, mode string) (RestoreEvidence, error)
+	// conn — координата ЦЕЛИ восстановления, она же может отличаться от исходной.
+	Restore(ctx context.Context, conn ConnectionInfo, artifact ArtifactSource, target string, mode string) (RestoreEvidence, error)
 
 	// Зовутся и из цикла скана, не только из backup/restore.
 	ReadLineage(ctx context.Context, conn ConnectionInfo) (string, error)
