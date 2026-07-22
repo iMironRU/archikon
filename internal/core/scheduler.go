@@ -1,0 +1,378 @@
+package core
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"time"
+
+	"github.com/robfig/cron/v3"
+
+	"github.com/archikon/archikon/internal/fsutil"
+	"github.com/archikon/archikon/pkg/sdk"
+)
+
+// MethodResolver подбирает реализацию под движок источника и класс метода
+// из политики. Ядро не знает, какие реализации существуют (§8.5).
+type MethodResolver func(engine, methodClass string) (sdk.MethodStrategy, string, error)
+
+// ConnectionResolver собирает подключение к источнику вместе с кредами.
+// Секреты достаёт вызывающий: планировщику они не нужны в открытом виде
+// дольше одной задачи.
+type ConnectionResolver func(ctx context.Context, src ProtectedSource) (sdk.ConnectionInfo, error)
+
+// ProtectedSource — источник под защитой вместе с активной версией политики.
+type ProtectedSource struct {
+	NativeID     string
+	Name         string
+	Engine       string
+	Status       string
+	Coordinate   string
+	Lineage      string
+	DataCategory string
+
+	PolicyID       string
+	PolicyVersion  int
+	PolicyName     string
+	MethodClass    string
+	CronSchedule   string
+	Timezone       string
+	GFS            GFS
+	NamingTemplate string
+	Encrypt        bool
+	Destinations   []string
+
+	LastSuccessAt sql.NullTime
+	PolicyCreated time.Time
+}
+
+// Scheduler — периодический тик: снять что положено, вычистить что истекло,
+// пожаловаться на то, чего нет.
+type Scheduler struct {
+	DB           *sql.DB
+	Keyring      Keyring
+	Destinations Destinations
+	Methods      MethodResolver
+	Connections  ConnectionResolver
+	StagingDir   string
+
+	// RPO — через сколько без успешной копии поднимать алерт. Проверка идёт
+	// по состоянию, а не по событию (§11.5): она ловит и тишину — сломанное
+	// расписание, снятую политику, лежавший инстанс.
+	RPO time.Duration
+
+	// Now подменяется в тестах; в бою — time.Now.
+	Now func() time.Time
+}
+
+// TickReport — что случилось за проход.
+type TickReport struct {
+	Started   []string // источники, по которым запущены задачи
+	Skipped   []string // заняты семафором или не подошло время
+	Failed    map[string]error
+	Rotation  SweepReport
+	RPOAlerts []string
+}
+
+// DefaultRPO — двое суток без копии уже стоит объяснить.
+const DefaultRPO = 48 * time.Hour
+
+// Tick — один проход планировщика.
+//
+// Задачи запускаются последовательно: параллельная заливка нескольких баз
+// делит один канал и одно место на назначении, а семафор всё равно разрешает
+// по одной задаче на источник (инв. 22).
+//
+// TODO(открытый вопрос, мастер §15): оркестрация — по одной или параллельно,
+// backup window.
+func (s *Scheduler) Tick(ctx context.Context) (TickReport, error) {
+	report := TickReport{Failed: map[string]error{}}
+	now := s.now()
+
+	sources, err := LoadProtectedSources(ctx, s.DB)
+	if err != nil {
+		return report, err
+	}
+
+	for _, src := range sources {
+		// Автопауза: пока источник не OK, бэкапить нечего и незачем.
+		// Про причину (пропал, degraded) сообщает сканер — планировщик молчит,
+		// чтобы не удваивать шум.
+		if src.Status != "OK" {
+			report.Skipped = append(report.Skipped, src.NativeID)
+			continue
+		}
+
+		due, err := IsDue(src, now)
+		if err != nil {
+			report.Failed[src.NativeID] = err
+			continue
+		}
+		if !due {
+			report.Skipped = append(report.Skipped, src.NativeID)
+			continue
+		}
+
+		if err := s.runOne(ctx, src); err != nil {
+			if errors.Is(err, ErrTaskAlreadyRunning) {
+				// Предыдущая задача ещё идёт — это норма для долгой базы,
+				// а не повод для алерта.
+				report.Skipped = append(report.Skipped, src.NativeID)
+				continue
+			}
+			report.Failed[src.NativeID] = err
+			continue
+		}
+		report.Started = append(report.Started, src.NativeID)
+	}
+
+	// Алерт на отсутствие, а не только на падение (§11.5).
+	rpoAlerts, err := s.checkRPO(ctx, sources, now)
+	if err != nil {
+		return report, err
+	}
+	report.RPOAlerts = rpoAlerts
+
+	sweep, err := Sweep(ctx, s.DB, s.Destinations)
+	if err != nil {
+		return report, err
+	}
+	report.Rotation = sweep
+
+	return report, nil
+}
+
+func (s *Scheduler) runOne(ctx context.Context, src ProtectedSource) error {
+	if len(src.Destinations) == 0 {
+		return fmt.Errorf("у политики %s нет назначений", src.PolicyID)
+	}
+	// MVP: первое назначение политики. Несколько назначений — это несколько
+	// точек на одну задачу, отдельное решение по модели.
+	destinationID := src.Destinations[0]
+
+	storage, storageCreds, err := s.Destinations.For(ctx, destinationID)
+	if err != nil {
+		return err
+	}
+	method, methodName, err := s.Methods(src.Engine, src.MethodClass)
+	if err != nil {
+		return err
+	}
+	conn, err := s.Connections(ctx, src)
+	if err != nil {
+		return err
+	}
+
+	stagingFree, _, err := fsutil.Free(s.StagingDir)
+	if err != nil {
+		return fmt.Errorf("узнать место под staging: %w", err)
+	}
+
+	_, err = RunBackup(ctx, s.DB, s.Keyring, BackupRequest{
+		SourceRef:      src.NativeID,
+		SourceName:     src.Name,
+		Engine:         src.Engine,
+		Lineage:        src.Lineage,
+		Coordinate:     src.Coordinate,
+		DataCategory:   src.DataCategory,
+		PolicyID:       src.PolicyID,
+		PolicyVersion:  src.PolicyVersion,
+		PolicyName:     src.PolicyName,
+		MethodName:     methodName,
+		Method:         method,
+		Storage:        storage,
+		Conn:           conn,
+		DestinationID:  destinationID,
+		StorageCreds:   storageCreds,
+		NamingTemplate: src.NamingTemplate,
+		StagingDir:     s.StagingDir,
+		StagingFree:    stagingFree,
+		GFS:            src.GFS,
+		Timezone:       src.Timezone,
+		Encrypt:        src.Encrypt,
+	})
+	if err != nil {
+		if errors.Is(err, ErrTaskAlreadyRunning) {
+			return err
+		}
+		alertType := AlertBackupFailed
+		if errors.Is(err, ErrNoSpaceAtDest) || errors.Is(err, ErrNoSpaceForStaging) ||
+			errors.Is(err, ErrSourceUnavailable) {
+			alertType = AlertPreflightRefused
+		}
+		_ = Raise(ctx, s.DB, Alert{
+			Class:    sdk.ClassOperational,
+			Type:     alertType,
+			Severity: sdk.SeverityHigh,
+			SourceID: src.NativeID,
+			Payload:  map[string]any{"reason": err.Error(), "policy": src.PolicyID},
+		})
+		return err
+	}
+	return nil
+}
+
+// checkRPO ловит тишину: копии нет, а должна быть.
+func (s *Scheduler) checkRPO(ctx context.Context, sources []ProtectedSource, now time.Time) ([]string, error) {
+	threshold := s.RPO
+	if threshold <= 0 {
+		threshold = DefaultRPO
+	}
+
+	var raised []string
+	for _, src := range sources {
+		// Отсчёт от первой копии, а не от появления источника: только что
+		// взятая под защиту база ещё не «просрочена».
+		last := src.PolicyCreated
+		if src.LastSuccessAt.Valid {
+			last = src.LastSuccessAt.Time
+		}
+		age := now.Sub(last)
+		if age < threshold {
+			continue
+		}
+
+		// Гасить нельзя одним фактом наличия алерта: пока не бэкапится,
+		// напоминать надо — но раз в сутки, а не каждый тик.
+		if err := RaiseOnce(ctx, s.DB, Alert{
+			Class:    sdk.ClassOperational,
+			Type:     AlertNoBackupForDays,
+			Severity: sdk.SeverityHigh,
+			SourceID: src.NativeID,
+			Payload: map[string]any{
+				"часов_без_копии": int(age.Hours()),
+				"статус":          src.Status,
+				"была_ли_копия":   src.LastSuccessAt.Valid,
+			},
+		}, 24*time.Hour); err != nil {
+			return raised, err
+		}
+		raised = append(raised, src.NativeID)
+	}
+	return raised, nil
+}
+
+func (s *Scheduler) now() time.Time {
+	if s.Now != nil {
+		return s.Now()
+	}
+	return time.Now()
+}
+
+// IsDue — пора ли снимать копию.
+//
+// Точка отсчёта — последняя успешная копия; если её не было, то момент, когда
+// источник взяли под защиту. Пропущенные за простой инстанса слоты не
+// отрабатываются пачкой: копия одна, и она свежая — вчерашние слоты уже
+// бессмысленны.
+func IsDue(src ProtectedSource, now time.Time) (bool, error) {
+	loc, err := time.LoadLocation(orUTC(src.Timezone))
+	if err != nil {
+		return false, fmt.Errorf("часовой пояс политики %q: %w", src.Timezone, err)
+	}
+	schedule, err := cron.ParseStandard(src.CronSchedule)
+	if err != nil {
+		return false, fmt.Errorf("расписание политики %q: %w", src.CronSchedule, err)
+	}
+
+	anchor := src.PolicyCreated
+	if src.LastSuccessAt.Valid {
+		anchor = src.LastSuccessAt.Time
+	}
+	next := schedule.Next(anchor.In(loc))
+	return !next.After(now.In(loc)), nil
+}
+
+// LoadProtectedSources собирает источники с активной версией политики.
+func LoadProtectedSources(ctx context.Context, db *sql.DB) ([]ProtectedSource, error) {
+	rows, err := db.QueryContext(ctx,
+		`SELECT s.native_id, s.name, s.engine, s.status, s.normalized_coordinate,
+		        COALESCE(s.lineage_fingerprint, s.native_id), s.data_category,
+		        p.id, p.version, p.name, p.method_class, p.cron_schedule, p.timezone,
+		        p.retention_preset, p.retention_gfs, p.naming_template,
+		        p.encryption_enabled, p.destinations_json, p.created_at,
+		        (SELECT MAX(t.end_time) FROM D_BackupTasks t
+		          WHERE t.source_ref = s.native_id AND t.status = 'SUCCESS')
+		   FROM R_Sources s
+		   JOIN R_Policies p
+		     ON p.id = s.active_policy_id AND p.version = s.active_policy_version
+		  WHERE p.is_active = 1`)
+	if err != nil {
+		return nil, fmt.Errorf("прочитать защищаемые источники: %w", err)
+	}
+	defer rows.Close()
+
+	var out []ProtectedSource
+	for rows.Next() {
+		var (
+			src        ProtectedSource
+			preset     string
+			rawGFS     string
+			rawDests   string
+			encryption int
+			// Агрегат MAX() драйвер отдаёт строкой, а не временем: разбираем сами.
+			lastSuccess sql.NullString
+		)
+		if err := rows.Scan(
+			&src.NativeID, &src.Name, &src.Engine, &src.Status, &src.Coordinate,
+			&src.Lineage, &src.DataCategory,
+			&src.PolicyID, &src.PolicyVersion, &src.PolicyName, &src.MethodClass,
+			&src.CronSchedule, &src.Timezone, &preset, &rawGFS, &src.NamingTemplate,
+			&encryption, &rawDests, &src.PolicyCreated, &lastSuccess,
+		); err != nil {
+			return nil, fmt.Errorf("разобрать защищаемый источник: %w", err)
+		}
+
+		gfs, err := retentionOf(preset, rawGFS)
+		if err != nil {
+			return nil, fmt.Errorf("источник %s: %w", src.NativeID, err)
+		}
+		src.GFS = gfs
+		src.Encrypt = encryption == 1
+		if lastSuccess.Valid {
+			at, err := parseSQLiteTime(lastSuccess.String)
+			if err != nil {
+				return nil, fmt.Errorf("источник %s: %w", src.NativeID, err)
+			}
+			src.LastSuccessAt = sql.NullTime{Time: at, Valid: true}
+		}
+		if err := json.Unmarshal([]byte(rawDests), &src.Destinations); err != nil {
+			return nil, fmt.Errorf("разобрать назначения политики %s: %w", src.PolicyID, err)
+		}
+		out = append(out, src)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("прочитать защищаемые источники: %w", err)
+	}
+	return out, nil
+}
+
+// parseSQLiteTime разбирает время, пришедшее из агрегата: драйвер сам
+// конвертирует только колонки, у которых объявлен тип.
+func parseSQLiteTime(raw string) (time.Time, error) {
+	for _, layout := range []string{
+		"2006-01-02 15:04:05.999999999-07:00",
+		"2006-01-02 15:04:05",
+		time.RFC3339Nano,
+	} {
+		if at, err := time.Parse(layout, raw); err == nil {
+			return at.UTC(), nil
+		}
+	}
+	return time.Time{}, fmt.Errorf("не разобрать время %q", raw)
+}
+
+// retentionOf: у именованного пресета схема фиксирована, «своя» читается из
+// политики. Пресет главнее — иначе схема и её имя могли бы разъехаться.
+func retentionOf(preset, rawGFS string) (GFS, error) {
+	if preset != "CUSTOM" {
+		return PresetByName(preset)
+	}
+	var gfs GFS
+	if err := json.Unmarshal([]byte(rawGFS), &gfs); err != nil {
+		return GFS{}, fmt.Errorf("разобрать свою схему retention: %w", err)
+	}
+	return gfs, nil
+}

@@ -21,6 +21,7 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/archikon/archikon/internal/fsutil"
 	"github.com/archikon/archikon/pkg/sdk"
 )
 
@@ -228,7 +229,7 @@ func (p *Plugin) CheckIntegrity(_ context.Context, key string, expectedSize int6
 // CheckQuota — свободное и общее место тома. На нём стоит pre-flight (§5.1)
 // и фоновый мониторинг: предупредить до того, как упрётся.
 func (p *Plugin) CheckQuota(_ context.Context, _ []byte) (free, total int64, err error) {
-	return diskUsage(p.BaseDir)
+	return fsutil.Free(p.BaseDir)
 }
 
 // resolve превращает ключ в путь внутри BaseDir и не выпускает наружу.

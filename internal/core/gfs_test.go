@@ -109,6 +109,21 @@ func TestSlotsUseePolicyTimezone(t *testing.T) {
 	}
 }
 
+// Окно считается в копиях, а не в календаре: «12 месячных» — это двенадцать
+// последних месячных копий, даже если между ними были простои. Иначе после
+// перерыва в защите старые копии посыпались бы разом.
+func TestWindowCountsSlotsNotCalendar(t *testing.T) {
+	pts := []Point{
+		{ID: "позапрошлый-год", CreatedAt: time.Date(2024, 1, 5, 3, 0, 0, 0, time.UTC)},
+		{ID: "свежая", CreatedAt: time.Date(2026, 7, 14, 3, 0, 0, 0, time.UTC)},
+	}
+	flags := ComputeKeepFlags(pts, GFS{Monthly: 12}, time.UTC)
+
+	if !flags["позапрошлый-год"].Monthly {
+		t.Fatal("копия выпала из окна по календарю, хотя месячных копий всего две")
+	}
+}
+
 func TestZeroWindowKeepsNothing(t *testing.T) {
 	pts := points(at(10, 3), at(11, 3))
 	flags := ComputeKeepFlags(pts, GFS{}, time.UTC)

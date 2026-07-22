@@ -1,6 +1,8 @@
 //go:build windows
 
-package local
+// Package fsutil — тонкие обёртки над файловой системой, нужные и ядру, и
+// плагинам: место на томе спрашивает и pre-flight, и check_quota.
+package fsutil
 
 import (
 	"fmt"
@@ -8,10 +10,10 @@ import (
 	"golang.org/x/sys/windows"
 )
 
-// diskUsage — свободное и общее место тома, на котором лежит каталог.
+// Free — свободное и общее место тома, на котором лежит каталог.
 // Берём доступное вызывающему пользователю (с учётом квот), а не «свободное
 // на томе»: под квотой второе врёт в большую сторону.
-func diskUsage(dir string) (free, total int64, err error) {
+func Free(dir string) (free, total int64, err error) {
 	pathPtr, err := windows.UTF16PtrFromString(dir)
 	if err != nil {
 		return 0, 0, fmt.Errorf("путь %s: %w", dir, err)
