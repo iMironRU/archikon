@@ -1,0 +1,155 @@
+// Package runtime — сборка живых плагинов и стратегий из строк в БД.
+//
+// Ядро работает с контрактами (`sdk.StoragePlugin`, `sdk.MethodStrategy`), а
+// знать, что за строкой `plugin_type='local'` стоит именно эта реализация, —
+// работа реестра. Добавление нового назначения не должно править ядро (§9.5).
+package runtime
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"sync"
+
+	"github.com/archikon/archikon/internal/crypto"
+	"github.com/archikon/archikon/internal/methods/mssql"
+	"github.com/archikon/archikon/internal/plugins/local"
+	"github.com/archikon/archikon/pkg/sdk"
+)
+
+var (
+	ErrUnknownPlugin      = errors.New("тип плагина не зарегистрирован")
+	ErrDestinationMissing = errors.New("назначение не найдено")
+	ErrNoMethod           = errors.New("нет реализации метода под этот источник")
+)
+
+// StorageFactory поднимает плагин по описанию подключения из R_Destinations.
+// Секреты сюда не попадают: creds ядро передаёт в каждый вызов отдельно.
+type StorageFactory func(endpoint json.RawMessage) (sdk.StoragePlugin, error)
+
+// Secrets — то, что реестру нужно от связки ключей.
+type Secrets interface {
+	Secret(ctx context.Context, scope, ownerRef string) ([]byte, error)
+}
+
+// Registry отдаёт ядру готовые к работе плагины назначений.
+// Реализует core.Destinations.
+type Registry struct {
+	db      *sql.DB
+	secrets Secrets
+
+	mu        sync.Mutex
+	factories map[string]StorageFactory
+	cache     map[string]sdk.StoragePlugin
+}
+
+func NewRegistry(db *sql.DB, secrets Secrets) *Registry {
+	r := &Registry{
+		db:        db,
+		secrets:   secrets,
+		factories: map[string]StorageFactory{},
+		cache:     map[string]sdk.StoragePlugin{},
+	}
+	r.factories[sdk.StorageLocal] = newLocalStorage
+	return r
+}
+
+// Register добавляет реализацию назначения. Ядро при этом не меняется —
+// в этом и смысл контракта (§9.5).
+func (r *Registry) Register(pluginType string, factory StorageFactory) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.factories[pluginType] = factory
+}
+
+// For — плагин и креды по идентификатору назначения.
+//
+// Отсутствие секрета не ошибка: локальной папке креды не нужны. Плагин,
+// которому они нужны, откажет сам и с внятной причиной — реестр не берётся
+// угадывать это за него.
+func (r *Registry) For(ctx context.Context, destinationID string) (sdk.StoragePlugin, []byte, error) {
+	r.mu.Lock()
+	cached, ok := r.cache[destinationID]
+	r.mu.Unlock()
+
+	if !ok {
+		built, err := r.build(ctx, destinationID)
+		if err != nil {
+			return nil, nil, err
+		}
+		r.mu.Lock()
+		r.cache[destinationID] = built
+		r.mu.Unlock()
+		cached = built
+	}
+
+	creds, err := r.secrets.Secret(ctx, crypto.ScopeDestination, destinationID)
+	if err != nil && !errors.Is(err, crypto.ErrSecretNotFound) {
+		return nil, nil, err
+	}
+	return cached, creds, nil
+}
+
+func (r *Registry) build(ctx context.Context, destinationID string) (sdk.StoragePlugin, error) {
+	var (
+		pluginType string
+		endpoint   string
+	)
+	err := r.db.QueryRowContext(ctx,
+		`SELECT plugin_type, connection_endpoint FROM R_Destinations WHERE id = ?`,
+		destinationID).Scan(&pluginType, &endpoint)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, fmt.Errorf("%w: %s", ErrDestinationMissing, destinationID)
+	}
+	if err != nil {
+		return nil, fmt.Errorf("прочитать назначение %s: %w", destinationID, err)
+	}
+
+	r.mu.Lock()
+	factory, ok := r.factories[pluginType]
+	r.mu.Unlock()
+	if !ok {
+		return nil, fmt.Errorf("%w: %s", ErrUnknownPlugin, pluginType)
+	}
+
+	plugin, err := factory(json.RawMessage(endpoint))
+	if err != nil {
+		return nil, fmt.Errorf("поднять назначение %s (%s): %w", destinationID, pluginType, err)
+	}
+	return plugin, nil
+}
+
+// Invalidate сбрасывает кэш назначения — после правки его настроек.
+func (r *Registry) Invalidate(destinationID string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	delete(r.cache, destinationID)
+}
+
+func newLocalStorage(endpoint json.RawMessage) (sdk.StoragePlugin, error) {
+	var cfg struct {
+		Path string `json:"path"`
+	}
+	if err := json.Unmarshal(endpoint, &cfg); err != nil {
+		return nil, fmt.Errorf("разобрать подключение папки: %w", err)
+	}
+	if cfg.Path == "" {
+		return nil, errors.New("для назначения-папки не задан путь")
+	}
+	return local.New(cfg.Path)
+}
+
+// MethodFor подбирает реализацию под источник и класс метода из политики.
+//
+// Отказ здесь — это отказ на этапе настройки или планирования, а не падение
+// посреди задачи: несбыточную комбинацию оператор увидит заранее (§8.5).
+func MethodFor(engine, methodClass string) (sdk.MethodStrategy, string, error) {
+	switch {
+	case engine == "MSSQL" && methodClass == sdk.ClassPhysical:
+		return mssql.New(), "mssql_native", nil
+	default:
+		return nil, "", fmt.Errorf("%w: движок %s, класс %s", ErrNoMethod, engine, methodClass)
+	}
+}

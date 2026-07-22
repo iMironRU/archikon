@@ -221,11 +221,14 @@ func (k *Keyring) RotateMaster(ctx context.Context, passphrase string, params KD
 	previous := k.current
 	k.current = fingerprint
 
+	// Текущим уже стал новый ключ, и это правильно: новые точки и секреты
+	// должны заворачиваться им. Недоперезавёрнутое остаётся на прежнем мастере —
+	// он никуда не делся, следующий проход доберёт.
 	if err := k.rewrapPointKeys(ctx); err != nil {
-		// Текущим уже стал новый ключ, и это правильно: новые точки должны
-		// заворачиваться им. Недоперезавёрнутые DEK'и остаются на старом
-		// мастере — он никуда не делся, следующий проход их доберёт.
 		return fingerprint, fmt.Errorf("перезавернуть ключи точек (прежний мастер %s сохранён): %w", previous, err)
+	}
+	if err := k.RewrapSecrets(ctx); err != nil {
+		return fingerprint, fmt.Errorf("перезавернуть секреты (прежний мастер %s сохранён): %w", previous, err)
 	}
 	return fingerprint, nil
 }

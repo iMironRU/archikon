@@ -1,0 +1,182 @@
+package runtime
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"path/filepath"
+	"testing"
+
+	"github.com/archikon/archikon/internal/crypto"
+	"github.com/archikon/archikon/internal/store"
+	"github.com/archikon/archikon/pkg/sdk"
+)
+
+type stubSecrets map[string][]byte
+
+func (s stubSecrets) Secret(_ context.Context, scope, ownerRef string) ([]byte, error) {
+	value, ok := s[scope+":"+ownerRef]
+	if !ok {
+		return nil, crypto.ErrSecretNotFound
+	}
+	return value, nil
+}
+
+func openDB(t *testing.T) *sql.DB {
+	t.Helper()
+	db, err := store.Open(filepath.Join(t.TempDir(), "archikon.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+	return db
+}
+
+func addDestination(t *testing.T, db *sql.DB, id, pluginType, endpoint string) {
+	t.Helper()
+	if _, err := db.Exec(`INSERT INTO R_Destinations
+		(id, name, plugin_type, connection_endpoint, capabilities_json)
+		VALUES (?,?,?,?,'{}')`, id, "Назначение "+id, pluginType, endpoint); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestRegistryBuildsLocalDestination(t *testing.T) {
+	db := openDB(t)
+	dir := t.TempDir()
+	addDestination(t, db, "dst-1", "local", `{"path":`+quote(dir)+`}`)
+
+	reg := NewRegistry(db, stubSecrets{})
+	plugin, creds, err := reg.For(context.Background(), "dst-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if plugin.Manifest().PluginType != sdk.StorageLocal {
+		t.Fatalf("поднят плагин %s", plugin.Manifest().PluginType)
+	}
+	// Папке креды не нужны — их отсутствие не должно ломать задачу.
+	if creds != nil {
+		t.Fatalf("для папки нашлись креды: %q", creds)
+	}
+}
+
+func TestRegistryPassesCredentials(t *testing.T) {
+	db := openDB(t)
+	addDestination(t, db, "dst-1", "local", `{"path":`+quote(t.TempDir())+`}`)
+
+	secrets := stubSecrets{crypto.ScopeDestination + ":dst-1": []byte(`{"user":"archikon"}`)}
+	_, creds, err := NewRegistry(db, secrets).For(context.Background(), "dst-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(creds) != `{"user":"archikon"}` {
+		t.Fatalf("креды не доехали: %q", creds)
+	}
+}
+
+func TestRegistryCachesPlugin(t *testing.T) {
+	db := openDB(t)
+	addDestination(t, db, "dst-1", "local", `{"path":`+quote(t.TempDir())+`}`)
+	reg := NewRegistry(db, stubSecrets{})
+	ctx := context.Background()
+
+	first, _, err := reg.For(ctx, "dst-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	second, _, err := reg.For(ctx, "dst-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if first != second {
+		t.Fatal("плагин пересоздаётся на каждый вызов")
+	}
+
+	reg.Invalidate("dst-1")
+	third, _, err := reg.For(ctx, "dst-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if third == first {
+		t.Fatal("сброс кэша не подействовал")
+	}
+}
+
+func TestRegistryUnknownCases(t *testing.T) {
+	db := openDB(t)
+	addDestination(t, db, "dst-s3", "s3", `{"bucket":"backups"}`)
+	reg := NewRegistry(db, stubSecrets{})
+	ctx := context.Background()
+
+	if _, _, err := reg.For(ctx, "dst-нет"); !errors.Is(err, ErrDestinationMissing) {
+		t.Fatalf("получено %v, ожидался ErrDestinationMissing", err)
+	}
+	// Тип известен модели, но реализации ещё нет — отказ внятный, не паника.
+	if _, _, err := reg.For(ctx, "dst-s3"); !errors.Is(err, ErrUnknownPlugin) {
+		t.Fatalf("получено %v, ожидался ErrUnknownPlugin", err)
+	}
+}
+
+// Новое назначение добавляется регистрацией, ядро при этом не меняется (§9.5).
+func TestRegisterAddsPluginType(t *testing.T) {
+	db := openDB(t)
+	addDestination(t, db, "dst-s3", "s3", `{"bucket":"backups"}`)
+
+	reg := NewRegistry(db, stubSecrets{})
+	reg.Register("s3", func(endpoint json.RawMessage) (sdk.StoragePlugin, error) {
+		var cfg struct {
+			Bucket string `json:"bucket"`
+		}
+		if err := json.Unmarshal(endpoint, &cfg); err != nil {
+			return nil, err
+		}
+		if cfg.Bucket != "backups" {
+			t.Fatalf("фабрика получила %+v", cfg)
+		}
+		return &stubStorage{}, nil
+	})
+
+	plugin, _, err := reg.For(context.Background(), "dst-s3")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !plugin.Manifest().IsImmutable {
+		t.Fatal("манифест зарегистрированного плагина потерялся")
+	}
+}
+
+func TestLocalDestinationRequiresPath(t *testing.T) {
+	db := openDB(t)
+	addDestination(t, db, "dst-1", "local", `{}`)
+	if _, _, err := NewRegistry(db, stubSecrets{}).For(context.Background(), "dst-1"); err == nil {
+		t.Fatal("назначение без пути принято")
+	}
+}
+
+func TestMethodFor(t *testing.T) {
+	strategy, name, err := MethodFor("MSSQL", sdk.ClassPhysical)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if name != "mssql_native" || strategy.Manifest().ClassType != sdk.ClassPhysical {
+		t.Fatalf("подобрана реализация %s (%s)", name, strategy.Manifest().ClassType)
+	}
+
+	// Несбыточную комбинацию оператор увидит при настройке, а не через
+	// три часа посреди задачи.
+	if _, _, err := MethodFor("POSTGRESQL", sdk.ClassSnapshot); !errors.Is(err, ErrNoMethod) {
+		t.Fatalf("получено %v, ожидался ErrNoMethod", err)
+	}
+}
+
+type stubStorage struct{ sdk.StoragePlugin }
+
+func (s *stubStorage) Manifest() sdk.StorageManifest {
+	return sdk.StorageManifest{PluginType: "s3", IsImmutable: true}
+}
+
+func quote(s string) string {
+	out, _ := json.Marshal(s)
+	return string(out)
+}
