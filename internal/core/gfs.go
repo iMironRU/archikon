@@ -1,0 +1,135 @@
+package core
+
+import (
+	"fmt"
+	"sort"
+	"time"
+)
+
+// GFS — схема хранения из версии политики (мастер §10.3).
+type GFS struct {
+	Daily   int `json:"daily"`
+	Weekly  int `json:"weekly"`
+	Monthly int `json:"monthly"`
+}
+
+// Пресеты retention.
+var (
+	PresetSimple = GFS{Daily: 7}
+	PresetGFS    = GFS{Daily: 7, Weekly: 4, Monthly: 12}
+	PresetLong   = GFS{Daily: 14, Weekly: 8, Monthly: 24}
+)
+
+// PresetByName возвращает схему по имени из политики.
+func PresetByName(name string) (GFS, error) {
+	switch name {
+	case "SIMPLE":
+		return PresetSimple, nil
+	case "GFS_CLASSIC":
+		return PresetGFS, nil
+	case "LONG":
+		return PresetLong, nil
+	default:
+		return GFS{}, fmt.Errorf("неизвестный пресет retention %q", name)
+	}
+}
+
+// Point — то, что движку ротации нужно знать о точке. Цепочек нет, поэтому
+// решение принимается по одной копии независимо от остальных (инв. 3).
+type Point struct {
+	ID        string
+	CreatedAt time.Time
+}
+
+// Keep — денормализованные флаги слотов. Проставляются один раз при закрытии
+// задачи по версии политики этой задачи и дальше живут своей жизнью: смена
+// версии политики не ретроактивна (§5.4 design-doc).
+type Keep struct {
+	Daily   bool
+	Weekly  bool
+	Monthly bool
+}
+
+// Any — точка ещё нужна хотя бы одному слоту.
+func (k Keep) Any() bool { return k.Daily || k.Weekly || k.Monthly }
+
+// ComputeKeepFlags раскладывает копии по слотам и решает, какие ещё нужны.
+//
+// Правило (§10.4 мастера): последняя копия дня/недели/месяца в окне хранения
+// получает соответствующий флаг; вытесненные за окно флаг теряют. Точка, у
+// которой погасли все три, — кандидат на истечение.
+//
+// Границы слотов — календарные, в TZ политики.
+// TODO(открытый вопрос, мастер §15): календарные vs скользящие окна.
+func ComputeKeepFlags(points []Point, gfs GFS, loc *time.Location) map[string]Keep {
+	if loc == nil {
+		loc = time.UTC
+	}
+	flags := make(map[string]Keep, len(points))
+	for _, p := range points {
+		flags[p.ID] = Keep{}
+	}
+
+	markSlots(points, flags, gfs.Daily, loc, daySlot, func(k *Keep) { k.Daily = true })
+	markSlots(points, flags, gfs.Weekly, loc, weekSlot, func(k *Keep) { k.Weekly = true })
+	markSlots(points, flags, gfs.Monthly, loc, monthSlot, func(k *Keep) { k.Monthly = true })
+
+	return flags
+}
+
+// markSlots оставляет по одной копии на слот — последнюю — и отбирает
+// самые свежие window слотов.
+func markSlots(
+	points []Point,
+	flags map[string]Keep,
+	window int,
+	loc *time.Location,
+	slotOf func(time.Time, *time.Location) string,
+	set func(*Keep),
+) {
+	if window <= 0 {
+		return
+	}
+
+	// Последняя копия слота. При нескольких за день это самая свежая:
+	// она ближе всего к состоянию на конец слота.
+	// TODO(открытый вопрос, мастер §15): «последняя копия слота» при нескольких за день.
+	last := make(map[string]Point)
+	for _, p := range points {
+		slot := slotOf(p.CreatedAt, loc)
+		if prev, ok := last[slot]; !ok || p.CreatedAt.After(prev.CreatedAt) {
+			last[slot] = p
+		}
+	}
+
+	slots := make([]string, 0, len(last))
+	for slot := range last {
+		slots = append(slots, slot)
+	}
+	// Ключи слотов лексикографически возрастают вместе со временем,
+	// поэтому обратная сортировка даёт «самые свежие сверху».
+	sort.Sort(sort.Reverse(sort.StringSlice(slots)))
+
+	for i, slot := range slots {
+		if i >= window {
+			break
+		}
+		p := last[slot]
+		k := flags[p.ID]
+		set(&k)
+		flags[p.ID] = k
+	}
+}
+
+func daySlot(t time.Time, loc *time.Location) string {
+	return t.In(loc).Format("2006-01-02")
+}
+
+func weekSlot(t time.Time, loc *time.Location) string {
+	year, week := t.In(loc).ISOWeek()
+	return fmt.Sprintf("%04d-W%02d", year, week)
+}
+
+func monthSlot(t time.Time, loc *time.Location) string {
+	return t.In(loc).Format("2006-01")
+}

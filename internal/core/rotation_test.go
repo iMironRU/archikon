@@ -1,0 +1,262 @@
+package core
+
+import (
+	"context"
+	"database/sql"
+	"fmt"
+	"path/filepath"
+	"testing"
+	"time"
+
+	"github.com/archikon/archikon/internal/store"
+	"github.com/archikon/archikon/pkg/sdk"
+)
+
+type fakeDestinations struct{ byID map[string]*fakeStorage }
+
+func (f fakeDestinations) For(_ context.Context, id string) (sdk.StoragePlugin, []byte, error) {
+	s, ok := f.byID[id]
+	if !ok {
+		return nil, nil, fmt.Errorf("%w: %s", ErrDestinationUnknown, id)
+	}
+	return s, nil, nil
+}
+
+func openDB(t *testing.T) *sql.DB {
+	t.Helper()
+	db, err := store.Open(filepath.Join(t.TempDir(), "archikon.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+
+	mustExec(t, db, `INSERT INTO R_Sources
+		(native_id, name, source_type, engine, normalized_coordinate, coordinate_form, status)
+		VALUES ('src-1','Бухгалтерия','CLIENT_SERVER','MSSQL','srv:1433/buh','SQL','OK')`)
+	mustExec(t, db, `INSERT INTO R_Destinations
+		(id, name, plugin_type, connection_endpoint, capabilities_json)
+		VALUES ('dst-1','Папка','local','{}','{}')`)
+	mustExec(t, db, `INSERT INTO D_BackupTasks
+		(id, source_ref, policy_id, policy_version, status)
+		VALUES ('task-1','src-1','pol-1',1,'SUCCESS')`)
+	return db
+}
+
+func insertPoint(t *testing.T, db *sql.DB, id string, createdAt time.Time) {
+	t.Helper()
+	mustExec(t, db, `INSERT INTO R_RecoveryPoints
+		(id, source_ref, task_ref, class_type, destination_ref,
+		 artifact_key, artifact_hash, artifact_size, trust_status, created_at)
+		VALUES (?, 'src-1','task-1','PHYSICAL','dst-1', ?, 'hash', 100, 'CONFIRMED', ?)`,
+		id, "sources/src-1/"+id+".bin", createdAt.UTC().Format("2006-01-02 15:04:05"))
+}
+
+func mustExec(t *testing.T, db *sql.DB, query string, args ...any) {
+	t.Helper()
+	if _, err := db.Exec(query, args...); err != nil {
+		t.Fatalf("%s: %v", query, err)
+	}
+}
+
+func flagsOf(t *testing.T, db *sql.DB, id string) Keep {
+	t.Helper()
+	var d, w, m int
+	if err := db.QueryRow(
+		`SELECT is_daily_keep, is_weekly_keep, is_monthly_keep FROM R_RecoveryPoints WHERE id=?`, id,
+	).Scan(&d, &w, &m); err != nil {
+		t.Fatal(err)
+	}
+	return Keep{Daily: d == 1, Weekly: w == 1, Monthly: m == 1}
+}
+
+func stateOf(t *testing.T, db *sql.DB, id string) string {
+	t.Helper()
+	var state string
+	if err := db.QueryRow(`SELECT artifact_state FROM R_RecoveryPoints WHERE id=?`, id).Scan(&state); err != nil {
+		t.Fatal(err)
+	}
+	return state
+}
+
+func TestRecalculateKeepFlags(t *testing.T) {
+	db := openDB(t)
+	for i := range 5 {
+		insertPoint(t, db, fmt.Sprintf("pt-%d", i), at(10+i, 3))
+	}
+
+	if err := RecalculateKeepFlags(context.Background(), db, "src-1", GFS{Daily: 2}, "UTC"); err != nil {
+		t.Fatal(err)
+	}
+
+	for i := range 5 {
+		id := fmt.Sprintf("pt-%d", i)
+		want := i >= 3
+		if got := flagsOf(t, db, id).Daily; got != want {
+			t.Fatalf("%s: daily=%v, ожидалось %v", id, got, want)
+		}
+	}
+}
+
+// Заморозка (§10.5): источник списан, новых копий не будет — флаги фиксируются
+// на момент отрыва и пересчёт их не трогает.
+func TestRecalculateSkipsFrozenPoints(t *testing.T) {
+	db := openDB(t)
+	insertPoint(t, db, "pt-старая", at(1, 3))
+	insertPoint(t, db, "pt-свежая", at(20, 3))
+	mustExec(t, db, `UPDATE R_RecoveryPoints SET retention_frozen=1, is_monthly_keep=1 WHERE id='pt-старая'`)
+
+	if err := RecalculateKeepFlags(context.Background(), db, "src-1", GFS{Daily: 1}, "UTC"); err != nil {
+		t.Fatal(err)
+	}
+
+	frozen := flagsOf(t, db, "pt-старая")
+	if !frozen.Monthly {
+		t.Fatal("пересчёт снял флаг с замороженной точки")
+	}
+	if !flagsOf(t, db, "pt-свежая").Daily {
+		t.Fatal("свежая точка не удержана")
+	}
+}
+
+func TestRecalculateRefusesUnknownTimezone(t *testing.T) {
+	db := openDB(t)
+	insertPoint(t, db, "pt-0", at(10, 3))
+	if err := RecalculateKeepFlags(context.Background(), db, "src-1", GFS{Daily: 1}, "Мордор/Барад-Дур"); err == nil {
+		t.Fatal("неизвестная TZ принята — границы суток уехали бы молча")
+	}
+}
+
+func TestSweepExpiresAndDeletes(t *testing.T) {
+	db := openDB(t)
+	insertPoint(t, db, "pt-жив", at(20, 3))
+	insertPoint(t, db, "pt-истёк", at(1, 3))
+	mustExec(t, db, `UPDATE R_RecoveryPoints SET is_daily_keep=0 WHERE id='pt-истёк'`)
+
+	storage := &fakeStorage{manifest: sdk.StorageManifest{PluginType: "local"}}
+	report, err := Sweep(context.Background(), db, fakeDestinations{byID: map[string]*fakeStorage{"dst-1": storage}})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if stateOf(t, db, "pt-жив") != "ALIVE" {
+		t.Fatal("удерживаемая точка истекла")
+	}
+	if stateOf(t, db, "pt-истёк") != "EXPIRED" {
+		t.Fatal("точка без флагов не истекла")
+	}
+	if len(report.Deleted) != 1 || report.Deleted[0] != "pt-истёк" {
+		t.Fatalf("отчёт об удалении: %+v", report)
+	}
+	// Артефакт и спутник уходят вместе.
+	if len(storage.deleted) != 2 {
+		t.Fatalf("удалено ключей %d, ожидалось 2 (артефакт + meta.yml): %v", len(storage.deleted), storage.deleted)
+	}
+	if storage.deleted[1] != "sources/src-1/pt-истёк.meta.yml" {
+		t.Fatalf("спутник не удалён: %v", storage.deleted)
+	}
+}
+
+// Ручной pin — вечный архив, ротация его не трогает (§10.5).
+func TestSweepSkipsPinned(t *testing.T) {
+	db := openDB(t)
+	insertPoint(t, db, "pt-закреплена", at(1, 3))
+	mustExec(t, db, `UPDATE R_RecoveryPoints SET is_daily_keep=0, pinned=1 WHERE id='pt-закреплена'`)
+
+	storage := &fakeStorage{}
+	if _, err := Sweep(context.Background(), db, fakeDestinations{byID: map[string]*fakeStorage{"dst-1": storage}}); err != nil {
+		t.Fatal(err)
+	}
+
+	if stateOf(t, db, "pt-закреплена") != "ALIVE" {
+		t.Fatal("закреплённая точка истекла")
+	}
+	if len(storage.deleted) != 0 {
+		t.Fatalf("удалены ключи закреплённой точки: %v", storage.deleted)
+	}
+}
+
+// На WORM delete не зовётся: «истёк» там — логическая отметка каталога,
+// физически объект жив и из него можно восстановиться (§9.2).
+func TestSweepDoesNotDeleteOnImmutable(t *testing.T) {
+	db := openDB(t)
+	insertPoint(t, db, "pt-истёк", at(1, 3))
+	mustExec(t, db, `UPDATE R_RecoveryPoints SET is_daily_keep=0 WHERE id='pt-истёк'`)
+
+	storage := &fakeStorage{manifest: sdk.StorageManifest{PluginType: "s3", IsImmutable: true}}
+	report, err := Sweep(context.Background(), db, fakeDestinations{byID: map[string]*fakeStorage{"dst-1": storage}})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if len(storage.deleted) != 0 {
+		t.Fatalf("на immutable-назначении звался delete: %v", storage.deleted)
+	}
+	if stateOf(t, db, "pt-истёк") != "EXPIRED" {
+		t.Fatal("логическое истечение на WORM не проставлено")
+	}
+	if len(report.KeptImmutable) != 1 {
+		t.Fatalf("отчёт не отметил WORM-точку: %+v", report)
+	}
+
+	var removedAt sql.NullString
+	if err := db.QueryRow(
+		`SELECT artifact_removed_at FROM R_RecoveryPoints WHERE id='pt-истёк'`).Scan(&removedAt); err != nil {
+		t.Fatal(err)
+	}
+	if removedAt.Valid {
+		t.Fatal("на WORM проставлена отметка об удалении артефакта")
+	}
+}
+
+// Упавшее удаление не откатывает истечение, но и не теряется: следующий проход
+// повторяет попытку.
+func TestSweepRetriesFailedDeletion(t *testing.T) {
+	db := openDB(t)
+	insertPoint(t, db, "pt-истёк", at(1, 3))
+	mustExec(t, db, `UPDATE R_RecoveryPoints SET is_daily_keep=0 WHERE id='pt-истёк'`)
+
+	storage := &fakeStorage{failNext: true}
+	dests := fakeDestinations{byID: map[string]*fakeStorage{"dst-1": storage}}
+
+	report, err := Sweep(context.Background(), db, dests)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(report.Failures) != 1 {
+		t.Fatalf("провал удаления не попал в отчёт: %+v", report)
+	}
+	if stateOf(t, db, "pt-истёк") != "EXPIRED" {
+		t.Fatal("истечение откатилось из-за недоступного назначения")
+	}
+
+	report, err = Sweep(context.Background(), db, dests)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(report.Failures) != 0 || len(report.Deleted) != 1 {
+		t.Fatalf("повторный проход не добил артефакт: %+v", report)
+	}
+
+	// Третий проход уже ничего не трогает.
+	report, err = Sweep(context.Background(), db, dests)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(report.Expired) != 0 {
+		t.Fatalf("вычищенная точка снова попала в проход: %+v", report)
+	}
+}
+
+func TestSweepReportsUnknownDestination(t *testing.T) {
+	db := openDB(t)
+	insertPoint(t, db, "pt-истёк", at(1, 3))
+	mustExec(t, db, `UPDATE R_RecoveryPoints SET is_daily_keep=0 WHERE id='pt-истёк'`)
+
+	report, err := Sweep(context.Background(), db, fakeDestinations{byID: map[string]*fakeStorage{}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(report.Failures) != 1 {
+		t.Fatalf("неизвестное назначение не отмечено в отчёте: %+v", report)
+	}
+}
