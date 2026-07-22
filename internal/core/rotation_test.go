@@ -42,7 +42,7 @@ func openDB(t *testing.T) *sql.DB {
 	return db
 }
 
-func insertPoint(t *testing.T, db *sql.DB, id string, createdAt time.Time) {
+func seedPoint(t *testing.T, db *sql.DB, id string, createdAt time.Time) {
 	t.Helper()
 	mustExec(t, db, `INSERT INTO R_RecoveryPoints
 		(id, source_ref, task_ref, class_type, destination_ref,
@@ -81,7 +81,7 @@ func stateOf(t *testing.T, db *sql.DB, id string) string {
 func TestRecalculateKeepFlags(t *testing.T) {
 	db := openDB(t)
 	for i := range 5 {
-		insertPoint(t, db, fmt.Sprintf("pt-%d", i), at(10+i, 3))
+		seedPoint(t, db, fmt.Sprintf("pt-%d", i), at(10+i, 3))
 	}
 
 	if err := RecalculateKeepFlags(context.Background(), db, "src-1", GFS{Daily: 2}, "UTC"); err != nil {
@@ -101,8 +101,8 @@ func TestRecalculateKeepFlags(t *testing.T) {
 // на момент отрыва и пересчёт их не трогает.
 func TestRecalculateSkipsFrozenPoints(t *testing.T) {
 	db := openDB(t)
-	insertPoint(t, db, "pt-старая", at(1, 3))
-	insertPoint(t, db, "pt-свежая", at(20, 3))
+	seedPoint(t, db, "pt-старая", at(1, 3))
+	seedPoint(t, db, "pt-свежая", at(20, 3))
 	mustExec(t, db, `UPDATE R_RecoveryPoints SET retention_frozen=1, is_monthly_keep=1 WHERE id='pt-старая'`)
 
 	if err := RecalculateKeepFlags(context.Background(), db, "src-1", GFS{Daily: 1}, "UTC"); err != nil {
@@ -120,7 +120,7 @@ func TestRecalculateSkipsFrozenPoints(t *testing.T) {
 
 func TestRecalculateRefusesUnknownTimezone(t *testing.T) {
 	db := openDB(t)
-	insertPoint(t, db, "pt-0", at(10, 3))
+	seedPoint(t, db, "pt-0", at(10, 3))
 	if err := RecalculateKeepFlags(context.Background(), db, "src-1", GFS{Daily: 1}, "Мордор/Барад-Дур"); err == nil {
 		t.Fatal("неизвестная TZ принята — границы суток уехали бы молча")
 	}
@@ -128,8 +128,8 @@ func TestRecalculateRefusesUnknownTimezone(t *testing.T) {
 
 func TestSweepExpiresAndDeletes(t *testing.T) {
 	db := openDB(t)
-	insertPoint(t, db, "pt-жив", at(20, 3))
-	insertPoint(t, db, "pt-истёк", at(1, 3))
+	seedPoint(t, db, "pt-жив", at(20, 3))
+	seedPoint(t, db, "pt-истёк", at(1, 3))
 	mustExec(t, db, `UPDATE R_RecoveryPoints SET is_daily_keep=0 WHERE id='pt-истёк'`)
 
 	storage := &fakeStorage{manifest: sdk.StorageManifest{PluginType: "local"}}
@@ -159,7 +159,7 @@ func TestSweepExpiresAndDeletes(t *testing.T) {
 // Ручной pin — вечный архив, ротация его не трогает (§10.5).
 func TestSweepSkipsPinned(t *testing.T) {
 	db := openDB(t)
-	insertPoint(t, db, "pt-закреплена", at(1, 3))
+	seedPoint(t, db, "pt-закреплена", at(1, 3))
 	mustExec(t, db, `UPDATE R_RecoveryPoints SET is_daily_keep=0, pinned=1 WHERE id='pt-закреплена'`)
 
 	storage := &fakeStorage{}
@@ -179,7 +179,7 @@ func TestSweepSkipsPinned(t *testing.T) {
 // физически объект жив и из него можно восстановиться (§9.2).
 func TestSweepDoesNotDeleteOnImmutable(t *testing.T) {
 	db := openDB(t)
-	insertPoint(t, db, "pt-истёк", at(1, 3))
+	seedPoint(t, db, "pt-истёк", at(1, 3))
 	mustExec(t, db, `UPDATE R_RecoveryPoints SET is_daily_keep=0 WHERE id='pt-истёк'`)
 
 	storage := &fakeStorage{manifest: sdk.StorageManifest{PluginType: "s3", IsImmutable: true}}
@@ -212,7 +212,7 @@ func TestSweepDoesNotDeleteOnImmutable(t *testing.T) {
 // повторяет попытку.
 func TestSweepRetriesFailedDeletion(t *testing.T) {
 	db := openDB(t)
-	insertPoint(t, db, "pt-истёк", at(1, 3))
+	seedPoint(t, db, "pt-истёк", at(1, 3))
 	mustExec(t, db, `UPDATE R_RecoveryPoints SET is_daily_keep=0 WHERE id='pt-истёк'`)
 
 	storage := &fakeStorage{failNext: true}
@@ -249,7 +249,7 @@ func TestSweepRetriesFailedDeletion(t *testing.T) {
 
 func TestSweepReportsUnknownDestination(t *testing.T) {
 	db := openDB(t)
-	insertPoint(t, db, "pt-истёк", at(1, 3))
+	seedPoint(t, db, "pt-истёк", at(1, 3))
 	mustExec(t, db, `UPDATE R_RecoveryPoints SET is_daily_keep=0 WHERE id='pt-истёк'`)
 
 	report, err := Sweep(context.Background(), db, fakeDestinations{byID: map[string]*fakeStorage{}})

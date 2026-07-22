@@ -1,0 +1,78 @@
+package core
+
+import (
+	"fmt"
+	"time"
+
+	"gopkg.in/yaml.v3"
+)
+
+// Meta — содержимое meta.yml рядом с артефактом (naming §6, мастер §6.2).
+//
+// Имя файла — ярлык, правда здесь. Файл самодостаточен: потеряв каталог, ядро
+// поднимает его из list + fetch(*.meta.yml). Поэтому здесь лежит и настоящее
+// имя базы, и координата на момент снятия — то, чего санитизированное имя
+// файла не сохраняет.
+//
+// Ключевого материала здесь нет и быть не может (инв. 27): DEK живёт в
+// регистре КлючиТочек. Утёкшее назначение даёт зашифрованные копии и их
+// описание, но не способ их прочитать.
+type Meta struct {
+	ArchikonVersion int        `yaml:"archikon_version"`
+	PointID         string     `yaml:"point_id"`
+	Source          MetaSource `yaml:"source"`
+	Backup          MetaBackup `yaml:"backup"`
+	TaskID          string     `yaml:"task_id"`
+	Policy          MetaPolicy `yaml:"policy"`
+}
+
+type MetaSource struct {
+	NativeID string `yaml:"native_id"`
+	// Name — НАСТОЯЩЕЕ имя базы, без санитизации: в имени файла оно искажено.
+	Name         string `yaml:"name"`
+	Engine       string `yaml:"engine"`
+	Lineage      string `yaml:"lineage"`
+	Coordinate   string `yaml:"coordinate"` // на момент снятия, не текущая
+	DataCategory string `yaml:"data_category"`
+}
+
+type MetaBackup struct {
+	Class      string    `yaml:"class"`
+	CreatedAt  time.Time `yaml:"created_at"`
+	SizeBytes  int64     `yaml:"size_bytes"`
+	HashSHA256 string    `yaml:"hash_sha256"`
+	Method     string    `yaml:"method"`
+	Encrypted  bool      `yaml:"encrypted"`
+}
+
+type MetaPolicy struct {
+	ID      string `yaml:"id"`
+	Version int    `yaml:"version"`
+}
+
+// MetaVersion — версия формата спутника, а не версия продукта.
+const MetaVersion = 1
+
+// Marshal сериализует спутник. Секретов в нём нет по построению: структура
+// не имеет полей под ключевой материал.
+func (m Meta) Marshal() ([]byte, error) {
+	m.ArchikonVersion = MetaVersion
+	out, err := yaml.Marshal(m)
+	if err != nil {
+		return nil, fmt.Errorf("сериализовать meta.yml точки %s: %w", m.PointID, err)
+	}
+	return out, nil
+}
+
+// ParseMeta читает спутник — нужен при DR, когда каталога нет и правду
+// приходится собирать из самих архивов.
+func ParseMeta(raw []byte) (Meta, error) {
+	var m Meta
+	if err := yaml.Unmarshal(raw, &m); err != nil {
+		return Meta{}, fmt.Errorf("разобрать meta.yml: %w", err)
+	}
+	if m.PointID == "" {
+		return Meta{}, fmt.Errorf("в meta.yml нет point_id")
+	}
+	return m, nil
+}
