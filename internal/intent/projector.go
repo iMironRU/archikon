@@ -1,0 +1,288 @@
+package intent
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"fmt"
+
+	"github.com/archikon/archikon/internal/naming"
+)
+
+// Policy — намерение о защите. Версии forward-only: UPDATE не правит строку,
+// а добавляет новую версию и гасит предыдущую. Существующие точки доживают по
+// той версии, при которой были сняты (§5.4 design-doc) — потому и не правим.
+type Policy struct {
+	Name              string          `json:"name"`
+	CronSchedule      string          `json:"cron_schedule"`
+	Timezone          string          `json:"timezone"`
+	MethodClass       string          `json:"method_class"`
+	RetentionPreset   string          `json:"retention_preset"`
+	RetentionGFS      json.RawMessage `json:"retention_gfs"`
+	VerificationRules json.RawMessage `json:"verification_rules"`
+	EncryptionEnabled bool            `json:"encryption_enabled"`
+	NamingTemplate    string          `json:"naming_template"`
+	Destinations      []string        `json:"destinations"`
+	Channels          []string        `json:"channels"`
+}
+
+// Destination — намерение о назначении. Креды сюда не входят: они в S_Secrets.
+type Destination struct {
+	Name         string          `json:"name"`
+	PluginType   string          `json:"plugin_type"`
+	Endpoint     json.RawMessage `json:"endpoint"`
+	Capabilities json.RawMessage `json:"capabilities"`
+	ThrottleBPS  *int64          `json:"throttle_bps,omitempty"`
+}
+
+// Channel — канал уведомлений и классы, на которые он подписан.
+type Channel struct {
+	Name              string   `json:"name"`
+	PluginType        string   `json:"plugin_type"`
+	SubscribedClasses []string `json:"subscribed_classes"`
+}
+
+// SourceDesired — только desired-поля источника. Роль, статус, координата и
+// отпечаток сюда не попадают: это observed-проекция сканера (инв. 14),
+// восстанавливается пересканом, а не replay'ем.
+type SourceDesired struct {
+	Name                string  `json:"name"`
+	DataCategory        string  `json:"data_category"`
+	ActivePolicyID      *string `json:"active_policy_id,omitempty"`
+	ActivePolicyVersion *int    `json:"active_policy_version,omitempty"`
+}
+
+// Mask — правило исключения (инв. 14).
+type Mask struct {
+	Name      string `json:"name"`
+	Pattern   string `json:"pattern"`
+	AppliesTo string `json:"applies_to"`
+}
+
+func project(ctx context.Context, tx *sql.Tx, e Event) error {
+	switch e.EntityType {
+	case EntityPolicy:
+		return projectPolicy(ctx, tx, e)
+	case EntityDestination:
+		return projectDestination(ctx, tx, e)
+	case EntityChannel:
+		return projectChannel(ctx, tx, e)
+	case EntitySourceDesired:
+		return projectSourceDesired(ctx, tx, e)
+	case EntityMask:
+		return projectMask(ctx, tx, e)
+	default:
+		return fmt.Errorf("%w: %q", ErrUnknownEntity, e.EntityType)
+	}
+}
+
+func projectPolicy(ctx context.Context, tx *sql.Tx, e Event) error {
+	if e.Action == ActionDelete {
+		// Политику не стираем: на её версии ссылаются задачи и источники.
+		// «Удалена» = ни одной активной версии.
+		if _, err := tx.ExecContext(ctx,
+			`UPDATE R_Policies SET is_active = 0 WHERE id = ?`, e.EntityID); err != nil {
+			return fmt.Errorf("снять политику %s: %w", e.EntityID, err)
+		}
+		return nil
+	}
+
+	var p Policy
+	if err := json.Unmarshal(e.Payload, &p); err != nil {
+		return fmt.Errorf("разобрать политику %s: %w", e.EntityID, err)
+	}
+	if p.NamingTemplate == "" {
+		p.NamingTemplate = naming.DefaultTemplate
+	}
+	// Валидация при настройке, а не при первом бэкапе: шаблон без {short}/{point_id}
+	// не гарантирует уникальность ключа (naming §4).
+	if err := naming.ValidateTemplate(p.NamingTemplate); err != nil {
+		return fmt.Errorf("шаблон именования политики %s: %w", e.EntityID, err)
+	}
+
+	var version int
+	err := tx.QueryRowContext(ctx,
+		`SELECT COALESCE(MAX(version), 0) FROM R_Policies WHERE id = ?`, e.EntityID).Scan(&version)
+	if err != nil {
+		return fmt.Errorf("прочитать версии политики %s: %w", e.EntityID, err)
+	}
+	version++
+
+	if _, err := tx.ExecContext(ctx,
+		`UPDATE R_Policies SET is_active = 0 WHERE id = ?`, e.EntityID); err != nil {
+		return fmt.Errorf("погасить прежнюю версию политики %s: %w", e.EntityID, err)
+	}
+
+	destinations, err := json.Marshal(orEmpty(p.Destinations))
+	if err != nil {
+		return fmt.Errorf("сериализовать назначения политики %s: %w", e.EntityID, err)
+	}
+	channels, err := json.Marshal(orEmpty(p.Channels))
+	if err != nil {
+		return fmt.Errorf("сериализовать каналы политики %s: %w", e.EntityID, err)
+	}
+
+	_, err = tx.ExecContext(ctx,
+		`INSERT INTO R_Policies
+		 (id, version, name, is_active, cron_schedule, timezone, method_class,
+		  retention_preset, retention_gfs, verification_rules, encryption_enabled,
+		  naming_template, destinations_json, channels_json)
+		 VALUES (?,?,?,1,?,?,?,?,?,?,?,?,?,?)`,
+		e.EntityID, version, p.Name, p.CronSchedule, orDefault(p.Timezone, "UTC"),
+		p.MethodClass, p.RetentionPreset, rawOr(p.RetentionGFS, "{}"),
+		rawOr(p.VerificationRules, "{}"), boolToInt(p.EncryptionEnabled),
+		p.NamingTemplate, string(destinations), string(channels))
+	if err != nil {
+		return fmt.Errorf("создать версию %d политики %s: %w", version, e.EntityID, err)
+	}
+	return nil
+}
+
+func projectDestination(ctx context.Context, tx *sql.Tx, e Event) error {
+	if e.Action == ActionDelete {
+		// FK от точек не даст снести назначение, где ещё лежат артефакты, —
+		// и правильно: иначе каталог начнёт врать про восстановимость.
+		if _, err := tx.ExecContext(ctx,
+			`DELETE FROM R_Destinations WHERE id = ?`, e.EntityID); err != nil {
+			return fmt.Errorf("удалить назначение %s (возможно, на нём живут точки): %w", e.EntityID, err)
+		}
+		return nil
+	}
+
+	var d Destination
+	if err := json.Unmarshal(e.Payload, &d); err != nil {
+		return fmt.Errorf("разобрать назначение %s: %w", e.EntityID, err)
+	}
+	_, err := tx.ExecContext(ctx,
+		`INSERT INTO R_Destinations (id, name, plugin_type, connection_endpoint, capabilities_json, throttle_bps)
+		 VALUES (?,?,?,?,?,?)
+		 ON CONFLICT(id) DO UPDATE SET
+		     name = excluded.name,
+		     plugin_type = excluded.plugin_type,
+		     connection_endpoint = excluded.connection_endpoint,
+		     capabilities_json = excluded.capabilities_json,
+		     throttle_bps = excluded.throttle_bps`,
+		e.EntityID, d.Name, d.PluginType, rawOr(d.Endpoint, "{}"),
+		rawOr(d.Capabilities, "{}"), d.ThrottleBPS)
+	if err != nil {
+		return fmt.Errorf("сохранить назначение %s: %w", e.EntityID, err)
+	}
+	return nil
+}
+
+func projectChannel(ctx context.Context, tx *sql.Tx, e Event) error {
+	if e.Action == ActionDelete {
+		if _, err := tx.ExecContext(ctx,
+			`DELETE FROM R_NotificationChannels WHERE id = ?`, e.EntityID); err != nil {
+			return fmt.Errorf("удалить канал %s: %w", e.EntityID, err)
+		}
+		return nil
+	}
+
+	var c Channel
+	if err := json.Unmarshal(e.Payload, &c); err != nil {
+		return fmt.Errorf("разобрать канал %s: %w", e.EntityID, err)
+	}
+	classes, err := json.Marshal(orEmpty(c.SubscribedClasses))
+	if err != nil {
+		return fmt.Errorf("сериализовать подписки канала %s: %w", e.EntityID, err)
+	}
+	_, err = tx.ExecContext(ctx,
+		`INSERT INTO R_NotificationChannels (id, name, plugin_type, subscribed_classes)
+		 VALUES (?,?,?,?)
+		 ON CONFLICT(id) DO UPDATE SET
+		     name = excluded.name,
+		     plugin_type = excluded.plugin_type,
+		     subscribed_classes = excluded.subscribed_classes`,
+		e.EntityID, c.Name, c.PluginType, string(classes))
+	if err != nil {
+		return fmt.Errorf("сохранить канал %s: %w", e.EntityID, err)
+	}
+	return nil
+}
+
+// projectSourceDesired правит только desired-поля уже обнаруженного источника.
+// Источник создаёт сканер, а не намерение: строки нет — событие пропускаем,
+// иначе replay на чистом инстансе выдумал бы источники без координат.
+func projectSourceDesired(ctx context.Context, tx *sql.Tx, e Event) error {
+	if e.Action == ActionDelete {
+		if _, err := tx.ExecContext(ctx,
+			`UPDATE R_Sources SET active_policy_id = NULL, active_policy_version = NULL
+			  WHERE native_id = ?`, e.EntityID); err != nil {
+			return fmt.Errorf("снять источник %s с защиты: %w", e.EntityID, err)
+		}
+		return nil
+	}
+
+	var s SourceDesired
+	if err := json.Unmarshal(e.Payload, &s); err != nil {
+		return fmt.Errorf("разобрать источник %s: %w", e.EntityID, err)
+	}
+	_, err := tx.ExecContext(ctx,
+		`UPDATE R_Sources SET
+		     name = COALESCE(NULLIF(?, ''), name),
+		     data_category = COALESCE(NULLIF(?, ''), data_category),
+		     active_policy_id = ?,
+		     active_policy_version = ?
+		  WHERE native_id = ?`,
+		s.Name, s.DataCategory, s.ActivePolicyID, s.ActivePolicyVersion, e.EntityID)
+	if err != nil {
+		return fmt.Errorf("обновить источник %s: %w", e.EntityID, err)
+	}
+	return nil
+}
+
+func projectMask(ctx context.Context, tx *sql.Tx, e Event) error {
+	if e.Action == ActionDelete {
+		if _, err := tx.ExecContext(ctx,
+			`DELETE FROM R_ExclusionMasks WHERE id = ?`, e.EntityID); err != nil {
+			return fmt.Errorf("удалить маску %s: %w", e.EntityID, err)
+		}
+		return nil
+	}
+
+	var m Mask
+	if err := json.Unmarshal(e.Payload, &m); err != nil {
+		return fmt.Errorf("разобрать маску %s: %w", e.EntityID, err)
+	}
+	_, err := tx.ExecContext(ctx,
+		`INSERT INTO R_ExclusionMasks (id, name, pattern, applies_to)
+		 VALUES (?,?,?,?)
+		 ON CONFLICT(id) DO UPDATE SET
+		     name = excluded.name,
+		     pattern = excluded.pattern,
+		     applies_to = excluded.applies_to`,
+		e.EntityID, m.Name, m.Pattern, orDefault(m.AppliesTo, "NAME"))
+	if err != nil {
+		return fmt.Errorf("сохранить маску %s: %w", e.EntityID, err)
+	}
+	return nil
+}
+
+func orEmpty(s []string) []string {
+	if s == nil {
+		return []string{}
+	}
+	return s
+}
+
+func orDefault(s, def string) string {
+	if s == "" {
+		return def
+	}
+	return s
+}
+
+func rawOr(r json.RawMessage, def string) string {
+	if len(r) == 0 {
+		return def
+	}
+	return string(r)
+}
+
+func boolToInt(b bool) int {
+	if b {
+		return 1
+	}
+	return 0
+}
