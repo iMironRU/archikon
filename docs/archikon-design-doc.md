@@ -1,0 +1,745 @@
+# Архикон — Design Doc (технический проект)
+
+- **Версия:** 1.0
+- **Дата:** 2026-07-14
+- **Основание:** `archikon.md` v1.0 (концепция, грамматика, контракты). Шаг 7 дорожной карты.
+- **Что это:** перевод модели в физическую схему, API и SDK-интерфейсы. Ссылки «инв. N» — на §4 мастер-документа.
+
+---
+
+## 0. Отличия от черновой версии
+
+Каркас (префиксы `R_`/`D_`/`S_`, SQLite, Go-SDK) сохранён. Исправлено:
+
+| Что | Было | Стало |
+|-----|------|-------|
+| `R_Policies` PK | `id` PK + `UNIQUE(id, version)` — взаимоисключающе, две версии не сохранить | `PRIMARY KEY (id, version)` |
+| GFS-флаги | отсутствовали → движок ротации неработоспособен | `is_daily_keep` / `is_weekly_keep` / `is_monthly_keep` в `R_RecoveryPoints` |
+| `Restore(finalStep bool)` | рудимент цепочек (NORECOVERY/RECOVERY) | убран — restore одношаговый (инв. 3) |
+| `NotifierPlugin` | отсутствовал | добавлен (§4.3) |
+| `Produce(writer, tempPath)` | оба сразу — стратегия не знает, куда писать | `ProduceTarget` — строго либо поток, либо путь |
+| Restore/verify для MS SQL | принимали `io.Reader` | `RestoreRequiresFile` / `VerifyRequiresFile` — ядро стейджит и даёт путь |
+| `S_CoordinateHistory` | `PK(coordinate, native_id)` — одна запись на пару, не история | автоинкремент + временная ось |
+| Дерево распознавания | «отпечаток не совпал → тихий аларм»; `DISPLACED` на текущую базу | **громкий governance**; `DISPLACED` — на **вытесненный** источник |
+| Самобэкап | при каждом закрытии любой задачи | по расписанию |
+| Секреты | таблицы нет | `S_Secrets` (§1.5) |
+
+Вшито из рецензий: retry на WORM (§5.3), два сканера (§5.2), LOCKED vs RECOVERY (§6), GFS не ретроактивно (§5.4).
+
+---
+
+## 1. Физическая схема (SQLite DDL)
+
+Префиксы: `R_` — справочники (существительные), `D_` — документы (неизменяемые факты), `S_` — регистры/состояние.
+
+### 1.1 Журнал намерений (append-only)
+
+```sql
+-- Единый журнал (инв. 13): сквозная хронология для replay read-model и git-экспорта
+CREATE TABLE S_IntentJournal (
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    event_time  TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    entity_type TEXT NOT NULL,   -- 'Policy' | 'Destination' | 'Channel' | 'SourceDesired' | 'Mask'
+    entity_id   TEXT NOT NULL,   -- GUID
+    action      TEXT NOT NULL,   -- 'CREATE' | 'UPDATE' | 'DELETE'
+    payload     TEXT NOT NULL    -- JSON desired-state (БЕЗ секретов)
+);
+```
+
+### 1.2 Справочники
+
+```sql
+-- Источники (инв. 6: native_id присвоен нами, не заимствован)
+CREATE TABLE R_Sources (
+    native_id             TEXT PRIMARY KEY,
+    name                  TEXT NOT NULL,
+    source_type           TEXT NOT NULL,  -- 'FILE' | 'CLIENT_SERVER'
+    engine                TEXT NOT NULL,  -- 'MSSQL' | 'POSTGRESQL' | 'NONE'
+    -- роль и lineage: ПРОЕКЦИЯ над D_LineageRecognitions, материализуется при проведении (§5.5)
+    role                  TEXT NOT NULL DEFAULT 'ORIGINAL',  -- 'ORIGINAL'|'COPY'|'FORK'
+    lineage_ref           TEXT,
+    -- ВНЕ контура идентичности: дрейф 1С-адреса не порождает событий распознавания
+    connection_1c         TEXT,           -- JSON; NULL для файловых без сервера 1С
+    connection_db         TEXT,           -- JSON; NULL для файловых
+    -- В контуре идентичности: только СУБД-адрес / файловый путь (инв. 11)
+    normalized_coordinate TEXT NOT NULL,
+    coordinate_form       TEXT NOT NULL,  -- 'LOCAL_PATH' | 'UNC' | 'SQL'
+    lineage_fingerprint   TEXT,           -- family_guid (MSSQL) | NULL (1С/PG: = native_id, самореферентно)
+    data_category         TEXT NOT NULL DEFAULT 'PDN',  -- 'PDN'|'NON_PDN'
+    status                TEXT NOT NULL DEFAULT 'DISCOVERED',
+        -- 'DISCOVERED'|'OK'|'DEGRADED'|'LOST'|'DISPLACED'|'PARKED'|'IGNORED'|'ABSORBED'
+    active_policy_id      TEXT,
+    active_policy_version INTEGER,
+    last_scan_at          TIMESTAMP,
+    FOREIGN KEY (lineage_ref) REFERENCES R_Sources(native_id) ON DELETE SET NULL,
+    FOREIGN KEY (active_policy_id, active_policy_version)
+        REFERENCES R_Policies(id, version)
+);
+
+-- Политики: forward-only версии (инв. 13). PK составной — иначе версии не сохранить.
+CREATE TABLE R_Policies (
+    id                  TEXT NOT NULL,
+    version             INTEGER NOT NULL,
+    name                TEXT NOT NULL,
+    is_active           INTEGER NOT NULL DEFAULT 1,  -- активна одна версия
+    cron_schedule       TEXT NOT NULL,
+    timezone            TEXT NOT NULL DEFAULT 'UTC',
+    method_class        TEXT NOT NULL,  -- 'PHYSICAL'|'LOGICAL'|'SNAPSHOT'
+    retention_preset    TEXT NOT NULL,  -- 'SIMPLE'|'GFS_CLASSIC'|'LONG'|'CUSTOM'
+    retention_gfs       TEXT NOT NULL,  -- JSON {daily:7, weekly:4, monthly:12}
+    verification_rules  TEXT NOT NULL,  -- JSON {deep_verify_days:7, sampling:'ALL'|'SAMPLE'}
+    encryption_enabled  INTEGER NOT NULL DEFAULT 1,
+    destinations_json   TEXT NOT NULL,  -- JSON [dest_id] — ссылается, не владеет
+    channels_json       TEXT NOT NULL,  -- JSON [channel_id]
+    created_at          TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    PRIMARY KEY (id, version)
+);
+
+CREATE TABLE R_Destinations (
+    id                  TEXT PRIMARY KEY,
+    name                TEXT NOT NULL,
+    plugin_type         TEXT NOT NULL,  -- 'local'|'s3'|'sftp'|'ftp'|'yandex_disk'
+    connection_endpoint TEXT NOT NULL,  -- JSON БЕЗ секретов (креды → S_Secrets)
+    capabilities_json   TEXT NOT NULL,  -- манифест плагина
+    throttle_bps        INTEGER         -- троттлинг — свойство транспорта, не политики
+);
+
+CREATE TABLE R_NotificationChannels (
+    id                 TEXT PRIMARY KEY,
+    name               TEXT NOT NULL,
+    plugin_type        TEXT NOT NULL,  -- 'email'|'telegram'|'max'|'web_push'
+    subscribed_classes TEXT NOT NULL   -- JSON ['OPERATIONAL','GOVERNANCE','INFO']
+);
+
+-- Точки: справочник (существительное-результат), неистребимы через состояние (инв. 1, 5)
+CREATE TABLE R_RecoveryPoints (
+    id                 TEXT PRIMARY KEY,
+    source_ref         TEXT NOT NULL,   -- по идентичности, НЕ по координате (инв. 2)
+    task_ref           TEXT NOT NULL,   -- происхождение, не владение
+    class_type         TEXT NOT NULL,   -- 'PHYSICAL'|'LOGICAL'|'SNAPSHOT' — всегда FULL (инв. 3)
+    destination_ref    TEXT NOT NULL,
+    artifact_key       TEXT NOT NULL,   -- непрозрачен для плагина; иерархия строится ядром
+    artifact_hash      TEXT NOT NULL,
+    artifact_size      INTEGER NOT NULL,
+    trust_status       TEXT NOT NULL DEFAULT 'UNCONFIRMED',  -- ⇄ 'CONFIRMED' (обратим, инв. 21)
+    artifact_state     TEXT NOT NULL DEFAULT 'ALIVE',        -- → 'EXPIRED' (запись не удаляем)
+    meta_yml_written   INTEGER NOT NULL DEFAULT 0,           -- маркер завершённости (инв. 4)
+    -- GFS-флаги: проставляются ОДИН РАЗ при закрытии задачи по версии политики (§5.4).
+    -- Смена политики НЕ ретроактивна: старые точки доживают по своим флагам.
+    is_daily_keep      INTEGER NOT NULL DEFAULT 1,
+    is_weekly_keep     INTEGER NOT NULL DEFAULT 0,
+    is_monthly_keep    INTEGER NOT NULL DEFAULT 0,
+    retention_frozen   INTEGER NOT NULL DEFAULT 0,  -- 1 при списании источника / merge (§5.4)
+    pinned             INTEGER NOT NULL DEFAULT 0,  -- ручной pin: вечный архив
+    expiration_date    TIMESTAMP,
+    created_at         TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    FOREIGN KEY (source_ref)      REFERENCES R_Sources(native_id),      -- БЕЗ каскада (инв. 5)
+    FOREIGN KEY (destination_ref) REFERENCES R_Destinations(id),
+    FOREIGN KEY (task_ref)        REFERENCES D_BackupTasks(id)
+);
+```
+
+### 1.3 Документы (неизменяемые)
+
+```sql
+CREATE TABLE D_BackupTasks (
+    id                TEXT PRIMARY KEY,
+    source_ref        TEXT NOT NULL,
+    policy_id         TEXT NOT NULL,
+    policy_version    INTEGER NOT NULL,
+    start_time        TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    end_time          TIMESTAMP,
+    status            TEXT NOT NULL,  -- 'RUNNING'|'SUCCESS'|'FAILED'
+    step_log          TEXT,
+    created_point_ref TEXT,
+    FOREIGN KEY (source_ref) REFERENCES R_Sources(native_id)
+);
+-- Инв. 22: не более одной активной задачи на источник
+CREATE UNIQUE INDEX UQ_ActiveTask_PerSource
+    ON D_BackupTasks(source_ref) WHERE status = 'RUNNING';
+
+CREATE TABLE D_Restores (
+    id                 TEXT PRIMARY KEY,
+    point_ref          TEXT NOT NULL,
+    initiator_user     TEXT NOT NULL,
+    target_coordinate  TEXT NOT NULL,  -- JSON, полиморфно
+    -- Заполняется ЯДРОМ после прогона дерева (инв. 19) — стратегия отдаёт лишь сырьё
+    recognized_type    TEXT,           -- 'ROLLBACK'|'RENAME'|'FORK'|'OVERWRITE'
+    replacement_mode   TEXT NOT NULL,  -- 'SAFE_NEW_INSTANCE'|'DESTRUCTIVE_OVERWRITE'
+    idempotency_key    TEXT UNIQUE NOT NULL,
+    status             TEXT NOT NULL,  -- 'PENDING'|'RUNNING'|'SUCCESS'|'FAILED'|'CANCELLED'
+    created_at         TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    FOREIGN KEY (point_ref) REFERENCES R_RecoveryPoints(id)
+);
+
+-- Источник правды для R_Sources.role / lineage_ref (инв. 12: решает оператор)
+CREATE TABLE D_LineageRecognitions (
+    id                TEXT PRIMARY KEY,
+    source_ref        TEXT NOT NULL,  -- Y
+    lineage_ref       TEXT NOT NULL,  -- X
+    nature            TEXT NOT NULL,  -- 'COPY'|'FORK'
+    detection_method  TEXT NOT NULL,  -- 'CREATED_BY_ARCHIKON'|'DETECTED_BY_SCANNER'
+    operator_decision TEXT NOT NULL,  -- 'PENDING'|'ADOPT'|'REJECT'|'KEEP_PARKED'
+    decided_at        TIMESTAMP,
+    created_at        TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    FOREIGN KEY (source_ref)  REFERENCES R_Sources(native_id),
+    FOREIGN KEY (lineage_ref) REFERENCES R_Sources(native_id)
+);
+
+-- Учётный акт, НЕ data-merge (инв. 20)
+CREATE TABLE D_LineageMerges (
+    id                 TEXT PRIMARY KEY,
+    lineage_a_ref      TEXT NOT NULL,  -- закрывается → status='ABSORBED'
+    lineage_b_ref      TEXT NOT NULL,  -- наследник
+    merge_date         TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    freeze_retention_a INTEGER NOT NULL DEFAULT 1,
+    FOREIGN KEY (lineage_a_ref) REFERENCES R_Sources(native_id),
+    FOREIGN KEY (lineage_b_ref) REFERENCES R_Sources(native_id)
+);
+
+CREATE TABLE D_Alerts (
+    id           TEXT PRIMARY KEY,
+    alert_class  TEXT NOT NULL,  -- 'OPERATIONAL'|'GOVERNANCE'|'INFO' (инв. 26)
+    alert_type   TEXT NOT NULL,
+    severity     TEXT NOT NULL,  -- 'HIGH'|'MEDIUM'|'LOW'
+    source_ref   TEXT,
+    payload_json TEXT NOT NULL,
+    created_at   TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    FOREIGN KEY (source_ref) REFERENCES R_Sources(native_id)
+);
+-- Связь алерт↔канал НЕ хранится: маршрутизация динамическая по подпискам
+```
+
+### 1.4 Регистры
+
+```sql
+-- DEK вне артефакта и вне точки: разрешает конфликт «ротация ключа vs WORM» (инв. 27)
+CREATE TABLE S_PointKeys (
+    point_id               TEXT PRIMARY KEY,
+    wrapped_dek            BLOB NOT NULL,
+    master_key_fingerprint TEXT NOT NULL,  -- каким KEK разворачивать перед re-wrap
+    rewrapped_at           TIMESTAMP,
+    FOREIGN KEY (point_id) REFERENCES R_RecoveryPoints(id) ON DELETE CASCADE
+);
+
+-- История: нужна временная ось (не PK по паре!) — питается observed-событиями сканера
+CREATE TABLE S_CoordinateHistory (
+    id                    INTEGER PRIMARY KEY AUTOINCREMENT,
+    native_id             TEXT NOT NULL,
+    normalized_coordinate TEXT NOT NULL,
+    coordinate_form       TEXT NOT NULL,
+    observed_from         TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    observed_to           TIMESTAMP,     -- NULL = текущая
+    FOREIGN KEY (native_id) REFERENCES R_Sources(native_id)
+);
+
+-- Память привязок координата↔id: ответ оператора запоминается, повтор не дёргает
+CREATE TABLE S_CoordinateBindings (
+    normalized_coordinate TEXT PRIMARY KEY,
+    native_id             TEXT NOT NULL,
+    confirmed_by_operator INTEGER NOT NULL DEFAULT 0,
+    confirmed_at          TIMESTAMP,
+    FOREIGN KEY (native_id) REFERENCES R_Sources(native_id)
+);
+```
+
+### 1.5 Секреты
+
+```sql
+-- Креды назначений и прочее. Envelope: значение зашифровано под KEK из passphrase.
+-- В git-экспорт НЕ попадает. При DR вводится вручную (bootstrap, §6.2).
+CREATE TABLE S_Secrets (
+    id                     TEXT PRIMARY KEY,
+    scope                  TEXT NOT NULL,  -- 'DESTINATION'|'DB_BACKUP_USER'|'CHANNEL'
+    owner_ref              TEXT NOT NULL,  -- id назначения/канала/источника
+    encrypted_value        BLOB NOT NULL,
+    master_key_fingerprint TEXT NOT NULL,
+    updated_at             TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+```
+
+### 1.6 Индексы
+
+```sql
+CREATE INDEX IDX_Points_Source     ON R_RecoveryPoints(source_ref, expiration_date);
+CREATE INDEX IDX_Points_Restorable ON R_RecoveryPoints(artifact_state, trust_status, meta_yml_written);
+CREATE INDEX IDX_Points_Rotation   ON R_RecoveryPoints(is_daily_keep, is_weekly_keep, is_monthly_keep, retention_frozen, pinned);
+CREATE INDEX IDX_Tasks_Source      ON D_BackupTasks(source_ref, status);
+CREATE INDEX IDX_CoordHist_Lookup  ON S_CoordinateHistory(normalized_coordinate, observed_to);
+CREATE INDEX IDX_Alerts_Class      ON D_Alerts(alert_class, created_at);
+```
+
+### 1.7 Проекция: КаталогТочек
+
+Не таблица — VIEW над справочником (инв. 1).
+
+```sql
+CREATE VIEW V_Catalog AS
+SELECT p.*, d.plugin_type,
+       -- restorable = жив И подтверждена И yml дописан.
+       -- WORM-исключение: на immutable точка может быть EXPIRED логически,
+       -- но физически жива → фактическую доступность даёт check_integrity (§5.3)
+       CASE WHEN p.artifact_state='ALIVE'
+             AND p.trust_status='CONFIRMED'
+             AND p.meta_yml_written=1
+            THEN 1 ELSE 0 END AS restorable
+FROM R_RecoveryPoints p
+JOIN R_Destinations d ON d.id = p.destination_ref;
+```
+
+---
+
+## 2. Ключ артефакта
+
+Строит **ядро**; для плагина ключ непрозрачен (строка, §9.1 мастера).
+
+**Гибрид: машинный префикс + человеческое имя** (детали — `archikon-naming.md`).
+
+```
+sources/{native_id}/{ИМЯ_ПО_ШАБЛОНУ}.bin       — артефакт
+sources/{native_id}/{ИМЯ_ПО_ШАБЛОНУ}.meta.yml  — метаданные (ПОСЛЕДНИМ, инв. 4; DEK внутри НЕТ)
+__archikon_self__/{timestamp}.selfbackup       — самобэкап (шаблон не применяется)
+
+пример: sources/4a1102cd-.../Бухгалтерия_20260714_0300_a1b2.bin
+```
+
+- **Префикс машинный** (`native_id`) — стабилен, переживает переименование базы, даёт эффективный `list(префикс)` при DR.
+- **Имя файла — по шаблону оператора** (`naming_template` в политике). Обязан содержать `{short}`/`{point_id}` — иначе уникальность не гарантирована. Санитизация: кириллица/пробелы/запрещённые символы (см. naming §5).
+- **Имя — ярлык, не состояние** (инв. 1): парсить его для логики запрещено; правда — в каталоге и `meta.yml`.
+- Перезапись запрещена; `attempt-N` при ретрае на WORM — техническая метка ядра (§5.6).
+
+---
+
+## 3. API (OpenAPI 3.0, локальный)
+
+```yaml
+openapi: 3.0.3
+info:
+  title: Архикон Local API
+  version: 1.0.0
+paths:
+  /api/v1/state:
+    get:
+      summary: Режим инстанса
+      description: |
+        NORMAL — работает. LOCKED — ключи есть, ждёт passphrase.
+        RECOVERY — чистый инстанс: намерения нет, нужен bootstrap (§6).
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  mode: { type: string, enum: [NORMAL, LOCKED, RECOVERY] }
+
+  /api/v1/auth/unlock:
+    post:
+      summary: Ввод passphrase (LOCKED → NORMAL)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [passphrase]
+              properties:
+                passphrase: { type: string, format: password }
+      responses:
+        '200': { description: Разблокирован }
+        '401': { description: Неверная фраза }
+
+  /api/v1/recovery/bootstrap:
+    post:
+      summary: 'DR шаг 0: ручной ввод creds назначения (минует envelope)'
+      description: Разрывает круг «creds внутри самобэкапа». Только в режиме RECOVERY.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [plugin_type, endpoint, credentials]
+              properties:
+                plugin_type: { type: string }
+                endpoint:    { type: object }
+                credentials: { type: object }
+      responses:
+        '200':
+          description: Список найденных самобэкапов (list __archikon_self__/)
+        '409': { description: Инстанс не в режиме RECOVERY }
+
+  /api/v1/sources:
+    get:
+      summary: Источники с фильтрами
+      parameters:
+        - { name: status, in: query, schema: { type: string } }
+        - { name: red_only, in: query, schema: { type: boolean } }
+
+  /api/v1/sources/pending-decisions:
+    get:
+      summary: Распознавания, ждущие ответа оператора
+      description: Один вопрос за раз (анти-фатиг). Ответ запоминается в S_CoordinateBindings.
+
+  /api/v1/sources/{native_id}/recognition:
+    post:
+      summary: Решение оператора по природе источника
+      description: |
+        Создаёт D_LineageRecognitions и МАТЕРИАЛИЗУЕТ проекцию role/lineage_ref (§5.5).
+        Переход копия→форк — только этим вызовом (инв. 12), автоматом никогда.
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [decision]
+              properties:
+                decision: { type: string, enum: [ADOPT_AS_FORK, REJECT_IGNORE, KEEP_PARKED] }
+                active_policy_id: { type: string, format: uuid }
+
+  /api/v1/restores:
+    post:
+      summary: Запуск восстановления (одношаговое, локальное)
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [point_id, target_coordinate, replacement_mode, idempotency_key]
+              properties:
+                point_id:          { type: string, format: uuid }
+                target_coordinate: { type: object }
+                replacement_mode:  { type: string, enum: [SAFE_NEW_INSTANCE, DESTRUCTIVE_OVERWRITE] }
+                idempotency_key:   { type: string, format: uuid }
+      responses:
+        '201': { description: Документ создан }
+        '409': { description: 'Конфликт idempotency_key ИЛИ overwrite без DESTRUCTIVE_OVERWRITE' }
+        '412': { description: 'Точка не restorable (verify не пройден)' }
+
+  /api/v1/policies/{id}/versions:
+    post:
+      summary: Новая версия политики (forward-only)
+      description: |
+        НЕ ретроактивно: новая схема retention — только для будущих копий.
+        Ответ содержит affected_points_count — сколько существующих точек
+        доживут по старой схеме. UI обязан это показать.
+      responses:
+        '201':
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  version: { type: integer }
+                  affected_points_count: { type: integer }
+                  warning: { type: string }
+```
+
+---
+
+## 4. Go SDK
+
+### 4.1 Стратегия метода
+
+```go
+package sdk
+
+import ("context"; "io")
+
+type MethodManifest struct {
+    ClassType            string `json:"class_type"`             // PHYSICAL|LOGICAL|SNAPSHOT
+    ConsistencyLevel     string `json:"consistency_level"`      // APPLICATION|CRASH
+    SupportsStreaming    bool   `json:"supports_streaming"`     // пишет в io.Writer
+    Platform             string `json:"platform"`               // windows|linux|any
+    ProvidesLineage      bool   `json:"provides_lineage"`       // family_guid
+    ProvidesRestoreSignal bool  `json:"provides_restore_signal"`// restorehistory / pg_controldata
+    VerifyRequiresFile   bool   `json:"verify_requires_file"`   // RESTORE VERIFYONLY, chdbfl → нужен путь
+    RestoreRequiresFile  bool   `json:"restore_requires_file"`  // RESTORE DATABASE читает файл, не поток
+    ManagedCompatible    bool   `json:"managed_compatible"`     // MVP: bool; при managed → перечисление
+    // Цепочек/инкремента НЕТ (инв. 3): снимки ФС используются ТОЛЬКО как полные
+}
+
+// Куда писать — решает ЯДРО (инв. 24). Заполнено строго одно поле.
+type ProduceTarget struct {
+    Writer    io.Writer // потоковый режим: подключён к put() плагина через io.Pipe
+    LocalPath string    // непотоковый: ядро стейджит, затем put() целиком
+}
+
+type EstimateSize struct {
+    StagingBytes int64 // место на источнике под temp; 0 если потоковый
+    FinalBytes   int64 // итог на назначении
+}
+
+// Сырьё для классификации. Тип события определяет ЯДРО (инв. 19):
+// стратегия не знает, «сам ли Архикон это делал».
+type RestoreEvidence struct {
+    ActualCoordinate   string
+    LineageOnTarget    string // родословная целевой базы ПОСЛЕ восстановления
+    ForeignRestoreSeen bool
+}
+
+type MethodStrategy interface {
+    Manifest() MethodManifest
+    Probe(ctx context.Context, conn ConnectionInfo) (ProbeResult, error)
+    Estimate(ctx context.Context, conn ConnectionInfo) (EstimateSize, error)
+
+    // Полная копия (инв. 3). Живая база, пользователей не выгоняем (инв. 17).
+    Produce(ctx context.Context, conn ConnectionInfo, target ProduceTarget) (ProduceResult, error)
+
+    // Deep-проверка. Артефакт даёт ядро: поток ИЛИ путь (если VerifyRequiresFile).
+    ValidateRestorability(ctx context.Context, artifact ArtifactSource) (bool, error)
+
+    // Одношаговый (цепочек нет → нет finalStep/NORECOVERY).
+    // Возвращает СЫРЬЁ, не тип события.
+    Restore(ctx context.Context, artifact ArtifactSource, target string, mode string) (RestoreEvidence, error)
+
+    // Зовутся и из цикла скана, не только из backup/restore
+    ReadLineage(ctx context.Context, conn ConnectionInfo) (string, error)
+    ReadRestoreSignal(ctx context.Context, conn ConnectionInfo) (RestoreSignal, error)
+
+    // Ядро вызывает ВСЕГДА, включая аварийный путь (инв. 23)
+    Cleanup(ctx context.Context, tempPath string) error
+}
+
+type ArtifactSource struct {
+    Reader    io.Reader // если VerifyRequiresFile/RestoreRequiresFile = false
+    LocalPath string    // ядро сматериализовало из fetch()
+}
+type ProbeResult struct { Status string; Reasons []string } // OK|DEGRADED|IMPOSSIBLE
+type ProduceResult struct { BytesWritten int64; Hash string }
+type RestoreSignal struct { Detected bool; At string; Source string }
+type ConnectionInfo struct { Conn1C, ConnDB string; Creds []byte }
+```
+
+### 4.2 Плагин хранилища
+
+```go
+type StorageManifest struct {
+    PluginType        string `json:"plugin_type"`
+    SupportsStreaming bool   `json:"supports_streaming"`
+    IsImmutable       bool   `json:"is_immutable"`   // WORM: гарантия против удаления, включая злоумышленника с кредами
+    ServerSideEncrypt bool   `json:"server_side_encrypt"` // ДОПОЛНИТЕЛЬНО к нашему envelope
+    SupportsResume    bool   `json:"supports_resume"`
+    SupportsRangeRead bool   `json:"supports_range_read"`
+}
+
+type StoragePlugin interface {
+    Manifest() StorageManifest
+    Put(ctx context.Context, key string, r io.Reader, creds []byte) (int64, error)
+    Fetch(ctx context.Context, key string, creds []byte) (io.ReadCloser, error)
+    FetchRange(ctx context.Context, key string, offset, length int64, creds []byte) (io.ReadCloser, error)
+    List(ctx context.Context, prefix string, creds []byte) ([]string, error)
+    Delete(ctx context.Context, key string, creds []byte) error // ядро НЕ зовёт при IsImmutable
+    CheckIntegrity(ctx context.Context, key string, expectedSize int64, creds []byte) (bool, error) // shallow: без хеша
+    CheckQuota(ctx context.Context, creds []byte) (free, total int64, err error)
+}
+```
+
+### 4.3 Плагин уведомлений
+
+```go
+type NotifierManifest struct {
+    PluginType      string `json:"plugin_type"`
+    RichFormat      bool   `json:"rich_format"`   // плагин рендерит САМ
+    Attachments     bool   `json:"attachments"`
+    DeliveryReceipt bool   `json:"delivery_receipt"`
+    RateLimited     bool   `json:"rate_limited"`
+}
+
+// Ядро формирует структурированное сообщение; плагин рендерит под свой формат.
+// Ядро не знает, как рендерить под Telegram.
+type Message struct {
+    ID        string
+    Class     string // OPERATIONAL|GOVERNANCE|INFO — уже отфильтровано ядром по подписке
+    Severity  string
+    Subject   string
+    BodyPlain string // ОБЯЗАТЕЛЬНЫЙ fallback
+    BodyRich  string // если RichFormat
+    Payload   map[string]string
+    Attachment []byte
+}
+
+type NotifierPlugin interface {
+    Manifest() NotifierManifest
+    Send(ctx context.Context, msg Message, config []byte) error // упал → очередь ретрая, бэкап не страдает
+}
+```
+
+---
+
+## 5. Алгоритмы ядра
+
+### 5.1 Pre-flight (функция ядра)
+
+Сравнивает и решает **ядро** — ни стратегия, ни плагин не знают друг о друге.
+
+```
+1. Захват семафора lock:source:native_id       → занят? отложить (инв. 22)
+2. strategy.Probe()                             → DEGRADED/IMPOSSIBLE? отказ + алерт
+3. est := strategy.Estimate()                   → StagingBytes, FinalBytes
+4. free := storage.CheckQuota()
+5. est.FinalBytes + запас > free                → ОТКАЗ + операционный алерт «мало места»
+6. est.StagingBytes > свободного на источнике   → ОТКАЗ (только если !SupportsStreaming)
+7. Выбор транспорта:
+     method.SupportsStreaming && storage.SupportsStreaming
+        → io.Pipe: ProduceTarget{Writer} ⇄ storage.Put()
+        → иначе:   ProduceTarget{LocalPath} → storage.Put(temp)
+8. defer strategy.Cleanup()                     ← ВСЕГДА, включая панику (инв. 23)
+```
+
+### 5.2 Сканеры — два разных, не один
+
+**Клиент-серверный** (rac/ras применимы — есть кластер):
+```
+rac/ras → «с какой СУБД работаешь?» → тип, адрес, имя базы
+       → идём к SQL напрямую по сети (тем же маршрутом, что 1С)
+       → ReadLineage() → family_guid (MSSQL) | none (PG)
+1С видна, СУБД недостижима/нет прав → DEGRADED
+```
+
+**Файловый** (rac/ras НЕприменимы — кластера нет!):
+```
+обход каталогов (локальных и UNC) → поиск *.1CD
+       → чтение заголовка .1CD (версия, идентификатор)
+       → поиск нашей метки-файла рядом (несёт native_id + путь-на-момент)
+       → нормализация координаты (UNC-канон → UUID тома)
+Родословной от СУБД нет → = native_id (самореферентно)
+```
+
+Оба зовут `ReadRestoreSignal()` **периодически**, не только при бэкапе.
+
+### 5.3 Дерево распознавания (исправленное)
+
+```
+Скан нашёл базу на координате C (нормализованной)
+│
+├─ C есть в S_CoordinateBindings?
+│   │
+│   ├─ ДА → сверяем отпечаток (lineage_fingerprint / метка / сохранённый id)
+│   │       │
+│   │       ├─ совпал → штатно. ReadRestoreSignal()?
+│   │       │            ├─ сигнал есть, Архикон сам НЕ делал
+│   │       │            │    → ВОПРОС оператору: «откат Y или иное?» (не решаем молча)
+│   │       │            └─ нет → status=OK
+│   │       │
+│   │       └─ НЕ совпал (ЧУЖАЯ родословная) → OVERWRITE, линия рвётся
+│   │            ├─ прежний источник Y → status='DISPLACED' (вытеснен ОН, не новая база)
+│   │            │   его точки ЖИВЫ и restorable (точка ≠ координата, инв. 2)
+│   │            ├─ ГРОМКИЙ GOVERNANCE-алерт (возможно уничтожена боевая) — не «тихий»
+│   │            └─ авто-действий НЕТ; предлагаем форс-бэкап — кнопку жмёт человек
+│   │
+│   └─ НЕТ → ReadLineage()
+│           │
+│           ├─ есть family_guid → ищем источник с той же родословной
+│           │    ├─ найден на ДРУГОЙ живой координате (сосуществует)
+│           │    │    → КОПИЯ (инв. 9). role='COPY', status='PARKED', не бэкапим.
+│           │    │      D_LineageRecognitions(PENDING) → вопрос оператору.
+│           │    │      «Живая» = статус ≠ ABSORBED (DEGRADED/LOST тоже живые).
+│           │    ├─ найден, но старая координата ИСЧЕЗЛА → ПЕРЕЕЗД/ПЕРЕИМЕНОВАНИЕ
+│           │    │    → обновляем координату, S_CoordinateHistory, ИНФО-алерт
+│           │    └─ не найден → новая база
+│           │
+│           └─ родословной нет (1С/PG) → ищем нашу метку рядом
+│                ├─ метка есть, путь-в-метке ≠ фактический
+│                │    → «метка помнит другое место»: копия или переезд?
+│                │      ВОПРОС оператору, ответ → S_CoordinateBindings (больше не спросим)
+│                ├─ метка есть, путь совпал → штатно
+│                └─ метки нет → НОВАЯ база: native_id = GUID,
+│                     status='DISCOVERED', пишем метку, предлагаем план
+```
+
+### 5.4 Ротация
+
+```
+Проставление флагов — ОДИН РАЗ при закрытии D_BackupTasks по policy_version задачи:
+  is_daily_keep = 1 (всегда для новой)
+  пересчёт слотов: последняя копия дня/недели/месяца в окне → соответствующий флаг
+  вытесненные за окно → флаг снимается
+
+Смена версии политики НЕ ретроактивна:
+  новые копии → новая схема; существующие доживают по СВОИМ флагам.
+  API возвращает affected_points_count; UI обязан показать:
+  «новая схема — для будущих копий; N точек доживут по старой».
+
+Заморозка (retention_frozen=1): при списании источника / merge линии A.
+  Флаги фиксируются как есть, пересчёта не будет — точки естественно стареют.
+
+Движок (периодический):
+  SELECT ... WHERE is_daily_keep=0 AND is_weekly_keep=0 AND is_monthly_keep=0
+              AND pinned=0
+  → artifact_state = 'EXPIRED'
+  → if !destination.IsImmutable: storage.Delete(key)
+    else: НЕ удаляем — «EXPIRED» логический; физически жив, пока хранилище не подчистит;
+          restorable для WORM определяется фактическим наличием (check_integrity)
+```
+
+### 5.5 Материализация проекции role/lineage_ref
+
+```
+POST /sources/{id}/recognition (decision) →
+  1. INSERT D_LineageRecognitions (факт — правда)
+  2. UPDATE R_Sources SET role=?, lineage_ref=?, status=?   ← материализация проекции
+       ADOPT_AS_FORK → role='FORK',  status='OK', назначить политику
+       REJECT_IGNORE → role='COPY',  status='IGNORED'  (алерт гашен НАВСЕГДА)
+       KEEP_PARKED   → role='COPY',  status='PARKED'
+  3. INSERT S_CoordinateBindings (запомнили — повторно не спросим)
+```
+Поле в справочнике — **кэш документа**; править его в UI напрямую нельзя.
+
+### 5.6 Retry `put` — ветка WORM
+
+Разрешение противоречия «идемпотентный retry vs запрет delete на immutable»:
+
+```
+Обрыв put(key):
+  ├─ SupportsResume         → докачка со смещения
+  ├─ !Resume && !Immutable  → Delete(key) + Put(key) заново
+  └─ !Resume && Immutable   → Delete ЗАПРЕЩЁН.
+       → Put под НОВЫМ ключом: {point_id}-attempt-{N}.bin
+       → недописанный orphan бросаем: он безвреден (нет meta.yml → в каталог не попадёт),
+         но НЕ вычищаем — только retention самого хранилища.
+       ⚠ orphan'ы копятся → CheckQuota/pre-flight обязаны это учитывать.
+```
+
+---
+
+## 6. Режимы инстанса и DR
+
+### 6.1 Три режима (LOCKED ≠ RECOVERY)
+
+| Режим | Состояние | UI |
+|-------|-----------|-----|
+| `NORMAL` | работает, KEK в памяти | обычные экраны |
+| `LOCKED` | **намерение и ключи есть**, ждёт passphrase | одно поле passphrase |
+| `RECOVERY` | **чистый инстанс**: намерения нет, ключей нет | мастер DR (§6.2) |
+
+Не путать: LOCKED — «расшифруй меня», RECOVERY — «восстанови меня с нуля».
+
+### 6.2 DR-bootstrap
+
+```
+1. Чистый бинарь стартует → RECOVERY (API 423, кроме /recovery/*)
+2. Админ выбирает тип назначения, ВРУЧНУЮ вводит creds
+   → минует envelope (иначе круг: creds внутри самобэкапа, до которого без creds не добраться)
+3. storage.List("__archikon_self__/") → выбор архива → Fetch()
+4. Импорт намерения (S_IntentJournal replay → read-model)
+5. Passphrase → KEK → unwrap S_PointKeys, S_Secrets
+6. → NORMAL
+```
+
+**Самобэкап:** по расписанию (не при каждой задаче) — дамп SQLite, шифрование под KEK, `put` в `__archikon_self__/`.
+
+---
+
+## 7. Открытые вопросы реализации
+
+- **VSS-писатель 1С регистрируется агентом сервера 1С (ragent/rphost).** В чисто файловом сценарии (база на шаре, толстые клиенты напрямую) на хосте файла сервиса 1С нет → писателя ставить некому → **VSS даст гарантированно crash-consistent**, а не «application при удаче». **Проверить эмпирически**; вероятно, переформулировать матрицу: для файловых без сервера 1С — crash по умолчанию, не «деградация».
+- **PG restore-детектор на уровне базы** (не кластера): `pg_controldata` кластерный; вероятно смена OID / mtime в `PGDATA/base/{oid}`. Проверить.
+- **Таблица алиасов СУБД:** 1С отдаёт `.\SQLEXPRESS` / `localhost` / NetBIOS — не резолвятся из сегмента Архикона. Нужна карта трансляции.
+- **Сетевой namespace:** канон UNC → UUID тома/шары (Windows `\\fs\share` vs Linux mount-point).
+- **«Живая координата»** (инв. 9): считаем живыми DEGRADED и LOST (иначе граница «дрейф vs копия» зависит от таймингов скана); не-живые — только ABSORBED.
+- Дедупликация алертов: упала одна СУБД → 50 баз не бэкапились → один сводный или 50?
+- GFS: границы недели/месяца (календарные vs скользящие, TZ); «последняя копия слота» при нескольких за день.
+- Частота deep-verify vs нагрузка (главный operational cost).
+- Гонка: ротация vs незавершённый verify.
+- Идемпотентность `put` при `attempt-N`: как ядро находит «свой» последний удачный ключ.

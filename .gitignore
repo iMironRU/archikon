@@ -1,0 +1,33 @@
+# build
+/bin/
+/dist/
+*.exe
+*.exe~
+*.dll
+*.so
+*.dylib
+
+# test
+*.test
+*.out
+coverage.*
+
+# local runtime state
+/var/
+*.db
+*.db-wal
+*.db-shm
+*.sqlite
+*.selfbackup
+
+# secrets / local config
+*.local.yml
+*.local.yaml
+.env
+.env.*
+
+# editors / OS
+.idea/
+.vscode/
+.DS_Store
+Thumbs.db
