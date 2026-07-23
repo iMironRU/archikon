@@ -29,13 +29,14 @@
 - `internal/naming` — шаблоны и ключи артефактов (naming-doc);
 - `internal/intent` — журнал намерений, forward-only версии, replay для DR;
 - `internal/plugins/local` — назначение «папка»;
-- `internal/crypto` — envelope-шифрование: KEK, мастер-ключ, DEK на точку;
-- `internal/core` — pre-flight, ротация GFS, оркестратор задачи, `meta.yml`;
+- `internal/crypto` — envelope-шифрование: KEK, мастер-ключ, DEK на точку, секреты;
+- `internal/runtime` — реестр назначений и подбор стратегии метода;
+- `internal/core` — pre-flight, оркестратор задачи, `meta.yml`, ротация GFS,
+  планировщик, цикл проверки, восстановление с классификацией события;
 - `internal/methods/mssql` — стратегия `mssql_native`;
-- `cmd/archikond` — точка входа, пока только поднимает состояние.
+- `cmd/archikond` — демон: разворачивает ключи, крутит тик и проход проверки.
 
-Дальше: планировщик (cron поверх политик), verify-цикл, сканеры и дерево
-распознавания, восстановление, локальный API, самобэкап и DR-мастер.
+Дальше: локальный API, сканеры и дерево распознавания, самобэкап и DR-мастер.
 
 Стратегия `mssql_native` на живом SQL Server ещё не проверялась: покрыты
 модульно генерация команд, манифест и разбор конфигурации.
@@ -47,7 +48,7 @@ go build ./... && go test ./...
 ```
 
 ```bash
-go run ./cmd/archikond -data var
+ARCHIKON_PASSPHRASE="фраза" go run ./cmd/archikond -data var
 ```
 
 Драйвер SQLite — `modernc.org/sqlite` (чистый Go): единый бинарник без cgo под

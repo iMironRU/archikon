@@ -32,14 +32,16 @@ func main() {
 	dataDir := flag.String("data", "var", "каталог состояния инстанса")
 	interval := flag.Duration("tick", time.Minute, "период тика планировщика")
 	rpo := flag.Duration("rpo", core.DefaultRPO, "через сколько без копии поднимать алерт")
+	verifyAfter := flag.Duration("verify-after", 7*24*time.Hour, "как часто перепроверять точку целиком")
+	verifyBatch := flag.Int("verify-batch", 5, "сколько точек проверять целиком за проход")
 	flag.Parse()
 
-	if err := run(*dataDir, *interval, *rpo); err != nil {
+	if err := run(*dataDir, *interval, *rpo, *verifyAfter, *verifyBatch); err != nil {
 		log.Fatalf("archikond: %v", err)
 	}
 }
 
-func run(dataDir string, interval, rpo time.Duration) error {
+func run(dataDir string, interval, rpo, verifyAfter time.Duration, verifyBatch int) error {
 	stagingDir := filepath.Join(dataDir, "staging")
 	for _, dir := range []string{dataDir, stagingDir} {
 		if err := os.MkdirAll(dir, 0o750); err != nil {
@@ -66,12 +68,21 @@ func run(dataDir string, interval, rpo time.Duration) error {
 	}
 
 	registry := runtime.NewRegistry(db, keyring)
+	connections := connectionResolver(db, keyring)
+	verifier := &core.Verifier{
+		DB:           db,
+		Destinations: registry,
+		Keys:         keyring,
+		Methods:      runtime.MethodFor,
+		Connections:  connections,
+		StagingDir:   stagingDir,
+	}
 	scheduler := &core.Scheduler{
 		DB:           db,
 		Keyring:      keyring,
 		Destinations: registry,
 		Methods:      runtime.MethodFor,
-		Connections:  connectionResolver(db, keyring),
+		Connections:  connections,
 		StagingDir:   stagingDir,
 		RPO:          rpo,
 	}
@@ -84,7 +95,7 @@ func run(dataDir string, interval, rpo time.Duration) error {
 	defer ticker.Stop()
 
 	for {
-		tick(ctx, scheduler)
+		tick(ctx, scheduler, verifier, verifyAfter, verifyBatch)
 		select {
 		case <-ctx.Done():
 			log.Print("archikon: остановка")
@@ -96,7 +107,12 @@ func run(dataDir string, interval, rpo time.Duration) error {
 
 // tick не роняет демон на ошибке прохода: упавшая задача — повод для алерта,
 // а не для остановки защиты остальных баз.
-func tick(ctx context.Context, scheduler *core.Scheduler) {
+func tick(
+	ctx context.Context, scheduler *core.Scheduler, verifier *core.Verifier,
+	verifyAfter time.Duration, verifyBatch int,
+) {
+	defer verifyPass(ctx, verifier, verifyAfter, verifyBatch)
+
 	report, err := scheduler.Tick(ctx)
 	if err != nil {
 		log.Printf("archikon: тик прерван: %v", err)
@@ -113,6 +129,27 @@ func tick(ctx context.Context, scheduler *core.Scheduler) {
 	}
 	for point, err := range report.Rotation.Failures {
 		log.Printf("archikon: точка %s: %v", point, err)
+	}
+}
+
+// verifyPass гоняет deep-проверку выборочно — это главный operational cost
+// системы (§10.7), и запускать её на всё подряд каждый тик нельзя.
+func verifyPass(ctx context.Context, verifier *core.Verifier, after time.Duration, batch int) {
+	report, err := verifier.Pass(ctx, after, batch)
+	if err != nil {
+		log.Printf("archikon: проход проверки прерван: %v", err)
+		return
+	}
+	if len(report.Confirmed) > 0 {
+		log.Printf("archikon: подтверждено точек: %d", len(report.Confirmed))
+	}
+	// Регрессия — самое важное, что может сказать проверка: копия, на которую
+	// рассчитывали, перестала быть рабочей.
+	for _, point := range report.Regressed {
+		log.Printf("archikon: ТОЧКА %s ПЕРЕСТАЛА БЫТЬ ВОССТАНОВИМОЙ", point)
+	}
+	for point, err := range report.Failures {
+		log.Printf("archikon: проверка точки %s: %v", point, err)
 	}
 }
 

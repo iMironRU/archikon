@@ -20,6 +20,12 @@ const (
 	AlertVerifyRegression = "VERIFY_REGRESSION"
 	AlertRotationDone     = "ROTATION_DONE"
 	AlertLowSpace         = "LOW_SPACE"
+	AlertIntegrityFailed  = "INTEGRITY_FAILED"
+	// Governance: полная копия оказалась там, где её раньше не было, либо
+	// законное, но необратимое действие над чужими данными (§11.2).
+	AlertDestructiveRestore = "DESTRUCTIVE_RESTORE_DONE"
+	AlertOverwriteDetected  = "OVERWRITE_DETECTED"
+	AlertForkCreated        = "FORK_CREATED"
 )
 
 // Alert — факт для маршрутизации. Связь с каналом не хранится: ядро отдаёт
