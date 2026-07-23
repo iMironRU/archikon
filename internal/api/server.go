@@ -1,0 +1,142 @@
+package api
+
+import (
+	"database/sql"
+	"encoding/json"
+	"log"
+	"net/http"
+	"strings"
+
+	"github.com/archikon/archikon/internal/core"
+	"github.com/archikon/archikon/internal/runtime"
+)
+
+// Роли локального RBAC (§12.4). Кросс-инстансной авторизации нет.
+const (
+	RoleViewer   = "viewer"
+	RoleOperator = "operator"
+)
+
+// Server — локальный API одного инстанса.
+type Server struct {
+	DB          *sql.DB
+	Instance    *Instance
+	Registry    *runtime.Registry
+	Methods     core.MethodResolver
+	Connections core.ConnectionResolver
+	StagingDir  string
+
+	// Tokens — токен → роль. Заводятся снаружи (конфиг инстанса).
+	Tokens map[string]string
+
+	// Log — куда писать отказы авторизации; аудит пишется на исполнителе (инв. 29).
+	Log *log.Logger
+}
+
+// Handler собирает маршруты.
+//
+// Порядок обёрток важен: сначала выясняем, кто пришёл, и лишь потом — можно ли
+// сейчас вообще работать. Иначе анонимный запрос к заблокированному инстансу
+// получил бы 423 вместо 401 и узнал бы о нём больше, чем следует.
+func (s *Server) Handler() http.Handler {
+	mux := http.NewServeMux()
+
+	// Доступны всегда: без них не выйти из LOCKED и не понять, что происходит.
+	mux.HandleFunc("GET /api/v1/state", s.handleState)
+	mux.HandleFunc("POST /api/v1/auth/unlock", s.handleUnlock)
+
+	mux.HandleFunc("GET /api/v1/sources", s.handleSources)
+	mux.HandleFunc("GET /api/v1/sources/pending-decisions", s.handlePendingDecisions)
+	mux.HandleFunc("POST /api/v1/sources/{id}/recognition", s.handleRecognition)
+
+	mux.HandleFunc("GET /api/v1/policies", s.handlePolicies)
+	mux.HandleFunc("POST /api/v1/policies", s.handleCreatePolicy)
+	mux.HandleFunc("POST /api/v1/policies/{id}/versions", s.handlePolicyVersion)
+
+	mux.HandleFunc("GET /api/v1/destinations", s.handleDestinations)
+	mux.HandleFunc("POST /api/v1/destinations", s.handleCreateDestination)
+
+	mux.HandleFunc("GET /api/v1/catalog", s.handleCatalog)
+	mux.HandleFunc("POST /api/v1/restores", s.handleRestore)
+	mux.HandleFunc("GET /api/v1/alerts", s.handleAlerts)
+
+	return s.authenticate(s.gate(mux))
+}
+
+// alwaysOpen — пути, доступные в любом режиме.
+func alwaysOpen(path string) bool {
+	return path == "/api/v1/state" ||
+		path == "/api/v1/auth/unlock" ||
+		strings.HasPrefix(path, "/api/v1/recovery/")
+}
+
+// gate закрывает API, пока ключи не развёрнуты: 423 Locked (§6.2 design-doc).
+// Отдавать каталог или список источников заблокированному инстансу нельзя —
+// он их попросту не может прочитать осмысленно.
+func (s *Server) gate(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if alwaysOpen(r.URL.Path) {
+			next.ServeHTTP(w, r)
+			return
+		}
+		if mode := s.Instance.Mode(); mode != ModeNormal {
+			writeError(w, http.StatusLocked, "инстанс в режиме "+mode)
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
+type roleKey struct{}
+
+// authenticate сопоставляет токен с ролью. Токен viewer'а даёт только чтение:
+// разделение ролей — часть модели, а не украшение (§12.4).
+func (s *Server) authenticate(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// Режим инстанса — не секрет: без него клиент не знает, что показывать.
+		if r.URL.Path == "/api/v1/state" {
+			next.ServeHTTP(w, r)
+			return
+		}
+
+		token := strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")
+		role, ok := s.Tokens[token]
+		if token == "" || !ok {
+			writeError(w, http.StatusUnauthorized, "нужен токен доступа")
+			return
+		}
+		if r.Method != http.MethodGet && role != RoleOperator {
+			s.logf("отказ: роль %s пыталась выполнить %s %s", role, r.Method, r.URL.Path)
+			writeError(w, http.StatusForbidden, "роль "+role+" не может изменять состояние")
+			return
+		}
+
+		next.ServeHTTP(w, r.WithContext(withRole(r.Context(), role)))
+	})
+}
+
+func (s *Server) logf(format string, args ...any) {
+	if s.Log != nil {
+		s.Log.Printf(format, args...)
+	}
+}
+
+func writeJSON(w http.ResponseWriter, status int, body any) {
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.WriteHeader(status)
+	if body != nil {
+		_ = json.NewEncoder(w).Encode(body)
+	}
+}
+
+func writeError(w http.ResponseWriter, status int, message string) {
+	writeJSON(w, status, map[string]string{"error": message})
+}
+
+func decodeBody(r *http.Request, target any) error {
+	decoder := json.NewDecoder(r.Body)
+	// Опечатка в имени поля не должна тихо превращаться в значение по
+	// умолчанию: настройка защиты — не то место, где угадывают.
+	decoder.DisallowUnknownFields()
+	return decoder.Decode(target)
+}

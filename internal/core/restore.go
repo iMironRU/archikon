@@ -187,11 +187,11 @@ func (r *Restorer) assertRestorable(ctx context.Context, point VerifiablePoint) 
 
 	// Исключение WORM: логически истёкшая точка физически жива, и
 	// восстановиться из неё можно — решает фактическое наличие (§9.2).
+	//
+	// Недоступное назначение здесь не ошибка вызова: точка и так не значится
+	// восстановимой, и отвечать надо именно этим, а не деталями транспорта.
 	storage, creds, err := r.Destinations.For(ctx, point.DestinationID)
-	if err != nil {
-		return err
-	}
-	if storage.Manifest().IsImmutable && point.TrustStatus == TrustConfirmed {
+	if err == nil && storage.Manifest().IsImmutable && point.TrustStatus == TrustConfirmed {
 		alive, err := storage.CheckIntegrity(ctx, point.Key, point.Size, creds)
 		if err == nil && alive {
 			return nil

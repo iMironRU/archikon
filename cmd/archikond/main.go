@@ -1,11 +1,11 @@
 // Команда archikond — демон инстанса Архикона.
 //
-// Поднимает состояние, разворачивает ключи по passphrase и крутит тик
-// планировщика: снять что положено, вычистить что истекло, пожаловаться на то,
-// чего нет.
+// Поднимает состояние, разворачивает ключи по passphrase, крутит тик
+// планировщика (снять что положено, вычистить что истекло, пожаловаться на то,
+// чего нет) и держит локальный API.
 //
-// Чего здесь пока нет: локального API, сканеров и DR-мастера. Соответственно
-// источники и политики заводятся снаружи, через журнал намерений.
+// Чего здесь пока нет: сканеров и DR-мастера. Источники заводятся снаружи —
+// сам себя инстанс их искать ещё не умеет.
 package main
 
 import (
@@ -15,12 +15,15 @@ import (
 	"flag"
 	"fmt"
 	"log"
+	"net"
+	"net/http"
 	"os"
 	"os/signal"
 	"path/filepath"
 	"syscall"
 	"time"
 
+	"github.com/archikon/archikon/internal/api"
 	"github.com/archikon/archikon/internal/core"
 	"github.com/archikon/archikon/internal/crypto"
 	"github.com/archikon/archikon/internal/runtime"
@@ -34,14 +37,15 @@ func main() {
 	rpo := flag.Duration("rpo", core.DefaultRPO, "через сколько без копии поднимать алерт")
 	verifyAfter := flag.Duration("verify-after", 7*24*time.Hour, "как часто перепроверять точку целиком")
 	verifyBatch := flag.Int("verify-batch", 5, "сколько точек проверять целиком за проход")
+	listen := flag.String("listen", "127.0.0.1:8787", "адрес локального API")
 	flag.Parse()
 
-	if err := run(*dataDir, *interval, *rpo, *verifyAfter, *verifyBatch); err != nil {
+	if err := run(*dataDir, *interval, *rpo, *verifyAfter, *verifyBatch, *listen); err != nil {
 		log.Fatalf("archikond: %v", err)
 	}
 }
 
-func run(dataDir string, interval, rpo, verifyAfter time.Duration, verifyBatch int) error {
+func run(dataDir string, interval, rpo, verifyAfter time.Duration, verifyBatch int, listen string) error {
 	stagingDir := filepath.Join(dataDir, "staging")
 	for _, dir := range []string{dataDir, stagingDir} {
 		if err := os.MkdirAll(dir, 0o750); err != nil {
@@ -90,7 +94,19 @@ func run(dataDir string, interval, rpo, verifyAfter time.Duration, verifyBatch i
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
-	log.Printf("archikon: режим NORMAL, тик %s", interval)
+	server, err := startAPI(ctx, db, keyring, registry, connections, stagingDir, listen)
+	if err != nil {
+		return err
+	}
+	defer func() {
+		// Останавливаем без отменённого контекста: иначе завершение выглядит
+		// как обрыв соединений вместо штатного закрытия.
+		shutdownCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+		defer cancel()
+		_ = server.Shutdown(shutdownCtx)
+	}()
+
+	log.Printf("archikon: режим NORMAL, тик %s, API на %s", interval, listen)
 	ticker := time.NewTicker(interval)
 	defer ticker.Stop()
 
@@ -151,6 +167,61 @@ func verifyPass(ctx context.Context, verifier *core.Verifier, after time.Duratio
 	for point, err := range report.Failures {
 		log.Printf("archikon: проверка точки %s: %v", point, err)
 	}
+}
+
+// startAPI поднимает локальный API.
+//
+// Слушаем петлю: интерфейс локальный, обзор парка — снаружи через метрики
+// (инв. 30). Токены задаются переменными окружения; без операторского токена
+// API поднимается только на чтение — так безопаснее, чем придумать токен самим
+// и записать его в лог.
+func startAPI(
+	ctx context.Context, db *sql.DB, keyring *crypto.Keyring, registry *runtime.Registry,
+	connections core.ConnectionResolver, stagingDir, listen string,
+) (*http.Server, error) {
+	instance, err := api.NewInstance(ctx, db)
+	if err != nil {
+		return nil, err
+	}
+	// Ключи уже развёрнуты при старте — второй раз passphrase не спрашиваем.
+	instance.Adopt(keyring)
+
+	tokens := map[string]string{}
+	if token := os.Getenv("ARCHIKON_TOKEN_OPERATOR"); token != "" {
+		tokens[token] = api.RoleOperator
+	}
+	if token := os.Getenv("ARCHIKON_TOKEN_VIEWER"); token != "" {
+		tokens[token] = api.RoleViewer
+	}
+	if len(tokens) == 0 {
+		log.Print("archikon: токены не заданы, API отвечает 401 на всё, кроме /state")
+	}
+
+	server := &http.Server{
+		Addr: listen,
+		Handler: (&api.Server{
+			DB:          db,
+			Instance:    instance,
+			Registry:    registry,
+			Methods:     runtime.MethodFor,
+			Connections: connections,
+			StagingDir:  stagingDir,
+			Tokens:      tokens,
+			Log:         log.Default(),
+		}).Handler(),
+		ReadHeaderTimeout: 10 * time.Second,
+	}
+
+	listener, err := net.Listen("tcp", listen)
+	if err != nil {
+		return nil, fmt.Errorf("занять адрес %s: %w", listen, err)
+	}
+	go func() {
+		if err := server.Serve(listener); err != nil && !errors.Is(err, http.ErrServerClosed) {
+			log.Printf("archikon: API остановлен: %v", err)
+		}
+	}()
+	return server, nil
 }
 
 // unlockOrInitialize: чистый инстанс создаёт мастер-ключ, поднятый — разворачивает.
