@@ -1,0 +1,193 @@
+package scan
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"fmt"
+
+	"github.com/google/uuid"
+)
+
+// lookupBinding — привязана ли координата к источнику (§5.3, память привязок).
+func lookupBinding(ctx context.Context, db *sql.DB, coordinate string) (sourceID string, found bool, err error) {
+	err = db.QueryRowContext(ctx,
+		`SELECT native_id FROM S_CoordinateBindings WHERE normalized_coordinate = ?`,
+		coordinate).Scan(&sourceID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", false, nil
+	}
+	if err != nil {
+		return "", false, fmt.Errorf("прочитать привязку координаты %s: %w", coordinate, err)
+	}
+	return sourceID, true, nil
+}
+
+// fingerprintOf — отпечаток источника (родословная). Пусто, если самореферентна.
+func fingerprintOf(ctx context.Context, db *sql.DB, sourceID string) (string, error) {
+	var fingerprint sql.NullString
+	err := db.QueryRowContext(ctx,
+		`SELECT lineage_fingerprint FROM R_Sources WHERE native_id = ?`, sourceID).Scan(&fingerprint)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", fmt.Errorf("источник %s исчез из-под привязки координаты", sourceID)
+	}
+	if err != nil {
+		return "", fmt.Errorf("прочитать отпечаток источника %s: %w", sourceID, err)
+	}
+	return fingerprint.String, nil
+}
+
+type lineageHolder struct {
+	coordinate string
+	alive      bool
+}
+
+// findByLineage ищет источник с той же родословной.
+//
+// «Живой» = статус ≠ ABSORBED (§5.3): DEGRADED и LOST тоже живые, иначе
+// граница «переезд vs копия» ездила бы вместе с таймингами скана. Если
+// носителей несколько, живой важнее — именно его сосуществование делает
+// находку копией.
+func findByLineage(ctx context.Context, db *sql.DB, lineage string) (sourceID string, holder lineageHolder, found bool, err error) {
+	rows, err := db.QueryContext(ctx,
+		`SELECT native_id, normalized_coordinate, status FROM R_Sources
+		  WHERE lineage_fingerprint = ?
+		  ORDER BY CASE status WHEN 'ABSORBED' THEN 1 ELSE 0 END`, lineage)
+	if err != nil {
+		return "", lineageHolder{}, false, fmt.Errorf("искать источник по родословной: %w", err)
+	}
+	defer rows.Close()
+
+	for rows.Next() {
+		var id, coordinate, status string
+		if err := rows.Scan(&id, &coordinate, &status); err != nil {
+			return "", lineageHolder{}, false, fmt.Errorf("разобрать источник по родословной: %w", err)
+		}
+		alive := status != "ABSORBED"
+		// Первый живой — то, что нужно: сосуществование именно с ним делает
+		// находку копией. ORDER BY уже поднял живых наверх.
+		if !found || alive {
+			sourceID, holder, found = id, lineageHolder{coordinate: coordinate, alive: alive}, true
+		}
+		if alive {
+			break
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return "", lineageHolder{}, false, fmt.Errorf("искать источник по родословной: %w", err)
+	}
+	return sourceID, holder, found, nil
+}
+
+// registerNew заводит новый источник с присвоенной идентичностью (инв. 6) и
+// привязывает координату.
+func registerNew(ctx context.Context, db *sql.DB, candidate Candidate, lineage, _ string) (IngestResult, error) {
+	newID, err := insertSource(ctx, db, candidate, lineage)
+	if err != nil {
+		return IngestResult{Candidate: candidate}, err
+	}
+	if err := bindCoordinate(ctx, db, candidate.Coordinate, newID, false); err != nil {
+		return IngestResult{Candidate: candidate, SourceID: newID}, err
+	}
+	return IngestResult{Outcome: OutcomeNew, SourceID: newID, Candidate: candidate}, nil
+}
+
+// registerBare заводит источник, но НЕ привязывает координату: для копий и
+// спорных случаев привязку ставит решение оператора, а не сам факт находки.
+func registerBare(ctx context.Context, db *sql.DB, candidate Candidate) (string, error) {
+	return insertSource(ctx, db, candidate, "")
+}
+
+func insertSource(ctx context.Context, db *sql.DB, candidate Candidate, lineage string) (string, error) {
+	newID := uuid.NewString()
+
+	// Родословная: family_guid для MSSQL, иначе самореферентна = native_id
+	// (§6.1). NULL в колонке означает «самореферентна», сравнения это не ломает.
+	var fingerprint any
+	if lineage != "" {
+		fingerprint = lineage
+	}
+
+	tx, err := db.BeginTx(ctx, nil)
+	if err != nil {
+		return "", fmt.Errorf("начать транзакцию источника: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	if _, err := tx.ExecContext(ctx,
+		`INSERT INTO R_Sources
+		 (native_id, name, source_type, engine, normalized_coordinate, coordinate_form,
+		  lineage_fingerprint, connection_db, status)
+		 VALUES (?,?,?,?,?,?,?,?, 'DISCOVERED')`,
+		newID, candidate.Name, candidate.Kind, candidate.Engine,
+		candidate.Coordinate, candidate.CoordinateForm, fingerprint,
+		connectionDB(candidate)); err != nil {
+		return "", fmt.Errorf("завести источник %s: %w", candidate.Name, err)
+	}
+	if err := recordCoordinateTx(ctx, tx, newID, candidate); err != nil {
+		return "", err
+	}
+	if err := tx.Commit(); err != nil {
+		return "", fmt.Errorf("зафиксировать источник %s: %w", candidate.Name, err)
+	}
+	return newID, nil
+}
+
+// connectionDB собирает observed-адрес СУБД для клиент-серверного источника.
+// Секретов тут нет: креды бэкапа отдельно, в S_Secrets.
+func connectionDB(candidate Candidate) any {
+	if candidate.Kind != KindClientServer || candidate.DBServer == "" {
+		return nil
+	}
+	return fmt.Sprintf(`{"server":%q,"database":%q}`, candidate.DBServer, candidate.DBName)
+}
+
+func recordCoordinateTx(ctx context.Context, tx *sql.Tx, sourceID string, candidate Candidate) error {
+	if _, err := tx.ExecContext(ctx,
+		`INSERT INTO S_CoordinateHistory (native_id, normalized_coordinate, coordinate_form)
+		 VALUES (?,?,?)`, sourceID, candidate.Coordinate, candidate.CoordinateForm); err != nil {
+		return fmt.Errorf("записать координату в историю: %w", err)
+	}
+	return nil
+}
+
+func bindCoordinate(ctx context.Context, db *sql.DB, coordinate, sourceID string, byOperator bool) error {
+	tx, err := db.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("начать транзакцию привязки: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	if err := bindCoordinateTx(ctx, tx, coordinate, sourceID, byOperator); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+func bindCoordinateTx(ctx context.Context, tx *sql.Tx, coordinate, sourceID string, byOperator bool) error {
+	confirmed := 0
+	if byOperator {
+		confirmed = 1
+	}
+	if _, err := tx.ExecContext(ctx,
+		`INSERT INTO S_CoordinateBindings (normalized_coordinate, native_id, confirmed_by_operator)
+		 VALUES (?,?,?)
+		 ON CONFLICT(normalized_coordinate) DO UPDATE SET native_id = excluded.native_id`,
+		coordinate, sourceID, confirmed); err != nil {
+		return fmt.Errorf("привязать координату %s: %w", coordinate, err)
+	}
+	return nil
+}
+
+// touchSource отмечает, что источник виден, и возвращает его в OK, если он
+// числился пропавшим/деградировавшим. Штатную базу в OK трогать не нужно, но
+// пересканы дешевле, чем ветвление ради этого.
+func touchSource(ctx context.Context, db *sql.DB, sourceID string, candidate Candidate) error {
+	if _, err := db.ExecContext(ctx,
+		`UPDATE R_Sources
+		    SET last_scan_at = CURRENT_TIMESTAMP,
+		        status = CASE WHEN status IN ('LOST','DEGRADED','DISCOVERED') THEN 'OK' ELSE status END
+		  WHERE native_id = ?`, sourceID); err != nil {
+		return fmt.Errorf("отметить источник %s как видимый: %w", sourceID, err)
+	}
+	return nil
+}
