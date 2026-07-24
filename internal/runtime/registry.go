@@ -64,6 +64,18 @@ func (r *Registry) Register(pluginType string, factory StorageFactory) {
 	r.factories[pluginType] = factory
 }
 
+// BuildStorage поднимает плагин напрямую из типа и описания подключения, минуя
+// R_Destinations. Нужен DR-bootstrap (§6.2): реестр назначений в тот момент
+// пуст (состояния ещё нет), а creds админ ввёл вручную.
+func BuildStorage(pluginType string, endpoint json.RawMessage) (sdk.StoragePlugin, error) {
+	switch pluginType {
+	case sdk.StorageLocal:
+		return newLocalStorage(endpoint)
+	default:
+		return nil, fmt.Errorf("%w: %s", ErrUnknownPlugin, pluginType)
+	}
+}
+
 // For — плагин и креды по идентификатору назначения.
 //
 // Отсутствие секрета не ошибка: локальной папке креды не нужны. Плагин,

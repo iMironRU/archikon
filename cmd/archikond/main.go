@@ -53,15 +53,37 @@ func run(dataDir string, interval, rpo, verifyAfter time.Duration, verifyBatch i
 		}
 	}
 
-	db, err := store.Open(filepath.Join(dataDir, "archikon.db"))
+	dbPath := filepath.Join(dataDir, "archikon.db")
+	restoredPath := dbPath + ".restored"
+	// Подхват восстановленного при DR состояния — до открытия базы: горячую
+	// подмену открытого файла делать нельзя (§6.2), поэтому файл вносится на
+	// старте, пока БД ещё не открыта.
+	if err := adoptRestored(dbPath, restoredPath); err != nil {
+		return err
+	}
+
+	db, err := store.Open(dbPath)
 	if err != nil {
 		return err
 	}
 	defer func() { _ = db.Close() }()
 
-	// Passphrase — через переменную окружения: в аргументах командной строки
-	// она видна всей машине через список процессов.
+	hasKeys, err := hasMasterKeys(db)
+	if err != nil {
+		return err
+	}
+
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+
 	passphrase := os.Getenv("ARCHIKON_PASSPHRASE")
+
+	// Чистый инстанс без passphrase — это RECOVERY: восстанавливать с нуля.
+	// Ключей нет, планировать нечего; поднимаем только API с DR-мастером и ждём.
+	if !hasKeys && passphrase == "" {
+		return serveRecovery(ctx, db, restoredPath, listen)
+	}
+
 	if passphrase == "" {
 		return errors.New("не задана ARCHIKON_PASSPHRASE: без неё ключи не развернуть (режим LOCKED)")
 	}
@@ -91,10 +113,7 @@ func run(dataDir string, interval, rpo, verifyAfter time.Duration, verifyBatch i
 		RPO:          rpo,
 	}
 
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	defer stop()
-
-	server, err := startAPI(ctx, db, keyring, registry, connections, stagingDir, listen)
+	server, err := startAPI(ctx, db, keyring, registry, connections, stagingDir, restoredPath, listen)
 	if err != nil {
 		return err
 	}
@@ -106,12 +125,15 @@ func run(dataDir string, interval, rpo, verifyAfter time.Duration, verifyBatch i
 		_ = server.Shutdown(shutdownCtx)
 	}()
 
+	selfBackup := newSelfBackup(db, keyring, registry, stagingDir)
+
 	log.Printf("archikon: режим NORMAL, тик %s, API на %s", interval, listen)
 	ticker := time.NewTicker(interval)
 	defer ticker.Stop()
 
 	for {
 		tick(ctx, scheduler, verifier, verifyAfter, verifyBatch)
+		selfBackup.maybeRun(ctx)
 		select {
 		case <-ctx.Done():
 			log.Print("archikon: остановка")
@@ -119,6 +141,93 @@ func run(dataDir string, interval, rpo, verifyAfter time.Duration, verifyBatch i
 		case <-ticker.C:
 		}
 	}
+}
+
+// serveRecovery поднимает API чистого инстанса и ждёт DR или остановки.
+// Планировщика и ключей нет — восстанавливать пока нечего.
+func serveRecovery(ctx context.Context, db *sql.DB, restoredPath, listen string) error {
+	log.Printf("archikon: режим RECOVERY, API на %s — ожидаю восстановление", listen)
+
+	instance, err := api.NewInstance(ctx, db)
+	if err != nil {
+		return err
+	}
+	instance.RestoredPath = restoredPath
+
+	server := &http.Server{
+		Addr:              listen,
+		Handler:           (&api.Server{DB: db, Instance: instance, Log: log.Default()}).Handler(),
+		ReadHeaderTimeout: 10 * time.Second,
+	}
+	listener, err := net.Listen("tcp", listen)
+	if err != nil {
+		return fmt.Errorf("занять адрес %s: %w", listen, err)
+	}
+	go func() {
+		if err := server.Serve(listener); err != nil && !errors.Is(err, http.ErrServerClosed) {
+			log.Printf("archikon: API остановлен: %v", err)
+		}
+	}()
+
+	<-ctx.Done()
+	shutdownCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer cancel()
+	_ = server.Shutdown(shutdownCtx)
+	return nil
+}
+
+// adoptRestored вносит восстановленное DR-мастером состояние на место рабочей
+// базы.
+//
+// Затирать НАСТОЯЩУЮ базу восстановленной молча нельзя — это потеря данных.
+// Но пустую базу затирать можно и нужно: RECOVERY-демон, принимавший restore,
+// оставил после себя пустой archikon.db (миграции его создают), и без замены
+// перезапуск так и вставал бы в RECOVERY. «Пустая» = без мастер-ключей: у
+// настоящего состояния они есть всегда.
+func adoptRestored(dbPath, restoredPath string) error {
+	if _, err := os.Stat(restoredPath); err != nil {
+		return nil // нечего подхватывать
+	}
+
+	if _, err := os.Stat(dbPath); err == nil {
+		populated, err := workingDBPopulated(dbPath)
+		if err != nil {
+			return err
+		}
+		if populated {
+			return fmt.Errorf(
+				"есть и настоящая рабочая база, и восстановленная (%s): уберите одну вручную, молча затирать нельзя",
+				restoredPath)
+		}
+		// Пустой плейсхолдер от RECOVERY — сносим вместе со спутниками WAL.
+		for _, suffix := range []string{"", "-wal", "-shm"} {
+			_ = os.Remove(dbPath + suffix)
+		}
+	}
+
+	if err := os.Rename(restoredPath, dbPath); err != nil {
+		return fmt.Errorf("внести восстановленное состояние: %w", err)
+	}
+	log.Print("archikon: восстановленное состояние внесено, продолжаю штатный старт")
+	return nil
+}
+
+// workingDBPopulated — есть ли в базе настоящее состояние (мастер-ключи).
+func workingDBPopulated(dbPath string) (bool, error) {
+	db, err := store.Open(dbPath)
+	if err != nil {
+		return false, fmt.Errorf("проверить рабочую базу: %w", err)
+	}
+	defer func() { _ = db.Close() }()
+	return hasMasterKeys(db)
+}
+
+func hasMasterKeys(db *sql.DB) (bool, error) {
+	var n int
+	if err := db.QueryRow(`SELECT COUNT(*) FROM S_MasterKeys`).Scan(&n); err != nil {
+		return false, fmt.Errorf("проверить ключи: %w", err)
+	}
+	return n > 0, nil
 }
 
 // tick не роняет демон на ошибке прохода: упавшая задача — повод для алерта,
@@ -177,12 +286,13 @@ func verifyPass(ctx context.Context, verifier *core.Verifier, after time.Duratio
 // и записать его в лог.
 func startAPI(
 	ctx context.Context, db *sql.DB, keyring *crypto.Keyring, registry *runtime.Registry,
-	connections core.ConnectionResolver, stagingDir, listen string,
+	connections core.ConnectionResolver, stagingDir, restoredPath, listen string,
 ) (*http.Server, error) {
 	instance, err := api.NewInstance(ctx, db)
 	if err != nil {
 		return nil, err
 	}
+	instance.RestoredPath = restoredPath
 	// Ключи уже развёрнуты при старте — второй раз passphrase не спрашиваем.
 	instance.Adopt(keyring)
 

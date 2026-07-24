@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 
 	"golang.org/x/crypto/scrypt"
 )
@@ -44,6 +45,15 @@ type Keyring struct {
 	db      *sql.DB
 	masters map[string][]byte // отпечаток → мастер-ключ
 	current string
+
+	// KEK текущего мастера и параметры его вывода. Нужны самобэкапу: он
+	// шифруется под KEK, а не под мастер-ключом. Причина — DR: мастер-ключ
+	// лежит завёрнутым ВНУТРИ самобэкапа, и разворачивать им же самобэкап
+	// значило бы замкнуть круг. KEK выводится из passphrase и соли, а соль
+	// кладётся в читаемый спутник — так круг размыкается.
+	kek       []byte
+	kekSalt   []byte
+	kekParams KDFParams
 }
 
 // Initialize создаёт первый мастер-ключ инстанса.
@@ -60,15 +70,18 @@ func Initialize(ctx context.Context, db *sql.DB, passphrase string, params KDFPa
 	if _, err := rand.Read(master); err != nil {
 		return nil, fmt.Errorf("сгенерировать мастер-ключ: %w", err)
 	}
-	fingerprint, err := storeMaster(ctx, db, master, passphrase, params)
+	fingerprint, kek, salt, used, err := storeMaster(ctx, db, master, passphrase, params)
 	if err != nil {
 		return nil, err
 	}
 
 	return &Keyring{
-		db:      db,
-		masters: map[string][]byte{fingerprint: master},
-		current: fingerprint,
+		db:        db,
+		masters:   map[string][]byte{fingerprint: master},
+		current:   fingerprint,
+		kek:       kek,
+		kekSalt:   salt,
+		kekParams: used,
 	}, nil
 }
 
@@ -112,6 +125,7 @@ func Unlock(ctx context.Context, db *sql.DB, passphrase string) (*Keyring, error
 		kr.masters[fingerprint] = master
 		if isCurrent == 1 {
 			kr.current = fingerprint
+			kr.kek, kr.kekSalt, kr.kekParams = kek, salt, params
 		}
 	}
 	if err := rows.Err(); err != nil {
@@ -128,6 +142,40 @@ func Unlock(ctx context.Context, db *sql.DB, passphrase string) (*Keyring, error
 
 // CurrentFingerprint — отпечаток мастер-ключа, которым заворачиваются новые DEK.
 func (k *Keyring) CurrentFingerprint() string { return k.current }
+
+// SealUnderKEK шифрует поток под KEK текущего мастера — для самобэкапа.
+//
+// Именно под KEK, а не под мастер-ключом: мастер-ключ лежит завёрнутым внутри
+// самобэкапа, и разворачивать им же самобэкап нельзя (круг). KEK выводится из
+// passphrase и соли; соль отдаёт DerivationInfo в читаемый спутник, и при DR
+// KEK выводится заново из passphrase — без всякой зависимости от содержимого
+// зашифрованного дампа.
+func (k *Keyring) SealUnderKEK(w io.Writer) (io.WriteCloser, error) {
+	if k == nil || k.kek == nil {
+		return nil, ErrLocked
+	}
+	return SealWriter(w, k.kek)
+}
+
+// DerivationInfo — соль и параметры вывода KEK текущего мастера.
+// Не секрет: соль и параметры KDF раскрывать безопасно, они лишь привязывают
+// вывод ключа к конкретному инстансу. Кладутся в спутник самобэкапа.
+func (k *Keyring) DerivationInfo() (salt []byte, params KDFParams) {
+	return k.kekSalt, k.kekParams
+}
+
+// OpenUnderPassphrase расшифровывает самобэкап при DR.
+//
+// KEK выводится из passphrase и соли (обе из спутника) — тем же способом, что
+// при создании. Ничего из зашифрованного дампа для этого не нужно: круг
+// разомкнут.
+func OpenUnderPassphrase(r io.Reader, passphrase string, salt []byte, params KDFParams) (io.Reader, error) {
+	kek, err := deriveKEK(passphrase, salt, params)
+	if err != nil {
+		return nil, err
+	}
+	return OpenReader(r, kek)
+}
 
 // NewDEK выдаёт ключ данных для новой точки: сырой — шифровать поток,
 // завёрнутый — положить в регистр.
@@ -213,13 +261,15 @@ func (k *Keyring) RotateMaster(ctx context.Context, passphrase string, params KD
 	if _, err := rand.Read(master); err != nil {
 		return "", fmt.Errorf("сгенерировать мастер-ключ: %w", err)
 	}
-	fingerprint, err := storeMaster(ctx, k.db, master, passphrase, params)
+	fingerprint, kek, salt, used, err := storeMaster(ctx, k.db, master, passphrase, params)
 	if err != nil {
 		return "", err
 	}
 	k.masters[fingerprint] = master
 	previous := k.current
 	k.current = fingerprint
+	// Самобэкап шифруется под KEK текущего мастера — после ротации это новый KEK.
+	k.kek, k.kekSalt, k.kekParams = kek, salt, used
 
 	// Текущим уже стал новый ключ, и это правильно: новые точки и секреты
 	// должны заворачиваться им. Недоперезавёрнутое остаётся на прежнем мастере —
@@ -281,47 +331,47 @@ func (k *Keyring) rewrapPointKeys(ctx context.Context) error {
 
 func storeMaster(
 	ctx context.Context, db *sql.DB, master []byte, passphrase string, params KDFParams,
-) (string, error) {
+) (fingerprint string, kek, salt []byte, used KDFParams, err error) {
 	if params == (KDFParams{}) {
 		params = DefaultKDF
 	}
-	salt := make([]byte, 16)
+	salt = make([]byte, 16)
 	if _, err := rand.Read(salt); err != nil {
-		return "", fmt.Errorf("сгенерировать соль: %w", err)
+		return "", nil, nil, params, fmt.Errorf("сгенерировать соль: %w", err)
 	}
-	kek, err := deriveKEK(passphrase, salt, params)
+	kek, err = deriveKEK(passphrase, salt, params)
 	if err != nil {
-		return "", err
+		return "", nil, nil, params, err
 	}
 	wrapped, err := wrap(kek, master)
 	if err != nil {
-		return "", err
+		return "", nil, nil, params, err
 	}
 	rawParams, err := json.Marshal(params)
 	if err != nil {
-		return "", fmt.Errorf("сериализовать параметры KDF: %w", err)
+		return "", nil, nil, params, fmt.Errorf("сериализовать параметры KDF: %w", err)
 	}
 
-	fingerprint := Fingerprint(master)
+	fingerprint = Fingerprint(master)
 
 	tx, err := db.BeginTx(ctx, nil)
 	if err != nil {
-		return "", fmt.Errorf("начать транзакцию мастер-ключа: %w", err)
+		return "", nil, nil, params, fmt.Errorf("начать транзакцию мастер-ключа: %w", err)
 	}
 	defer func() { _ = tx.Rollback() }()
 
 	if _, err := tx.ExecContext(ctx, `UPDATE S_MasterKeys SET is_current = 0`); err != nil {
-		return "", fmt.Errorf("снять признак текущего с прежних ключей: %w", err)
+		return "", nil, nil, params, fmt.Errorf("снять признак текущего с прежних ключей: %w", err)
 	}
 	if _, err := tx.ExecContext(ctx,
 		`INSERT INTO S_MasterKeys (fingerprint, wrapped_key, kdf_salt, kdf_params, is_current)
 		 VALUES (?,?,?,?,1)`, fingerprint, wrapped, salt, string(rawParams)); err != nil {
-		return "", fmt.Errorf("сохранить мастер-ключ: %w", err)
+		return "", nil, nil, params, fmt.Errorf("сохранить мастер-ключ: %w", err)
 	}
 	if err := tx.Commit(); err != nil {
-		return "", fmt.Errorf("зафиксировать мастер-ключ: %w", err)
+		return "", nil, nil, params, fmt.Errorf("зафиксировать мастер-ключ: %w", err)
 	}
-	return fingerprint, nil
+	return fingerprint, kek, salt, params, nil
 }
 
 // Fingerprint — отпечаток ключа. Хеш, а не сам ключ: он попадает в регистр

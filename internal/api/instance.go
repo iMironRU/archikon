@@ -14,6 +14,7 @@ import (
 	"sync"
 
 	"github.com/archikon/archikon/internal/crypto"
+	"github.com/archikon/archikon/pkg/sdk"
 )
 
 // Режимы инстанса (§12.2 мастера).
@@ -37,6 +38,19 @@ type Instance struct {
 	mu      sync.RWMutex
 	mode    string
 	keyring *crypto.Keyring
+
+	// recovery — назначение, введённое при DR-bootstrap. Держим между
+	// вызовами: bootstrap ввёл creds и увидел список, restore выбирает архив.
+	recovery *recoverySession
+	// RestoredPath — куда recovery складывает расшифрованное состояние.
+	// Демон подхватывает файл при следующем старте; горячая подмена открытого
+	// файла состояния ненадёжна (на Windows невозможна), поэтому не делаем её.
+	RestoredPath string
+}
+
+type recoverySession struct {
+	storage sdk.StoragePlugin
+	creds   []byte
 }
 
 // NewInstance определяет режим по тому, что лежит на диске.
@@ -94,4 +108,21 @@ func (i *Instance) Keyring() (*crypto.Keyring, error) {
 		return nil, ErrLocked
 	}
 	return i.keyring, nil
+}
+
+// SetRecovery сохраняет назначение DR-bootstrap для следующего шага.
+func (i *Instance) SetRecovery(storage sdk.StoragePlugin, creds []byte) {
+	i.mu.Lock()
+	defer i.mu.Unlock()
+	i.recovery = &recoverySession{storage: storage, creds: creds}
+}
+
+// Recovery отдаёт назначение, введённое при bootstrap.
+func (i *Instance) Recovery() (sdk.StoragePlugin, []byte, bool) {
+	i.mu.RLock()
+	defer i.mu.RUnlock()
+	if i.recovery == nil {
+		return nil, nil, false
+	}
+	return i.recovery.storage, i.recovery.creds, true
 }

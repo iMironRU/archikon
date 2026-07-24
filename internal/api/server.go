@@ -45,6 +45,10 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/v1/state", s.handleState)
 	mux.HandleFunc("POST /api/v1/auth/unlock", s.handleUnlock)
 
+	// DR: открыты в RECOVERY (сами обработчики проверяют режим).
+	mux.HandleFunc("POST /api/v1/recovery/bootstrap", s.handleBootstrap)
+	mux.HandleFunc("POST /api/v1/recovery/restore", s.handleRecoveryRestore)
+
 	mux.HandleFunc("GET /api/v1/sources", s.handleSources)
 	mux.HandleFunc("GET /api/v1/sources/pending-decisions", s.handlePendingDecisions)
 	mux.HandleFunc("POST /api/v1/sources/{id}/recognition", s.handleRecognition)
@@ -96,6 +100,13 @@ func (s *Server) authenticate(next http.Handler) http.Handler {
 		// Режим инстанса — не секрет: без него клиент не знает, что показывать.
 		if r.URL.Path == "/api/v1/state" {
 			next.ServeHTTP(w, r)
+			return
+		}
+		// DR идёт на чистом инстансе, где токенов ещё нет: их выдаёт настроенное
+		// состояние, а его как раз и восстанавливают. Режим RECOVERY — сам по
+		// себе достаточное ограничение, и обработчики его проверяют.
+		if strings.HasPrefix(r.URL.Path, "/api/v1/recovery/") && s.Instance.Mode() == ModeRecovery {
+			next.ServeHTTP(w, r.WithContext(withRole(r.Context(), RoleOperator)))
 			return
 		}
 
