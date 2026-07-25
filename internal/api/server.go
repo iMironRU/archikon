@@ -29,6 +29,9 @@ type Server struct {
 	// Tokens — токен → роль. Заводятся снаружи (конфиг инстанса).
 	Tokens map[string]string
 
+	// WebUI — обработчик встроенного PWA. Пусто → API без интерфейса.
+	WebUI http.Handler
+
 	// Log — куда писать отказы авторизации; аудит пишется на исполнителе (инв. 29).
 	Log *log.Logger
 }
@@ -64,7 +67,17 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/v1/restores", s.handleRestore)
 	mux.HandleFunc("GET /api/v1/alerts", s.handleAlerts)
 
-	return s.authenticate(s.gate(mux))
+	apiHandler := s.authenticate(s.gate(mux))
+
+	// PWA-оболочка отдаётся вне контура авторизации и гейта: это статика, с
+	// которой пользователь как раз и вводит passphrase/токен. Данные она берёт
+	// через /api, где авторизация и режим уже проверяются.
+	root := http.NewServeMux()
+	root.Handle("/api/", apiHandler)
+	if s.WebUI != nil {
+		root.Handle("/", s.WebUI)
+	}
+	return root
 }
 
 // alwaysOpen — пути, доступные в любом режиме.

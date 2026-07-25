@@ -1,0 +1,33 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<!-- Mobile-first (§13.1): сценарий «в 2 ночи с телефона переключить маску». -->
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#0f1720">
+<title>Архикон</title>
+<link rel="manifest" href="/manifest.webmanifest">
+<link rel="stylesheet" href="/styles.css">
+</head>
+<body>
+<header id="topbar" hidden>
+  <span class="brand">Архикон</span>
+  <span id="mode-badge" class="badge"></span>
+  <button id="lock-btn" class="link" hidden>выйти</button>
+</header>
+
+<main id="app" aria-live="polite"></main>
+
+<nav id="tabbar" hidden>
+  <button data-screen="overview">Обзор</button>
+  <button data-screen="sources">Источники</button>
+  <button data-screen="catalog">Каталог</button>
+  <button data-screen="policies">Политики</button>
+  <button data-screen="alerts">Алерты</button>
+</nav>
+
+<div id="toast" role="status"></div>
+
+<script src="/app.js"></script>
+</body>
+</html>

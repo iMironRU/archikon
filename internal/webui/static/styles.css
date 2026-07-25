@@ -1,0 +1,177 @@
+/* Архикон PWA. Mobile-first, статус читается цветом боковым зрением (§13.1). */
+:root {
+  --bg: #0f1720;
+  --surface: #182430;
+  --surface-2: #202f3d;
+  --text: #e6edf3;
+  --muted: #8b9bab;
+  --line: #2b3b4a;
+  --accent: #4c9aff;
+  --ok: #2ea043;
+  --warn: #d29922;
+  --danger: #e5534b;
+  --gov: #bc6bff;
+  --radius: 12px;
+}
+
+* { box-sizing: border-box; }
+html, body { margin: 0; height: 100%; }
+body {
+  background: var(--bg);
+  color: var(--text);
+  font: 15px/1.5 system-ui, -apple-system, Segoe UI, Roboto, sans-serif;
+  display: flex;
+  flex-direction: column;
+  min-height: 100dvh;
+}
+
+#topbar {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 12px 16px;
+  padding-top: max(12px, env(safe-area-inset-top));
+  background: var(--surface);
+  border-bottom: 1px solid var(--line);
+  position: sticky;
+  top: 0;
+  z-index: 5;
+}
+.brand { font-weight: 600; letter-spacing: .3px; }
+#topbar .link { margin-left: auto; }
+
+main {
+  flex: 1;
+  padding: 16px;
+  padding-bottom: 80px;
+  max-width: 760px;
+  width: 100%;
+  margin: 0 auto;
+}
+
+#tabbar {
+  position: fixed;
+  bottom: 0; left: 0; right: 0;
+  display: flex;
+  background: var(--surface);
+  border-top: 1px solid var(--line);
+  padding-bottom: env(safe-area-inset-bottom);
+  z-index: 5;
+}
+#tabbar button {
+  flex: 1;
+  background: none;
+  border: none;
+  color: var(--muted);
+  padding: 12px 4px;
+  font-size: 13px;
+  cursor: pointer;
+}
+#tabbar button.active { color: var(--accent); font-weight: 600; }
+
+h1 { font-size: 20px; margin: 4px 0 16px; }
+h2 { font-size: 15px; margin: 24px 0 10px; color: var(--muted); font-weight: 600; text-transform: uppercase; letter-spacing: .5px; }
+
+.card {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  padding: 14px 16px;
+  margin-bottom: 12px;
+}
+.card.tap { cursor: pointer; }
+.card.tap:active { background: var(--surface-2); }
+
+.row { display: flex; align-items: center; gap: 10px; }
+.row .grow { flex: 1; min-width: 0; }
+.title { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.sub { color: var(--muted); font-size: 13px; }
+
+/* Статус — цветом (§13.1). */
+.dot { width: 10px; height: 10px; border-radius: 50%; flex: none; }
+.s-OK, .s-CONFIRMED, .s-green { background: var(--ok); }
+.s-DEGRADED, .s-PARKED, .s-UNCONFIRMED, .s-warn { background: var(--warn); }
+.s-LOST, .s-DISPLACED, .s-red { background: var(--danger); }
+.s-DISCOVERED, .s-IGNORED, .s-ABSORBED, .s-grey { background: var(--muted); }
+
+.badge {
+  font-size: 12px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: var(--surface-2);
+  color: var(--muted);
+  border: 1px solid var(--line);
+}
+.badge.red { color: var(--danger); border-color: var(--danger); }
+.badge.gov { color: var(--gov); border-color: var(--gov); }
+
+button.primary {
+  background: var(--accent);
+  color: #041325;
+  border: none;
+  border-radius: 10px;
+  padding: 12px 16px;
+  font-size: 15px;
+  font-weight: 600;
+  cursor: pointer;
+  width: 100%;
+}
+button.primary:disabled { opacity: .5; }
+button.ghost {
+  background: none;
+  border: 1px solid var(--line);
+  color: var(--text);
+  border-radius: 10px;
+  padding: 10px 14px;
+  cursor: pointer;
+}
+button.danger { border-color: var(--danger); color: var(--danger); }
+button.link { background: none; border: none; color: var(--accent); cursor: pointer; font-size: 14px; }
+
+label { display: block; margin: 12px 0 6px; font-size: 13px; color: var(--muted); }
+input, select, textarea {
+  width: 100%;
+  background: var(--bg);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  color: var(--text);
+  padding: 12px;
+  font: inherit;
+}
+textarea { min-height: 84px; resize: vertical; }
+
+.stack > * + * { margin-top: 10px; }
+.center { min-height: 70dvh; display: flex; flex-direction: column; justify-content: center; }
+.muted { color: var(--muted); }
+.empty { color: var(--muted); text-align: center; padding: 40px 0; }
+.count { font-variant-numeric: tabular-nums; font-weight: 700; }
+.err { color: var(--danger); font-size: 13px; margin-top: 8px; min-height: 18px; }
+.gov-band { border-left: 3px solid var(--gov); }
+
+/* Опасное — с явным предупреждением (§13.1, §13.3). */
+.warn-box {
+  border: 1px solid var(--danger);
+  background: rgba(229,83,75,.1);
+  border-radius: 10px;
+  padding: 12px;
+  margin: 12px 0;
+  font-size: 14px;
+}
+
+#toast {
+  position: fixed;
+  left: 50%;
+  bottom: 90px;
+  transform: translateX(-50%);
+  background: var(--surface-2);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  padding: 10px 16px;
+  max-width: 90vw;
+  opacity: 0;
+  transition: opacity .2s;
+  pointer-events: none;
+  z-index: 20;
+}
+#toast.show { opacity: 1; }
+#toast.bad { border-color: var(--danger); }

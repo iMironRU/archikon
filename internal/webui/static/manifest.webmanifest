@@ -1,0 +1,19 @@
+{
+  "name": "Архикон",
+  "short_name": "Архикон",
+  "description": "Локальное управление резервным копированием баз 1С",
+  "start_url": "/",
+  "display": "standalone",
+  "orientation": "portrait",
+  "background_color": "#0f1720",
+  "theme_color": "#0f1720",
+  "lang": "ru",
+  "icons": [
+    {
+      "src": "/icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}

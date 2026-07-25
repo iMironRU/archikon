@@ -2,10 +2,11 @@
 //
 // Поднимает состояние, разворачивает ключи по passphrase, крутит тик
 // планировщика (снять что положено, вычистить что истекло, пожаловаться на то,
-// чего нет) и держит локальный API.
+// чего нет), делает самобэкап по расписанию и держит локальный API с PWA.
+// Чистый бинарь без passphrase встаёт в RECOVERY и ждёт DR.
 //
-// Чего здесь пока нет: сканеров и DR-мастера. Источники заводятся снаружи —
-// сам себя инстанс их искать ещё не умеет.
+// Чего здесь пока нет: периодического цикла скана — Ingest написан, но
+// планировщик его ещё не зовёт, источники не появляются сами.
 package main
 
 import (
@@ -28,6 +29,7 @@ import (
 	"github.com/archikon/archikon/internal/crypto"
 	"github.com/archikon/archikon/internal/runtime"
 	"github.com/archikon/archikon/internal/store"
+	"github.com/archikon/archikon/internal/webui"
 	"github.com/archikon/archikon/pkg/sdk"
 )
 
@@ -156,7 +158,7 @@ func serveRecovery(ctx context.Context, db *sql.DB, restoredPath, listen string)
 
 	server := &http.Server{
 		Addr:              listen,
-		Handler:           (&api.Server{DB: db, Instance: instance, Log: log.Default()}).Handler(),
+		Handler:           (&api.Server{DB: db, Instance: instance, WebUI: webui.Handler(), Log: log.Default()}).Handler(),
 		ReadHeaderTimeout: 10 * time.Second,
 	}
 	listener, err := net.Listen("tcp", listen)
@@ -317,6 +319,7 @@ func startAPI(
 			Connections: connections,
 			StagingDir:  stagingDir,
 			Tokens:      tokens,
+			WebUI:       webui.Handler(),
 			Log:         log.Default(),
 		}).Handler(),
 		ReadHeaderTimeout: 10 * time.Second,
