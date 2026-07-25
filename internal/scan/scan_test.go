@@ -388,3 +388,35 @@ func TestFileWalkMatchesByExtension(t *testing.T) {
 		t.Fatalf("кандидаты: %+v", candidates)
 	}
 }
+
+// Служебные .1CD платформы (кэши клиента) — не базы. Найдено на живой машине:
+// обход широкого корня иначе завёл бы десяток мусорных источников.
+func TestFileWalkSkipsServiceArtifacts(t *testing.T) {
+	root := t.TempDir()
+	// Боевая база.
+	real := filepath.Join(root, "Бухгалтерия")
+	// Кэши, как их раскладывает клиент 1С.
+	vrs := filepath.Join(root, "AppData", "Local", "1C", "1cv8", "guid-1", "sub", "vrs-cache")
+	cgf := filepath.Join(root, "AppData", "Local", "1C", "1cv8", "guid-1", "cgf-cache")
+	for _, d := range []string{real, vrs, cgf} {
+		if err := os.MkdirAll(d, 0o750); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write := func(p string) {
+		if err := os.WriteFile(p, []byte("x"), 0o640); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write(filepath.Join(real, "1Cv8.1CD"))
+	write(filepath.Join(vrs, "cache.1CD"))
+	write(filepath.Join(cgf, "1Cv8.1CD"))
+
+	candidates, err := (&FileWalkProvider{Roots: []string{root}}).Discover(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(candidates) != 1 || candidates[0].Name != "Бухгалтерия" {
+		t.Fatalf("служебные кэши не отсеяны, найдено: %+v", candidates)
+	}
+}
