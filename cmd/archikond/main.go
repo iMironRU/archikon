@@ -1,12 +1,12 @@
 // Команда archikond — демон инстанса Архикона.
 //
-// Поднимает состояние, разворачивает ключи по passphrase, крутит тик
-// планировщика (снять что положено, вычистить что истекло, пожаловаться на то,
-// чего нет), делает самобэкап по расписанию и держит локальный API с PWA.
-// Чистый бинарь без passphrase встаёт в RECOVERY и ждёт DR.
+// Поднимает состояние, разворачивает ключи по passphrase, периодически сканирует
+// и распознаёт базы, крутит тик планировщика (снять что положено, вычистить что
+// истекло, пожаловаться на то, чего нет), делает самобэкап по расписанию и
+// держит локальный API с PWA. Чистый бинарь без passphrase встаёт в RECOVERY.
 //
-// Чего здесь пока нет: периодического цикла скана — Ingest написан, но
-// планировщик его ещё не зовёт, источники не появляются сами.
+// Скан выключен, пока не заданы каталоги/источники обнаружения (ARCHIKON_SCAN_*):
+// молча обходить весь диск по умолчанию — не то, чего оператор ждёт.
 package main
 
 import (
@@ -128,12 +128,17 @@ func run(dataDir string, interval, rpo, verifyAfter time.Duration, verifyBatch i
 	}()
 
 	selfBackup := newSelfBackup(db, keyring, registry, stagingDir)
+	scanner := newScanRunner(db)
+	if scanner.enabled() {
+		log.Printf("archikon: скан включён, период %s, поставщиков %d", scanner.every, len(scanner.providers))
+	}
 
 	log.Printf("archikon: режим NORMAL, тик %s, API на %s", interval, listen)
 	ticker := time.NewTicker(interval)
 	defer ticker.Stop()
 
 	for {
+		scanner.maybeRun(ctx)
 		tick(ctx, scheduler, verifier, verifyAfter, verifyBatch)
 		selfBackup.maybeRun(ctx)
 		select {
