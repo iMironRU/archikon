@@ -278,9 +278,10 @@ function summaryRow(label, value, color) {
 async function renderSources() {
   render(el("div", {}, el("h1", {}, "Источники"), el("div", { className: "muted" }, "Загрузка…")));
   try {
-    const [sources, pending] = await Promise.all([
+    const [sources, pending, policies] = await Promise.all([
       api("/sources"),
       api("/sources/pending-decisions"),
+      api("/policies"),
     ]);
 
     const view = el("div", {}, el("h1", {}, "Источники"));
@@ -293,23 +294,90 @@ async function renderSources() {
     if (!sources.length) {
       view.append(el("div", { className: "empty" }, "Источников пока нет. Их находит сканер."));
     }
-    for (const s of sources) view.append(sourceCard(s));
+    for (const s of sources) view.append(sourceCard(s, policies));
     render(view);
   } catch (e) {
     handleLoadError(e);
   }
 }
 
-function sourceCard(s) {
+function sourceCard(s, policies) {
+  const policy = policies.find((p) => p.id === s.policy_id && p.version === s.policy_version);
+  const protectedLine = s.policy_id
+    ? el("div", { className: "sub" }, `под защитой: ${policy ? `${policy.name} v${policy.version}` : s.policy_id}`)
+    : "";
+
+  // Копию под защиту берут только усыновлением (инв. 12) — кнопки у неё нет,
+  // вопрос о ней задаёт карточка распознавания.
+  const canProtect = !s.policy_id && s.role !== "COPY" && !["PARKED", "IGNORED"].includes(s.status);
+  let action = "";
+  if (canProtect) {
+    action = el("button", { className: "ghost", onclick: () => protectForm(s) }, "Взять под защиту");
+  } else if (s.policy_id) {
+    action = el("button", { className: "link", onclick: () => unprotect(s) }, "снять с защиты");
+  }
+
   return el("div", { className: "card" },
     el("div", { className: "row" },
       el("span", { className: "dot s-" + s.status }),
       el("div", { className: "grow" },
         el("div", { className: "title" }, s.name),
-        el("div", { className: "sub" }, `${roleName(s.role)} · ${s.status} · ${s.coordinate}`),
+        el("div", { className: "sub" }, `${roleName(s.role)} · ${kindName(s)} · ${s.status} · ${s.coordinate}`),
+        protectedLine,
       ),
     ),
+    action ? el("div", { style: "margin-top:10px" }, action) : "",
   );
+}
+
+// protectForm — назначить источнику политику. Несбыточную комбинацию (класс
+// метода не подходит базе, у политики нет назначений) отвергает API с
+// причиной — здесь её просто показываем (§8.5).
+async function protectForm(s) {
+  let policies = [];
+  try { policies = (await api("/policies")).filter((p) => p.active); } catch (e) { return handleLoadError(e); }
+  if (!policies.length) {
+    toast("Сначала заведите политику на вкладке «Политики»", true);
+    return;
+  }
+  // Подходящий класс — первым: файловую базу берёт снимок, MS SQL — BACKUP DATABASE.
+  const fitting = s.engine === "NONE" ? "SNAPSHOT" : s.engine === "MSSQL" ? "PHYSICAL" : "";
+  policies.sort((a, b) => (b.method_class === fitting) - (a.method_class === fitting));
+
+  const pick = el("select", {}, ...policies.map((p) =>
+    el("option", { value: `${p.id}|${p.version}` }, `${p.name} v${p.version} · ${methodTitle(p.method_class)}`)));
+  const err = el("div", { className: "err" });
+
+  const save = async () => {
+    err.textContent = "";
+    const [id, version] = pick.value.split("|");
+    try {
+      const res = await api(`/sources/${s.native_id}/protection`, {
+        method: "PUT",
+        body: { policy_id: id, policy_version: Number(version) },
+      });
+      toast(`Под защитой, метод ${res.method}`);
+      showScreen("sources");
+    } catch (e) { err.textContent = e.message; }
+  };
+
+  render(el("div", { className: "stack" },
+    el("button", { className: "link", onclick: () => showScreen("sources") }, "← назад"),
+    el("h1", {}, "Взять под защиту"),
+    el("div", { className: "sub" }, `${s.name} · ${s.coordinate}`),
+    labeled("Политика", pick),
+    el("button", { className: "primary", onclick: save }, "Назначить"),
+    err,
+  ));
+}
+
+async function unprotect(s) {
+  if (!confirm(`Снять «${s.name}» с защиты? Новых копий не будет; снятые точки доживут по своему расписанию.`)) return;
+  try {
+    await api(`/sources/${s.native_id}/protection`, { method: "DELETE" });
+    toast("Снято с защиты");
+    renderSources();
+  } catch (e) { toast(e.message, true); }
 }
 
 // recognitionCard — «База X похожа на защищаемую Y. Это копия?» (§13.3).
@@ -389,8 +457,12 @@ function pointCard(p) {
 }
 
 function restoreDialog(p) {
+  // Файловая база восстанавливается в каталог: координата — это он же, её
+  // нормализует сервер (инв. 11). У клиент-серверной — адрес СУБД и имя базы.
+  const fileBased = p.class === "SNAPSHOT";
   const coord = el("input", { type: "text", placeholder: "srv:1433/база_копия" });
-  const dbName = el("input", { type: "text", placeholder: "имя целевой базы" });
+  const dbName = el("input", { type: "text",
+    placeholder: fileBased ? "D:\\Bases\\Бухгалтерия_копия" : "имя целевой базы" });
   const destructive = el("input", { type: "checkbox" });
   const err = el("div", { className: "err" });
 
@@ -400,13 +472,16 @@ function restoreDialog(p) {
 
   const run = async () => {
     err.textContent = "";
-    if (!coord.value || !dbName.value) { err.textContent = "укажите координату и имя базы"; return; }
+    if (!dbName.value || (!fileBased && !coord.value)) {
+      err.textContent = fileBased ? "укажите каталог восстановления" : "укажите координату и имя базы";
+      return;
+    }
     try {
       const res = await api("/restores", {
         method: "POST",
         body: {
           point_id: p.id,
-          target_coordinate: coord.value,
+          target_coordinate: fileBased ? undefined : coord.value,
           target_database: dbName.value,
           replacement_mode: destructive.checked ? "DESTRUCTIVE_OVERWRITE" : "SAFE_NEW_INSTANCE",
           idempotency_key: uuid(),
@@ -423,8 +498,8 @@ function restoreDialog(p) {
     el("button", { className: "link", onclick: () => showScreen("catalog") }, "← назад"),
     el("h1", {}, "Восстановление"),
     el("div", { className: "sub" }, shortKey(p.artifact_key)),
-    labeled("Целевая координата", coord),
-    labeled("Имя целевой базы", dbName),
+    fileBased ? "" : labeled("Целевая координата", coord),
+    labeled(fileBased ? "Каталог восстановления" : "Имя целевой базы", dbName),
     el("label", { className: "row", style: "gap:8px" }, destructive, el("span", {}, "Destructive overwrite")),
     warn,
     el("button", { className: "primary", onclick: run }, "Восстановить"),
@@ -437,16 +512,30 @@ function restoreDialog(p) {
 async function renderPolicies() {
   render(el("div", {}, el("h1", {}, "Политики"), el("div", { className: "muted" }, "Загрузка…")));
   try {
-    const policies = await api("/policies");
+    const [policies, destinations] = await Promise.all([api("/policies"), api("/destinations")]);
     const view = el("div", {}, el("h1", {}, "Политики"));
     view.append(el("button", { className: "ghost", style: "margin-bottom:12px", onclick: newPolicyForm }, "+ Новая политика"));
 
+    const destName = (id) => destinations.find((d) => d.id === id)?.name || id;
     const active = policies.filter((p) => p.active);
     if (!active.length) view.append(el("div", { className: "empty" }, "Активных политик нет."));
     for (const p of active) {
+      const dests = (p.destinations || []).map(destName).join(", ") || "нет назначений";
       view.append(el("div", { className: "card" },
         el("div", { className: "title" }, `${p.name} · v${p.version}`),
-        el("div", { className: "sub" }, `${p.method_class} · ${p.retention_preset} · ${p.cron_schedule} (${p.timezone})`),
+        el("div", { className: "sub" }, `${methodTitle(p.method_class)} · ${p.retention_preset} · ${p.cron_schedule} (${p.timezone})`),
+        el("div", { className: "sub" }, `→ ${dests}`),
+      ));
+    }
+
+    // Назначения — куда класть копии. Политика на них ссылается, не владеет.
+    view.append(el("h1", { style: "margin-top:24px" }, "Назначения"));
+    view.append(el("button", { className: "ghost", style: "margin-bottom:12px", onclick: newFolderDestinationForm }, "+ Папка"));
+    if (!destinations.length) view.append(el("div", { className: "empty" }, "Назначений нет — копиям некуда ложиться."));
+    for (const d of destinations) {
+      view.append(el("div", { className: "card" },
+        el("div", { className: "title" }, d.name),
+        el("div", { className: "sub" }, `${d.plugin_type} · ${d.endpoint?.path || JSON.stringify(d.endpoint)}`),
       ));
     }
     render(view);
@@ -455,7 +544,10 @@ async function renderPolicies() {
   }
 }
 
-function newPolicyForm() {
+async function newPolicyForm() {
+  let destinations = [];
+  try { destinations = await api("/destinations"); } catch (e) { return handleLoadError(e); }
+
   const name = el("input", { type: "text", value: "Классика" });
   const cron = el("input", { type: "text", value: "0 3 * * *" });
   const tz = el("input", { type: "text", value: "Asia/Yekaterinburg" });
@@ -464,6 +556,13 @@ function newPolicyForm() {
     el("option", { value: "SIMPLE" }, "Простая 7"),
     el("option", { value: "LONG" }, "Долгая 14-8-24"),
   );
+  // Класс метода — концепция политики (инв. 16); реализацию под базу подберёт
+  // ядро. Несовместимую пару «класс × база» API отвергнет при назначении.
+  const methodClass = el("select", {},
+    el("option", { value: "SNAPSHOT" }, methodTitle("SNAPSHOT")),
+    el("option", { value: "PHYSICAL" }, methodTitle("PHYSICAL")),
+  );
+  const dest = el("select", {}, ...destinations.map((d) => el("option", { value: d.id }, `${d.name} (${d.plugin_type})`)));
   const err = el("div", { className: "err" });
 
   const gfsByPreset = {
@@ -474,6 +573,7 @@ function newPolicyForm() {
 
   const save = async () => {
     err.textContent = "";
+    if (!dest.value) { err.textContent = "сначала заведите назначение — копиям некуда ложиться"; return; }
     try {
       await api("/policies", {
         method: "POST",
@@ -481,13 +581,13 @@ function newPolicyForm() {
           name: name.value,
           cron_schedule: cron.value,
           timezone: tz.value,
-          method_class: "PHYSICAL",
+          method_class: methodClass.value,
           retention_preset: preset.value,
           retention_gfs: gfsByPreset[preset.value],
           verification_rules: { deep_verify_days: 7 },
           encryption_enabled: true,
           naming_template: "{base}_{date}_{time}_{short}",
-          destinations: [],
+          destinations: [dest.value],
           channels: [],
         },
       });
@@ -502,7 +602,42 @@ function newPolicyForm() {
     labeled("Имя", name),
     labeled("Расписание (cron)", cron),
     labeled("Часовой пояс", tz),
+    labeled("Метод", methodClass),
     labeled("Retention", preset),
+    destinations.length
+      ? labeled("Назначение", dest)
+      : el("div", { className: "warn-box" }, "Назначений нет: заведите папку в разделе «Назначения» ниже на экране политик."),
+    el("button", { className: "primary", onclick: save }, "Создать"),
+    err,
+  ));
+}
+
+// newFolderDestinationForm — назначение «папка». Креды ей не нужны; путь —
+// как его видит машина Архикона.
+function newFolderDestinationForm() {
+  const name = el("input", { type: "text", value: "Локальная папка" });
+  const path = el("input", { type: "text", placeholder: "E:\\ArchikonBackups" });
+  const err = el("div", { className: "err" });
+
+  const save = async () => {
+    err.textContent = "";
+    if (!path.value) { err.textContent = "укажите путь"; return; }
+    try {
+      await api("/destinations", {
+        method: "POST",
+        body: { name: name.value, plugin_type: "local", endpoint: { path: path.value } },
+      });
+      toast("Назначение заведено");
+      showScreen("policies");
+    } catch (e) { err.textContent = e.message; }
+  };
+
+  render(el("div", { className: "stack" },
+    el("button", { className: "link", onclick: () => showScreen("policies") }, "← назад"),
+    el("h1", {}, "Назначение: папка"),
+    labeled("Имя", name),
+    labeled("Путь", path),
+    el("div", { className: "sub" }, "Копия на том же диске, что и база, от отказа диска не спасает — лучше другой диск или шара."),
     el("button", { className: "primary", onclick: save }, "Создать"),
     err,
   ));
@@ -562,6 +697,12 @@ function handleLoadError(e) {
 }
 
 const roleName = (r) => ({ ORIGINAL: "оригинал", COPY: "копия", FORK: "форк" }[r] || r);
+const kindName = (s) => (s.type === "FILE" ? "файловая" : s.engine === "NONE" ? "клиент-серверная" : s.engine);
+const methodTitle = (c) => ({
+  SNAPSHOT: "Снимок тома (файловые базы, VSS)",
+  PHYSICAL: "BACKUP DATABASE (MS SQL)",
+  LOGICAL: "Логическая выгрузка (pg_dump)",
+}[c] || c);
 const alertTitle = (t) => ({
   BACKUP_FAILED: "Задача бэкапа упала",
   NO_BACKUP_FOR_DAYS: "Источник давно не бэкапился",

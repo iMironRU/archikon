@@ -55,6 +55,8 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/v1/sources", s.handleSources)
 	mux.HandleFunc("GET /api/v1/sources/pending-decisions", s.handlePendingDecisions)
 	mux.HandleFunc("POST /api/v1/sources/{id}/recognition", s.handleRecognition)
+	mux.HandleFunc("PUT /api/v1/sources/{id}/protection", s.handleProtect)
+	mux.HandleFunc("DELETE /api/v1/sources/{id}/protection", s.handleUnprotect)
 
 	mux.HandleFunc("GET /api/v1/policies", s.handlePolicies)
 	mux.HandleFunc("POST /api/v1/policies", s.handleCreatePolicy)

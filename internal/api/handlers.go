@@ -1,6 +1,7 @@
 package api
 
 import (
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -11,6 +12,7 @@ import (
 	"github.com/archikon/archikon/internal/core"
 	"github.com/archikon/archikon/internal/crypto"
 	"github.com/archikon/archikon/internal/intent"
+	"github.com/archikon/archikon/internal/scan"
 	"github.com/archikon/archikon/pkg/sdk"
 )
 
@@ -380,7 +382,7 @@ func (s *Server) handleRestore(w http.ResponseWriter, r *http.Request) {
 		ReplacementMode  string `json:"replacement_mode"`
 		IdempotencyKey   string `json:"idempotency_key"`
 		LineageBefore    string `json:"lineage_before,omitempty"`
-		SourceStillAlive bool   `json:"source_still_alive,omitempty"`
+		SourceStillAlive *bool  `json:"source_still_alive,omitempty"`
 	}
 	if err := decodeBody(r, &body); err != nil {
 		writeError(w, http.StatusBadRequest, "не разобрать запрос: "+err.Error())
@@ -389,6 +391,37 @@ func (s *Server) handleRestore(w http.ResponseWriter, r *http.Request) {
 	if body.PointID == "" || body.IdempotencyKey == "" {
 		writeError(w, http.StatusBadRequest, "нужны point_id и idempotency_key")
 		return
+	}
+
+	// Недостающее достраиваем из того, что знает сам инстанс, — а не из
+	// догадок клиента.
+	var sourceType, sourceStatus string
+	err := s.DB.QueryRowContext(r.Context(),
+		`SELECT s.source_type, s.status FROM R_RecoveryPoints p
+		   JOIN R_Sources s ON s.native_id = p.source_ref WHERE p.id = ?`, body.PointID).Scan(&sourceType, &sourceStatus)
+	if errors.Is(err, sql.ErrNoRows) {
+		writeError(w, http.StatusNotFound, "точка не найдена")
+		return
+	}
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	if body.TargetCoordinate == "" {
+		// У файловой базы координата — её каталог; нормализует его тот же код,
+		// что и сканер, иначе сравнение «та же координата» врало бы (инв. 11).
+		if sourceType != scan.KindFile {
+			writeError(w, http.StatusBadRequest, "нужна target_coordinate")
+			return
+		}
+		body.TargetCoordinate, _ = scan.NormalizePath(body.TargetDatabase)
+	}
+	if body.SourceStillAlive == nil {
+		// «Живой» = не поглощён (мастер §15): пропавшая и деградировавшая база
+		// тоже живы. Именно это отличает форк (оригинал работает дальше) от
+		// переезда.
+		alive := sourceStatus != "ABSORBED"
+		body.SourceStillAlive = &alive
 	}
 	// Затирание не должно случаться по умолчанию: режим указывается явно.
 	if body.ReplacementMode == "" {
@@ -421,7 +454,7 @@ func (s *Server) handleRestore(w http.ResponseWriter, r *http.Request) {
 		ReplacementMode:  body.ReplacementMode,
 		IdempotencyKey:   body.IdempotencyKey,
 		LineageBefore:    body.LineageBefore,
-		SourceStillAlive: body.SourceStillAlive,
+		SourceStillAlive: *body.SourceStillAlive,
 	})
 	switch {
 	case err == nil:
