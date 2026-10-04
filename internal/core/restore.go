@@ -223,7 +223,7 @@ func (r *Restorer) perform(
 		DB: r.DB, Destinations: r.Destinations, Keys: r.Keys,
 		Methods: r.Methods, Connections: r.Connections, StagingDir: r.StagingDir,
 	}
-	artifact, cleanup, err := verifier.materialize(ctx, point, method.Manifest().RestoreRequiresFile)
+	artifact, finish, cleanup, err := verifier.materialize(ctx, point, method.Manifest().RestoreRequiresFile)
 	if cleanup != nil {
 		defer cleanup()
 	}
@@ -232,6 +232,16 @@ func (r *Restorer) perform(
 	}
 
 	evidence, err := method.Restore(ctx, conn, artifact, req.TargetDatabase, req.ReplacementMode)
+	// Потоковый restore: хеш сходится только после того, как стратегия всё
+	// прочитала. Разошёлся — восстановление признаётся проваленным, даже если
+	// стратегия о порче не узнала. Стратегиям, которые затирают живое,
+	// поэтому положено требовать файл (RestoreRequiresFile): тогда хеш
+	// сверен до первой записи в цель.
+	if finish != nil {
+		if integrityErr := finish(); integrityErr != nil {
+			return sdk.RestoreEvidence{}, fmt.Errorf("восстановить точку %s: %w", point.ID, integrityErr)
+		}
+	}
 	if err != nil {
 		return sdk.RestoreEvidence{}, fmt.Errorf("восстановить точку %s: %w", point.ID, err)
 	}

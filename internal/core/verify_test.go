@@ -263,6 +263,36 @@ func TestTamperedArtifactFailsVerification(t *testing.T) {
 	}
 }
 
+// Потоковая стратегия читает сколько ей нужно и отвечает «восстановима» —
+// а порчу ловит ядро: дочитывает поток и сверяет хеш. Без этого побитая копия
+// без шифрования (или с порчей там, куда стратегия не заглянула) получала бы
+// подтверждение.
+func TestStreamingVerifyCatchesTamperingStrategyMissed(t *testing.T) {
+	for _, encrypt := range []bool{false, true} {
+		payload := make([]byte, 64<<10)
+		if _, err := rand.Read(payload); err != nil {
+			t.Fatal(err)
+		}
+		s := newVerifySetup(t, payload, encrypt, false)
+		ctx := context.Background()
+
+		if ok, err := s.verifier.ValidateRestorability(ctx, s.point(t)); err != nil || !ok {
+			t.Fatalf("шифрование=%v: исходная проверка = %v (%v)", encrypt, ok, err)
+		}
+
+		corrupt(t, s.storage, s.key)
+
+		// Стратегия поток не читает вовсе и говорит «да».
+		ok, err := s.verifier.ValidateRestorability(ctx, s.point(t))
+		if err != nil || ok {
+			t.Fatalf("шифрование=%v: порча не поймана: %v (%v)", encrypt, ok, err)
+		}
+		if trustOf(t, s.db, s.pointID) != TrustUnconfirmed {
+			t.Fatalf("шифрование=%v: побитая точка осталась подтверждённой", encrypt)
+		}
+	}
+}
+
 // Манифест решает, как отдать артефакт: RESTORE VERIFYONLY читает файл,
 // а не поток, и стейджит его ядро.
 func TestVerifyRespectsRequiresFile(t *testing.T) {

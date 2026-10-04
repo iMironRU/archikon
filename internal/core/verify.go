@@ -107,7 +107,7 @@ func (v *Verifier) ValidateRestorability(ctx context.Context, point VerifiablePo
 		return false, err
 	}
 
-	artifact, cleanup, err := v.materialize(ctx, point, method.Manifest().VerifyRequiresFile)
+	artifact, finish, cleanup, err := v.materialize(ctx, point, method.Manifest().VerifyRequiresFile)
 	if cleanup != nil {
 		defer cleanup()
 	}
@@ -119,6 +119,19 @@ func (v *Verifier) ValidateRestorability(ctx context.Context, point VerifiablePo
 	}
 
 	ok, err := method.ValidateRestorability(ctx, conn, artifact)
+
+	// Потоковый режим: стратегия прочитала сколько ей нужно, ядро дочитывает
+	// остальное и сверяет хеш. Порча артефакта — приговор копии независимо от
+	// ответа стратегии: подтверждать то, что разошлось с каталогом, нельзя.
+	if finish != nil {
+		if integrityErr := finish(); integrityErr != nil {
+			if failErr := v.demote(ctx, point, integrityErr); failErr != nil {
+				return false, failErr
+			}
+			return false, nil
+		}
+	}
+
 	if err != nil {
 		// Ошибка вызова — это не приговор копии: СУБД могла быть недоступна.
 		// Статус доверия не трогаем, чтобы не ронять витрину из-за сети.
@@ -140,71 +153,92 @@ func (v *Verifier) ValidateRestorability(ctx context.Context, point VerifiablePo
 	return true, v.promote(ctx, point)
 }
 
+// ErrArtifactCorrupted — артефакт на назначении разошёлся с каталогом: хеш не
+// сходится или поток не проходит проверку подлинности.
+var ErrArtifactCorrupted = errors.New("артефакт испорчен")
+
 // materialize достаёт артефакт с назначения: сверяет хеш, снимает шифрование и,
 // если стратегии нужен файл, кладёт расшифрованное во временный путь.
 //
 // Хеш считается по тому, что лежит на назначении, — то есть по шифротексту:
 // именно его писала задача, и именно его порчу надо ловить.
+//
+// В потоковом режиме сверить хеш до отдачи нельзя — поток ещё не прочитан.
+// Тогда возвращается finish: после стратегии ядро зовёт его, он дочитывает
+// остаток и сверяет хеш. В файловом режиме finish == nil — хеш уже сверен.
 func (v *Verifier) materialize(
 	ctx context.Context, point VerifiablePoint, needFile bool,
-) (sdk.ArtifactSource, func(), error) {
+) (artifact sdk.ArtifactSource, finish func() error, cleanup func(), err error) {
 	storage, creds, err := v.Destinations.For(ctx, point.DestinationID)
 	if err != nil {
-		return sdk.ArtifactSource{}, nil, err
+		return sdk.ArtifactSource{}, nil, nil, err
 	}
 
 	body, err := storage.Fetch(ctx, point.Key, creds)
 	if err != nil {
-		return sdk.ArtifactSource{}, nil, fmt.Errorf("%w: %s", ErrArtifactMissing, point.Key)
+		return sdk.ArtifactSource{}, nil, nil, fmt.Errorf("%w: %s", ErrArtifactMissing, point.Key)
 	}
-	cleanup := func() { _ = body.Close() }
+	closeBody := func() { _ = body.Close() }
+	cleanup = closeBody
 
 	hasher := sha256.New()
 	var plain io.Reader = io.TeeReader(body, hasher)
 	if point.Encrypted {
 		dek, err := v.Keys.PointDEK(ctx, point.ID)
 		if err != nil {
-			return sdk.ArtifactSource{}, cleanup, err
+			return sdk.ArtifactSource{}, nil, cleanup, err
 		}
 		if plain, err = crypto.OpenReader(plain, dek); err != nil {
-			return sdk.ArtifactSource{}, cleanup, fmt.Errorf("расшифровать точку %s: %w", point.ID, err)
+			return sdk.ArtifactSource{}, nil, cleanup, fmt.Errorf("расшифровать точку %s: %w", point.ID, err)
 		}
+	}
+
+	checkHash := func() error {
+		if got := hex.EncodeToString(hasher.Sum(nil)); got != point.Hash {
+			return fmt.Errorf("%w: хеш точки %s разошёлся: в каталоге %s, на назначении %s",
+				ErrArtifactCorrupted, point.ID, point.Hash, got)
+		}
+		return nil
 	}
 
 	if !needFile {
-		// Хеш досчитается по мере чтения стратегией — сверить его до конца
-		// потока нельзя, поэтому проверка целостности здесь ложится на AEAD:
-		// подменённый чанк не расшифруется.
-		return sdk.ArtifactSource{Reader: plain}, cleanup, nil
+		finish = func() error {
+			// Подменённый чанк не расшифруется, оборванный поток не закончится
+			// финальным чанком — и то и другое всплывёт здесь ошибкой чтения.
+			if _, err := io.Copy(io.Discard, plain); err != nil {
+				return fmt.Errorf("%w: дочитать точку %s: %v", ErrArtifactCorrupted, point.ID, err)
+			}
+			return checkHash()
+		}
+		return sdk.ArtifactSource{Reader: plain}, finish, cleanup, nil
 	}
 
 	if err := os.MkdirAll(v.StagingDir, 0o750); err != nil {
-		return sdk.ArtifactSource{}, cleanup, fmt.Errorf("создать каталог staging: %w", err)
+		return sdk.ArtifactSource{}, nil, cleanup, fmt.Errorf("создать каталог staging: %w", err)
 	}
 	tempPath := filepath.Join(v.StagingDir, point.ID+".verify")
 	file, err := os.OpenFile(tempPath, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o640)
 	if err != nil {
-		return sdk.ArtifactSource{}, cleanup, fmt.Errorf("создать временный файл проверки: %w", err)
+		return sdk.ArtifactSource{}, nil, cleanup, fmt.Errorf("создать временный файл проверки: %w", err)
 	}
 	staged := func() {
-		cleanup()
+		closeBody()
 		_ = os.Remove(tempPath)
 	}
 
 	if _, err := io.Copy(file, plain); err != nil {
 		_ = file.Close()
-		return sdk.ArtifactSource{}, staged, fmt.Errorf("прочитать артефакт точки %s: %w", point.ID, err)
+		return sdk.ArtifactSource{}, nil, staged, fmt.Errorf("прочитать артефакт точки %s: %w", point.ID, err)
 	}
 	if err := file.Close(); err != nil {
-		return sdk.ArtifactSource{}, staged, fmt.Errorf("закрыть временный файл проверки: %w", err)
+		return sdk.ArtifactSource{}, nil, staged, fmt.Errorf("закрыть временный файл проверки: %w", err)
 	}
 
 	// Артефакт прочитан целиком — теперь хеш можно сверить.
-	if got := hex.EncodeToString(hasher.Sum(nil)); got != point.Hash {
-		return sdk.ArtifactSource{}, staged, fmt.Errorf(
-			"хеш точки %s разошёлся: в каталоге %s, на назначении %s", point.ID, point.Hash, got)
+	if err := checkHash(); err != nil {
+		return sdk.ArtifactSource{}, nil, staged, err
 	}
-	return sdk.ArtifactSource{LocalPath: tempPath}, staged, nil
+	return sdk.ArtifactSource{LocalPath: tempPath}, nil, staged, nil
 }
 
 func (v *Verifier) promote(ctx context.Context, point VerifiablePoint) error {
