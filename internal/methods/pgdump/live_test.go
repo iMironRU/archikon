@@ -32,10 +32,17 @@ func TestLiveDumpVerifyRestore(t *testing.T) {
 
 	conn := sdk.ConnectionInfo{
 		ConnDB: mustJSON(t, Config{Server: fmt.Sprintf("localhost port=%d", port), Database: "archikon_test", PgBinDir: bin}),
-		Creds:  []byte(`{"user":"postgres"}`),
+		// Не суперпользователь: отдельная роль бэкапа, как требует мастер §14.
+		Creds: []byte(`{"user":"archikon_backup"}`),
 	}
-	psql(t, bin, port, "postgres", "CREATE DATABASE archikon_test")
-	psql(t, bin, port, "archikon_test", `CREATE TABLE _document (id serial PRIMARY KEY, title text NOT NULL);
+	// Роли как у 1С: база принадлежит роли, под которой работает 1С; бэкап —
+	// отдельной ролью (pg_read_all_data, CREATEDB, член роли 1С — чтобы при
+	// восстановлении отдать объекты их владельцу).
+	psql(t, bin, port, "postgres", `CREATE ROLE onec LOGIN;
+		CREATE DATABASE archikon_test OWNER onec;
+		CREATE ROLE archikon_backup LOGIN CREATEDB IN ROLE pg_read_all_data, onec;`)
+	psql(t, bin, port, "archikon_test", `SET ROLE onec;
+		CREATE TABLE _document (id serial PRIMARY KEY, title text NOT NULL);
 		INSERT INTO _document (title) SELECT 'Документ №' || g FROM generate_series(1, 5000) g;`)
 
 	s := New()
@@ -71,6 +78,16 @@ func TestLiveDumpVerifyRestore(t *testing.T) {
 	}
 	if got := psql(t, bin, port, "archikon_test_copy", "SELECT count(*) FROM _document"); got != "5000" {
 		t.Fatalf("в копии %s строк, ожидалось 5000", got)
+	}
+	// Владельцы — как у оригинала: база и таблицы принадлежат роли 1С, а не
+	// роли бэкапа, которая их восстанавливала.
+	if got := psql(t, bin, port, "postgres",
+		"SELECT pg_get_userbyid(datdba) FROM pg_database WHERE datname = 'archikon_test_copy'"); got != "onec" {
+		t.Fatalf("владелец восстановленной базы %q, ожидался onec", got)
+	}
+	if got := psql(t, bin, port, "archikon_test_copy",
+		"SELECT tableowner FROM pg_tables WHERE tablename = '_document'"); got != "onec" {
+		t.Fatalf("владелец таблицы %q, ожидался onec", got)
 	}
 	// Безопасный режим не затирает.
 	if _, err := s.Restore(ctx, conn, sdk.ArtifactSource{LocalPath: file}, "archikon_test_copy", sdk.ModeSafeNewInstance); err == nil {

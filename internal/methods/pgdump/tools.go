@@ -93,6 +93,11 @@ func command(ctx context.Context, path string, conn connParams, database string,
 		"PGCONNECT_TIMEOUT=30",
 		"PGAPPNAME=archikon",
 		"PGSSLMODE=prefer",
+		// Сообщения сервера — в UTF-8, собственные сообщения утилиты — без
+		// перевода: иначе gettext пишет их в кодовой странице консоли, и в
+		// алерт уходят кракозябры.
+		"PGCLIENTENCODING=UTF8",
+		"LC_MESSAGES=C",
 	)
 	if conn.User != "" {
 		env = append(env, "PGUSER="+conn.User)

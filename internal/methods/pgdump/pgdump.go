@@ -502,15 +502,21 @@ func assertNoSessions(ctx context.Context, db *pgx.Conn, name string) error {
 }
 
 // dbProps — свойства базы, от которых зависит поведение 1С.
+//
+// Владелец — тоже: с PostgreSQL 15 схема public принадлежит владельцу базы, и
+// без него pg_restore не сможет отдать объекты их владельцу (ALTER … OWNER TO
+// требует у нового владельца права CREATE в схеме). Восстановленная база
+// получает того же владельца, что исходная, — как её и создавала 1С.
 type dbProps struct {
-	Encoding, Collate, CType string
+	Encoding, Collate, CType, Owner string
 }
 
 func readProps(ctx context.Context, db *pgx.Conn, name string) (dbProps, error) {
 	var p dbProps
 	err := db.QueryRow(ctx,
-		`SELECT pg_encoding_to_char(encoding), datcollate, datctype FROM pg_database WHERE datname = $1`, name,
-	).Scan(&p.Encoding, &p.Collate, &p.CType)
+		`SELECT pg_encoding_to_char(encoding), datcollate, datctype, pg_get_userbyid(datdba)
+		   FROM pg_database WHERE datname = $1`, name,
+	).Scan(&p.Encoding, &p.Collate, &p.CType, &p.Owner)
 	if errors.Is(err, pgx.ErrNoRows) {
 		// Ни исходной, ни цели нет — свойства берёт сервер по умолчанию.
 		return dbProps{}, nil
@@ -525,6 +531,11 @@ func readProps(ctx context.Context, db *pgx.Conn, name string) (dbProps, error) 
 // template0: копия приносит свои объекты, template1 мог бы добавить чужие.
 func createDatabaseSQL(name string, p dbProps) string {
 	stmt := "CREATE DATABASE " + quoteIdent(name) + " TEMPLATE template0"
+	if p.Owner != "" {
+		// Роль восстановления должна уметь стать этим владельцем (быть членом
+		// его роли) — иначе отказ здесь, внятный и до записи данных.
+		stmt += " OWNER " + quoteIdent(p.Owner)
+	}
 	if p.Encoding != "" {
 		stmt += " ENCODING " + quoteLiteral(p.Encoding)
 	}
