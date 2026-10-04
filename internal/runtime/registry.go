@@ -21,6 +21,7 @@ import (
 	"github.com/archikon/archikon/internal/methods/vss"
 	"github.com/archikon/archikon/internal/plugins/local"
 	"github.com/archikon/archikon/internal/plugins/s3"
+	"github.com/archikon/archikon/internal/throttle"
 	"github.com/archikon/archikon/pkg/sdk"
 )
 
@@ -47,7 +48,7 @@ type Registry struct {
 
 	mu        sync.Mutex
 	factories map[string]StorageFactory
-	cache     map[string]sdk.StoragePlugin
+	cache     map[string]cachedDestination
 }
 
 func NewRegistry(db *sql.DB, secrets Secrets) *Registry {
@@ -55,7 +56,7 @@ func NewRegistry(db *sql.DB, secrets Secrets) *Registry {
 		db:        db,
 		secrets:   secrets,
 		factories: map[string]StorageFactory{},
-		cache:     map[string]sdk.StoragePlugin{},
+		cache:     map[string]cachedDestination{},
 	}
 	r.factories[sdk.StorageLocal] = newLocalStorage
 	r.factories[sdk.StorageS3] = newS3Storage
@@ -89,7 +90,33 @@ func BuildStorage(pluginType string, endpoint json.RawMessage) (sdk.StoragePlugi
 // Отсутствие секрета не ошибка: локальной папке креды не нужны. Плагин,
 // которому они нужны, откажет сам и с внятной причиной — реестр не берётся
 // угадывать это за него.
+//
+// Если у назначения задано ограничение скорости (throttle_bps), плагин отдаётся
+// в обёртке: заливка и чтение идут не быстрее полосы (design-doc §0.1, v1.6).
+// Восстановлению полоса не мешает — ему отдаёт плагин Unthrottled.
 func (r *Registry) For(ctx context.Context, destinationID string) (sdk.StoragePlugin, []byte, error) {
+	return r.resolve(ctx, destinationID, true)
+}
+
+// Unthrottled — те же назначения без ограничения скорости. Для восстановления:
+// при аварии важна скорость, а не бережность к каналу.
+func (r *Registry) Unthrottled() Unthrottled { return Unthrottled{r: r} }
+
+// Unthrottled реализует core.Destinations без ограничения скорости.
+type Unthrottled struct{ r *Registry }
+
+func (u Unthrottled) For(ctx context.Context, destinationID string) (sdk.StoragePlugin, []byte, error) {
+	return u.r.resolve(ctx, destinationID, false)
+}
+
+// cachedDestination — поднятый плагин и он же с ограничением скорости (если
+// оно задано; иначе это один и тот же плагин). Ограничитель живёт в кэше —
+// значит, полоса одна на назначение для всех потребителей.
+type cachedDestination struct {
+	raw, limited sdk.StoragePlugin
+}
+
+func (r *Registry) resolve(ctx context.Context, destinationID string, limited bool) (sdk.StoragePlugin, []byte, error) {
 	r.mu.Lock()
 	cached, ok := r.cache[destinationID]
 	r.mu.Unlock()
@@ -109,36 +136,44 @@ func (r *Registry) For(ctx context.Context, destinationID string) (sdk.StoragePl
 	if err != nil && !errors.Is(err, crypto.ErrSecretNotFound) {
 		return nil, nil, err
 	}
-	return cached, creds, nil
+	if limited {
+		return cached.limited, creds, nil
+	}
+	return cached.raw, creds, nil
 }
 
-func (r *Registry) build(ctx context.Context, destinationID string) (sdk.StoragePlugin, error) {
+func (r *Registry) build(ctx context.Context, destinationID string) (cachedDestination, error) {
 	var (
 		pluginType string
 		endpoint   string
+		bps        sql.NullInt64
 	)
 	err := r.db.QueryRowContext(ctx,
-		`SELECT plugin_type, connection_endpoint FROM R_Destinations WHERE id = ?`,
-		destinationID).Scan(&pluginType, &endpoint)
+		`SELECT plugin_type, connection_endpoint, throttle_bps FROM R_Destinations WHERE id = ?`,
+		destinationID).Scan(&pluginType, &endpoint, &bps)
 	if errors.Is(err, sql.ErrNoRows) {
-		return nil, fmt.Errorf("%w: %s", ErrDestinationMissing, destinationID)
+		return cachedDestination{}, fmt.Errorf("%w: %s", ErrDestinationMissing, destinationID)
 	}
 	if err != nil {
-		return nil, fmt.Errorf("прочитать назначение %s: %w", destinationID, err)
+		return cachedDestination{}, fmt.Errorf("прочитать назначение %s: %w", destinationID, err)
 	}
 
 	r.mu.Lock()
 	factory, ok := r.factories[pluginType]
 	r.mu.Unlock()
 	if !ok {
-		return nil, fmt.Errorf("%w: %s", ErrUnknownPlugin, pluginType)
+		return cachedDestination{}, fmt.Errorf("%w: %s", ErrUnknownPlugin, pluginType)
 	}
 
 	plugin, err := factory(json.RawMessage(endpoint))
 	if err != nil {
-		return nil, fmt.Errorf("поднять назначение %s (%s): %w", destinationID, pluginType, err)
+		return cachedDestination{}, fmt.Errorf("поднять назначение %s (%s): %w", destinationID, pluginType, err)
 	}
-	return plugin, nil
+	built := cachedDestination{raw: plugin, limited: plugin}
+	if bps.Valid && bps.Int64 > 0 {
+		built.limited = throttle.Wrap(plugin, throttle.FromBitsPerSecond(bps.Int64))
+	}
+	return built, nil
 }
 
 // Invalidate сбрасывает кэш назначения — после правки его настроек.

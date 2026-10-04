@@ -698,6 +698,8 @@ async function renderPolicies() {
       view.append(el("div", { className: "card" },
         el("div", { className: "title" }, d.name),
         el("div", { className: "sub" }, `${d.plugin_type} · ${d.endpoint?.path || (d.endpoint?.bucket ? `${d.endpoint.endpoint} · бакет ${d.endpoint.bucket}${d.endpoint.prefix ? "/" + d.endpoint.prefix : ""}` : JSON.stringify(d.endpoint))}`),
+        el("div", { className: "sub" }, `скорость: ${d.throttle_bps ? "до " + fmtMbps(d.throttle_bps) : "без ограничения"}`),
+        el("button", { className: "link", style: "margin-top:6px", onclick: () => throttleForm(d) }, "скорость"),
       ));
     }
     render(view);
@@ -786,6 +788,7 @@ function newS3DestinationForm() {
   const quota = el("input", { type: "number", min: "0", placeholder: "ГБ, если у бакета есть квота" });
   const keyId = el("input", { type: "text", autocomplete: "off" });
   const secret = el("input", { type: "password", autocomplete: "new-password" });
+  const throttle = throttleInput();
   const err = el("div", { className: "err" });
 
   const save = async () => {
@@ -801,7 +804,7 @@ function newS3DestinationForm() {
       await api("/destinations", {
         method: "POST",
         body: {
-          name: name.value, plugin_type: "s3", endpoint: ep,
+          name: name.value, plugin_type: "s3", endpoint: ep, throttle_bps: mbpsToBps(throttle.value),
           credentials: { access_key_id: keyId.value, secret_access_key: secret.value },
         },
       });
@@ -821,9 +824,50 @@ function newS3DestinationForm() {
     labeled("Квота бакета, ГБ", quota),
     labeled("Access key ID", keyId),
     labeled("Secret access key", secret),
+    labeled("Ограничение скорости, Мбит/с", throttle),
     el("div", { className: "sub" },
       "Место через S3 не измерить: если у бакета есть квота — укажите, pre-flight будет считать от неё. Versioning без Object Lock — не защита от удаления."),
     el("button", { className: "primary", onclick: save }, "Создать"),
+    err,
+  ));
+}
+
+// ── Ограничение скорости назначения (v1.6) ────────────────────────────────
+// Хранится в бит/с (throttle_bps), показывается в Мбит/с (десятичных, как у
+// провайдеров). Действует на заливку, самобэкап и проверку; восстановление —
+// без ограничения.
+
+function throttleInput(bps = 0) {
+  return el("input", { type: "number", min: "0", step: "0.1",
+    placeholder: "пусто — без ограничения", value: bps ? String(bps / 1e6) : "" });
+}
+
+const mbpsToBps = (v) => (Number(v) > 0 ? Math.round(Number(v) * 1e6) : 0);
+const fmtMbps = (bps) => `${+(bps / 1e6).toFixed(2)} Мбит/с`;
+
+function throttleForm(d) {
+  const throttle = throttleInput(d.throttle_bps);
+  const err = el("div", { className: "err" });
+
+  const save = async () => {
+    err.textContent = "";
+    try {
+      await api(`/destinations/${d.id}/throttle`, {
+        method: "PUT", body: { throttle_bps: mbpsToBps(throttle.value) },
+      });
+      toast(throttle.value ? `Ограничение: ${throttle.value} Мбит/с` : "Ограничение снято");
+      showScreen("policies");
+    } catch (e) { err.textContent = e.message; }
+  };
+
+  render(el("div", { className: "stack" },
+    el("button", { className: "link", onclick: () => showScreen("policies") }, "← назад"),
+    el("h1", {}, "Скорость назначения"),
+    el("div", { className: "sub" }, d.name),
+    labeled("Ограничение, Мбит/с", throttle),
+    el("div", { className: "sub" },
+      "Действует на заливку копий, самобэкап и проверку. Восстановление идёт без ограничения — при аварии важна скорость."),
+    el("button", { className: "primary", onclick: save }, "Сохранить"),
     err,
   ));
 }
@@ -833,6 +877,7 @@ function newS3DestinationForm() {
 function newFolderDestinationForm() {
   const name = el("input", { type: "text", value: "Локальная папка" });
   const path = el("input", { type: "text", placeholder: "E:\\ArchikonBackups" });
+  const throttle = throttleInput();
   const err = el("div", { className: "err" });
 
   const save = async () => {
@@ -841,7 +886,7 @@ function newFolderDestinationForm() {
     try {
       await api("/destinations", {
         method: "POST",
-        body: { name: name.value, plugin_type: "local", endpoint: { path: path.value } },
+        body: { name: name.value, plugin_type: "local", endpoint: { path: path.value }, throttle_bps: mbpsToBps(throttle.value) },
       });
       toast("Назначение заведено");
       showScreen("policies");
@@ -853,6 +898,7 @@ function newFolderDestinationForm() {
     el("h1", {}, "Назначение: папка"),
     labeled("Имя", name),
     labeled("Путь", path),
+    labeled("Ограничение скорости, Мбит/с", throttle),
     el("div", { className: "sub" }, "Копия на том же диске, что и база, от отказа диска не спасает — лучше другой диск или шара."),
     el("button", { className: "primary", onclick: save }, "Создать"),
     err,

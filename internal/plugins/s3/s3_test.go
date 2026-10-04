@@ -11,6 +11,9 @@ import (
 	"os"
 	"strings"
 	"testing"
+	"time"
+
+	"github.com/archikon/archikon/internal/throttle"
 )
 
 func TestConfigValidation(t *testing.T) {
@@ -66,6 +69,56 @@ func TestManifestIsHonest(t *testing.T) {
 	// объявлять immutable — значит разрешить ядру не удалять и не бояться.
 	if m.IsImmutable {
 		t.Fatal("S3 без проверенного Object Lock объявлен immutable")
+	}
+}
+
+// Живой прогон ограничения скорости: 4 МБ при 8 Мбит/с (1 МБ/с) идут не
+// быстрее ~4 секунд, а те же 4 МБ без ограничения — заметно быстрее.
+func TestLiveThrottledUpload(t *testing.T) {
+	endpoint := os.Getenv("ARCHIKON_S3_ENDPOINT")
+	if endpoint == "" {
+		t.Skip("живой прогон: ARCHIKON_S3_ENDPOINT, _BUCKET, _KEY, _SECRET")
+	}
+	ctx := context.Background()
+	runID := make([]byte, 4)
+	_, _ = rand.Read(runID)
+	raw, _ := json.Marshal(map[string]any{
+		"endpoint": endpoint, "bucket": os.Getenv("ARCHIKON_S3_BUCKET"),
+		"prefix": "archikon-throttle-" + hex.EncodeToString(runID), "part_size_mb": 5,
+	})
+	p, err := New(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	creds, _ := json.Marshal(Credentials{AccessKeyID: os.Getenv("ARCHIKON_S3_KEY"), SecretAccessKey: os.Getenv("ARCHIKON_S3_SECRET")})
+	t.Cleanup(func() {
+		keys, _ := p.List(context.Background(), "", creds)
+		for _, k := range keys {
+			_ = p.Delete(context.Background(), k, creds)
+		}
+	})
+
+	payload := make([]byte, 4<<20)
+	_, _ = rand.Read(payload)
+
+	start := time.Now()
+	if _, err := p.Put(ctx, "free.bin", bytes.NewReader(payload), creds); err != nil {
+		t.Fatal(err)
+	}
+	free := time.Since(start)
+
+	limited := throttle.Wrap(p, throttle.FromBitsPerSecond(8_000_000))
+	start = time.Now()
+	if _, err := limited.Put(ctx, "limited.bin", bytes.NewReader(payload), creds); err != nil {
+		t.Fatal(err)
+	}
+	slow := time.Since(start)
+	t.Logf("4 МБ: без ограничения %s, при 8 Мбит/с %s", free.Round(time.Millisecond), slow.Round(time.Millisecond))
+	if slow < 3500*time.Millisecond {
+		t.Fatalf("ограничение 8 Мбит/с не удержало скорость: 4 МБ за %s", slow)
+	}
+	if ok, err := p.CheckIntegrity(ctx, "limited.bin", int64(len(payload)), creds); err != nil || !ok {
+		t.Fatalf("медленная заливка дошла не целиком: %v %v", ok, err)
 	}
 }
 

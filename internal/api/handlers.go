@@ -268,7 +268,7 @@ func (s *Server) pointsUnderOldSchema(r *http.Request, policyID string) (int, er
 
 func (s *Server) handleDestinations(w http.ResponseWriter, r *http.Request) {
 	rows, err := s.DB.QueryContext(r.Context(),
-		`SELECT id, name, plugin_type, connection_endpoint FROM R_Destinations ORDER BY name`)
+		`SELECT id, name, plugin_type, connection_endpoint, COALESCE(throttle_bps, 0) FROM R_Destinations ORDER BY name`)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
@@ -280,6 +280,8 @@ func (s *Server) handleDestinations(w http.ResponseWriter, r *http.Request) {
 		Name       string          `json:"name"`
 		PluginType string          `json:"plugin_type"`
 		Endpoint   json.RawMessage `json:"endpoint"`
+		// ThrottleBPS — ограничение скорости, бит/с; 0 — без ограничения.
+		ThrottleBPS int64 `json:"throttle_bps"`
 	}
 
 	out := []destination{}
@@ -288,7 +290,7 @@ func (s *Server) handleDestinations(w http.ResponseWriter, r *http.Request) {
 			item     destination
 			endpoint string
 		)
-		if err := rows.Scan(&item.ID, &item.Name, &item.PluginType, &endpoint); err != nil {
+		if err := rows.Scan(&item.ID, &item.Name, &item.PluginType, &endpoint, &item.ThrottleBPS); err != nil {
 			writeError(w, http.StatusInternalServerError, err.Error())
 			return
 		}
@@ -309,17 +311,24 @@ func (s *Server) handleCreateDestination(w http.ResponseWriter, r *http.Request)
 		PluginType  string          `json:"plugin_type"`
 		Endpoint    json.RawMessage `json:"endpoint"`
 		Credentials json.RawMessage `json:"credentials,omitempty"`
+		ThrottleBPS int64           `json:"throttle_bps,omitempty"`
 	}
 	if err := decodeBody(r, &body); err != nil {
 		writeError(w, http.StatusBadRequest, "не разобрать назначение: "+err.Error())
 		return
 	}
+	throttle, err := throttleValue(body.ThrottleBPS)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
 
 	id := uuid.NewString()
 	if err := s.recordIntent(r, intent.EntityDestination, id, intent.ActionCreate, intent.Destination{
-		Name:       body.Name,
-		PluginType: body.PluginType,
-		Endpoint:   body.Endpoint,
+		Name:        body.Name,
+		PluginType:  body.PluginType,
+		Endpoint:    body.Endpoint,
+		ThrottleBPS: throttle,
 	}); err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
@@ -464,8 +473,10 @@ func (s *Server) handleRestore(w http.ResponseWriter, r *http.Request) {
 	}
 
 	restorer := &core.Restorer{
-		DB:           s.DB,
-		Destinations: s.Registry,
+		DB: s.DB,
+		// Восстановление — без ограничения скорости назначения (v1.6): при
+		// аварии важна скорость, а не бережность к каналу.
+		Destinations: s.Registry.Unthrottled(),
 		Keys:         keyring,
 		Methods:      s.Methods,
 		Connections:  s.Connections,

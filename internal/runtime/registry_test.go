@@ -250,3 +250,44 @@ func TestS3DestinationBuilds(t *testing.T) {
 		t.Fatalf("DR не поднимет S3: %v", err)
 	}
 }
+
+// Ограничение скорости — свойство назначения: реестр отдаёт плагин в обёртке
+// задачам и проверке, а восстановлению — без неё. Правка ограничения
+// подхватывается после сброса кэша.
+func TestThrottledDestination(t *testing.T) {
+	db := openDB(t)
+	addDestination(t, db, "dst-1", "local", `{"path":`+quote(t.TempDir())+`}`)
+	if _, err := db.Exec(`UPDATE R_Destinations SET throttle_bps = 8000000 WHERE id = 'dst-1'`); err != nil {
+		t.Fatal(err)
+	}
+	reg := NewRegistry(db, stubSecrets{})
+	ctx := context.Background()
+
+	limited, _, err := reg.For(ctx, "dst-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, _, err := reg.Unthrottled().For(ctx, "dst-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if limited == raw {
+		t.Fatal("ограничение задано, а задачам отдан плагин без обёртки")
+	}
+	if limited.Manifest() != raw.Manifest() {
+		t.Fatal("обёртка изменила манифест назначения")
+	}
+
+	if _, err := db.Exec(`UPDATE R_Destinations SET throttle_bps = NULL WHERE id = 'dst-1'`); err != nil {
+		t.Fatal(err)
+	}
+	reg.Invalidate("dst-1")
+	plain, _, err := reg.For(ctx, "dst-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	again, _, _ := reg.Unthrottled().For(ctx, "dst-1")
+	if plain != again {
+		t.Fatal("ограничение снято, а плагин по-прежнему в обёртке")
+	}
+}
