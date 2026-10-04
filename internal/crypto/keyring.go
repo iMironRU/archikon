@@ -213,7 +213,19 @@ func (k *Keyring) UnwrapDEK(wrapped []byte, fingerprint string) ([]byte, error) 
 // SavePointKey кладёт завёрнутый DEK в регистр КлючиТочек.
 // В артефакт и meta.yml он не попадает никогда (инв. 4, 27).
 func (k *Keyring) SavePointKey(ctx context.Context, pointID string, wrapped []byte) error {
-	_, err := k.db.ExecContext(ctx,
+	return k.SavePointKeyWith(ctx, k.db, pointID, wrapped)
+}
+
+// Execer — через что писать: сама база или транзакция вызывающего.
+type Execer interface {
+	ExecContext(ctx context.Context, query string, args ...any) (sql.Result, error)
+}
+
+// SavePointKeyWith — то же, но в транзакции вызывающего. Ключ ссылается на
+// точку внешним ключом, и задача кладёт точку и её DEK одним шагом: точки без
+// ключа (нерасшифровываемой) и ключа без точки быть не должно.
+func (k *Keyring) SavePointKeyWith(ctx context.Context, exec Execer, pointID string, wrapped []byte) error {
+	_, err := exec.ExecContext(ctx,
 		`INSERT INTO S_PointKeys (point_id, wrapped_dek, master_key_fingerprint)
 		 VALUES (?,?,?)
 		 ON CONFLICT(point_id) DO UPDATE SET

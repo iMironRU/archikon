@@ -55,7 +55,7 @@ func (m *memKeyring) NewDEK() ([]byte, []byte, error) {
 	return dek, append([]byte("wrapped:"), dek...), nil
 }
 
-func (m *memKeyring) SavePointKey(_ context.Context, pointID string, wrapped []byte) error {
+func (m *memKeyring) SavePointKeyWith(_ context.Context, _ crypto.Execer, pointID string, wrapped []byte) error {
 	if m.saved == nil {
 		m.saved = map[string][]byte{}
 	}
@@ -120,6 +120,31 @@ func fetchAll(t *testing.T, storage *local.Plugin, key string) []byte {
 		t.Fatal(err)
 	}
 	return body
+}
+
+// С настоящей связкой ключей: ключ точки ссылается на точку внешним ключом,
+// и задача обязана положить их вместе. Связка-заглушка в БД не пишет, поэтому
+// перепутанный порядок (ключ раньше точки) прятался от тестов и ронял каждую
+// шифрованную задачу в бою.
+func TestRunBackupStoresPointKeyWithRealKeyring(t *testing.T) {
+	payload := bytes.Repeat([]byte("данные базы "), 500)
+	db, _, _, req := backupEnv(t, payload, true)
+	keyring, err := crypto.Initialize(context.Background(), db, "фраза", crypto.KDFParams{N: 1 << 10, R: 8, P: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	res, err := RunBackup(context.Background(), db, keyring, req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dek, err := keyring.PointDEK(context.Background(), res.PointID)
+	if err != nil {
+		t.Fatalf("ключ точки не сохранён: %v", err)
+	}
+	if len(dek) != 32 {
+		t.Fatalf("развёрнут ключ длиной %d", len(dek))
+	}
 }
 
 func TestRunBackupStreamingCreatesPoint(t *testing.T) {

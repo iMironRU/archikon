@@ -24,7 +24,9 @@ import (
 // структура: задача не должна уметь ничего сверх «выдай ключ новой точке».
 type Keyring interface {
 	NewDEK() (dek, wrapped []byte, err error)
-	SavePointKey(ctx context.Context, pointID string, wrapped []byte) error
+	// SavePointKeyWith кладёт DEK точки через транзакцию задачи: точка и её
+	// ключ появляются вместе или не появляются вовсе.
+	SavePointKeyWith(ctx context.Context, exec crypto.Execer, pointID string, wrapped []byte) error
 }
 
 // BackupRequest — всё, что ядро собрало для одной задачи.
@@ -201,12 +203,7 @@ func RunBackup(
 		return finish(fmt.Errorf("записать meta.yml: %w", err))
 	}
 
-	if req.Encrypt {
-		if err := kr.SavePointKey(ctx, res.PointID, wrappedDEK); err != nil {
-			return finish(err)
-		}
-	}
-	if err := insertPoint(ctx, db, res, req); err != nil {
+	if err := recordPoint(ctx, db, kr, res, req, wrappedDEK); err != nil {
 		return finish(err)
 	}
 
@@ -363,7 +360,36 @@ func closeTask(ctx context.Context, db *sql.DB, taskID, status, pointID, stepLog
 	return nil
 }
 
-func insertPoint(ctx context.Context, db *sql.DB, res BackupResult, req BackupRequest) error {
+// recordPoint заносит точку и её ключ одной транзакцией.
+//
+// Порядок внутри задан внешним ключом: ключ ссылается на точку, значит точка
+// первой. Транзакция — потому что по отдельности оба исхода плохи: точка без
+// ключа значится в каталоге, но не расшифровывается; ключ без точки — мусор
+// в регистре секретов.
+func recordPoint(
+	ctx context.Context, db *sql.DB, kr Keyring, res BackupResult, req BackupRequest, wrappedDEK []byte,
+) error {
+	tx, err := db.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("начать транзакцию точки %s: %w", res.PointID, err)
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	if err := insertPoint(ctx, tx, res, req); err != nil {
+		return err
+	}
+	if req.Encrypt {
+		if err := kr.SavePointKeyWith(ctx, tx, res.PointID, wrappedDEK); err != nil {
+			return err
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("зафиксировать точку %s: %w", res.PointID, err)
+	}
+	return nil
+}
+
+func insertPoint(ctx context.Context, db crypto.Execer, res BackupResult, req BackupRequest) error {
 	_, err := db.ExecContext(ctx,
 		`INSERT INTO R_RecoveryPoints
 		 (id, source_ref, task_ref, class_type, destination_ref, artifact_key,
