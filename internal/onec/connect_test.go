@@ -66,6 +66,21 @@ func TestSplitDBServerAsPlatformWritesIt(t *testing.T) {
 	}
 }
 
+func TestSplitPGServerAsPlatformWritesIt(t *testing.T) {
+	cases := []struct{ in, host, port string }{
+		{`pg-srv`, "pg-srv", ""},
+		{`pg-srv port=5433`, "pg-srv", "5433"},
+		{`localhost  PORT=5434`, "localhost", "5434"},
+		{`pg-srv:5435`, "pg-srv", "5435"},
+	}
+	for _, tc := range cases {
+		host, port := SplitPGServer(tc.in)
+		if host != tc.host || port != tc.port {
+			t.Fatalf("%q → %q %q, ожидалось %q %q", tc.in, host, port, tc.host, tc.port)
+		}
+	}
+}
+
 // Писатель и читатель формата обязаны сходиться: сканер пишет, стратегия читает.
 func TestFileConnectRoundTrip(t *testing.T) {
 	for _, dir := range []string{`C:\Users\mal\Documents\1C\DemoTrd`, `\\fs\share\"странно"`, `D:\a;b`} {

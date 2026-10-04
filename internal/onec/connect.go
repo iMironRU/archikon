@@ -104,6 +104,24 @@ func SplitDBServer(server string) (host, instance, port string) {
 	return strings.TrimSpace(server), instance, port
 }
 
+// SplitPGServer разбирает адрес PostgreSQL так, как его пишет 1С: `host`,
+// `host port=5433` (форма из документации платформы) или `host:5433`.
+func SplitPGServer(server string) (host, port string) {
+	server = strings.TrimSpace(server)
+	if i := strings.Index(strings.ToLower(server), "port="); i >= 0 {
+		host = strings.TrimSpace(server[:i])
+		port = strings.TrimSpace(server[i+len("port="):])
+		if end := strings.IndexAny(port, " ;"); end >= 0 {
+			port = port[:end]
+		}
+		return host, port
+	}
+	if colon := strings.LastIndex(server, ":"); colon > 0 && !strings.Contains(server[colon+1:], `\`) {
+		return strings.TrimSpace(server[:colon]), strings.TrimSpace(server[colon+1:])
+	}
+	return server, ""
+}
+
 // IsLoopbackHost — адрес, означающий «эта же машина» с точки зрения того, кто
 // его записал. `.` и `(local)` — так 1С пишет локальный SQL Server.
 func IsLoopbackHost(host string) bool {

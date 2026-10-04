@@ -178,7 +178,7 @@ func (c Cluster) Candidates() []Candidate {
 			Name:           base.Name,
 			Kind:           KindClientServer,
 			Engine:         engine,
-			Coordinate:     NormalizeSQL(base.DBServer, base.DBName),
+			Coordinate:     NormalizeDB(engine, base.DBServer, base.DBName),
 			CoordinateForm: FormSQL,
 			DBServer:       base.DBServer,
 			DBName:         base.DBName,

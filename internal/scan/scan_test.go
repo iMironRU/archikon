@@ -65,7 +65,9 @@ func TestClusterCandidates(t *testing.T) {
 	}
 
 	zup := candidates[1]
-	if zup.Engine != EnginePostgreSQL || zup.Coordinate != "pg-srv:1433/zup" {
+	// Порт PostgreSQL по умолчанию — 5432, не 1433 (раньше координата PG
+	// считалась по правилам MSSQL).
+	if zup.Engine != EnginePostgreSQL || zup.Coordinate != "pg-srv:5432/zup" {
 		t.Fatalf("кандидат %+v", zup)
 	}
 }
@@ -289,6 +291,31 @@ func TestNormalizeSQL(t *testing.T) {
 		if got := NormalizeSQL(c.server, c.database); got != c.want {
 			t.Fatalf("NormalizeSQL(%q, %q) = %q, ожидалось %q", c.server, c.database, got, c.want)
 		}
+	}
+}
+
+// У PostgreSQL свой формат адреса в 1С (`host port=5433`) и свой порт по
+// умолчанию; имя базы регистрозависимо. По правилам MSSQL координата PG-базы
+// получилась бы с портом 1433 — и та же база на перескане выглядела бы другой.
+func TestNormalizePG(t *testing.T) {
+	cases := []struct {
+		server, database, want string
+	}{
+		{"PG-SRV", "buh", "pg-srv:5432/buh"},
+		{"pg-srv port=5433", "Buh", "pg-srv:5433/Buh"},
+		{"localhost:5434", "buh", "localhost:5434/buh"},
+		{"127.0.0.1", "buh", "localhost:5432/buh"},
+	}
+	for _, c := range cases {
+		if got := NormalizePG(c.server, c.database); got != c.want {
+			t.Fatalf("NormalizePG(%q, %q) = %q, ожидалось %q", c.server, c.database, got, c.want)
+		}
+	}
+	if got := NormalizeDB(EnginePostgreSQL, "pg-srv", "buh"); got != "pg-srv:5432/buh" {
+		t.Fatalf("NormalizeDB для PostgreSQL дал %q", got)
+	}
+	if got := NormalizeDB(EngineMSSQL, "srv", "buh"); got != "srv:1433/buh" {
+		t.Fatalf("NormalizeDB для MSSQL дал %q", got)
 	}
 }
 

@@ -409,12 +409,12 @@ func (s *Server) handleRestore(w http.ResponseWriter, r *http.Request) {
 	// Недостающее достраиваем из того, что знает сам инстанс, — а не из
 	// догадок клиента.
 	var (
-		sourceType, sourceStatus string
-		connDB                   sql.NullString
+		sourceType, sourceStatus, engine string
+		connDB                           sql.NullString
 	)
 	err := s.DB.QueryRowContext(r.Context(),
-		`SELECT s.source_type, s.status, s.connection_db FROM R_RecoveryPoints p
-		   JOIN R_Sources s ON s.native_id = p.source_ref WHERE p.id = ?`, body.PointID).Scan(&sourceType, &sourceStatus, &connDB)
+		`SELECT s.source_type, s.status, s.engine, s.connection_db FROM R_RecoveryPoints p
+		   JOIN R_Sources s ON s.native_id = p.source_ref WHERE p.id = ?`, body.PointID).Scan(&sourceType, &sourceStatus, &engine, &connDB)
 	if errors.Is(err, sql.ErrNoRows) {
 		writeError(w, http.StatusNotFound, "точка не найдена")
 		return
@@ -439,7 +439,7 @@ func (s *Server) handleRestore(w http.ResponseWriter, r *http.Request) {
 				writeError(w, http.StatusBadRequest, "нужна target_coordinate: адрес СУБД источника неизвестен")
 				return
 			}
-			body.TargetCoordinate = scan.NormalizeSQL(observed.Server, body.TargetDatabase)
+			body.TargetCoordinate = scan.NormalizeDB(engine, observed.Server, body.TargetDatabase)
 		default:
 			writeError(w, http.StatusBadRequest, "нужна target_coordinate")
 			return

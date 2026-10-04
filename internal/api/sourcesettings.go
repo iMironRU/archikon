@@ -62,6 +62,9 @@ type MethodSettings struct {
 		LocalPath     string `json:"local_path"`
 	} `json:"staging,omitempty"`
 	Compression bool `json:"compression,omitempty"`
+	// PgBinDir — где на машине Архикона лежат pg_dump/pg_restore (PostgreSQL).
+	// Пусто — ищутся в PATH.
+	PgBinDir    string `json:"pg_bin_dir,omitempty"`
 	Relocations []struct {
 		LogicalName string `json:"logical_name"`
 		TargetPath  string `json:"target_path"`

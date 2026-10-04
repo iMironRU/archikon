@@ -35,6 +35,30 @@ func NormalizeSQL(server, database string) string {
 	return fmt.Sprintf("%s:%s/%s", coordinate, port, strings.ToLower(strings.TrimSpace(database)))
 }
 
+// NormalizePG — координата базы на PostgreSQL: `host:port/база`, порт по
+// умолчанию 5432. Адрес 1С пишет по-своему (`host port=5433`) — разбор в onec.
+func NormalizePG(server, database string) string {
+	host, port := onec.SplitPGServer(server)
+	host = strings.ToLower(strings.TrimSpace(host))
+	if onec.IsLoopbackHost(host) {
+		host = "localhost"
+	}
+	if port == "" {
+		port = "5432"
+	}
+	// Имя базы в PostgreSQL регистрозависимо — не приводим.
+	return fmt.Sprintf("%s:%s/%s", host, port, strings.TrimSpace(database))
+}
+
+// NormalizeDB — координата клиент-серверной базы по движку: у MSSQL и
+// PostgreSQL разные форматы адреса и порты по умолчанию (инв. 11).
+func NormalizeDB(engine, server, database string) string {
+	if engine == EnginePostgreSQL {
+		return NormalizePG(server, database)
+	}
+	return NormalizeSQL(server, database)
+}
+
 // IsAmbiguousHost — адрес осмыслен только на хосте сервера 1С.
 // Такую координату нельзя использовать для подключения из другого сегмента,
 // и оператору об этом надо сказать, а не подставлять что-то наугад.
