@@ -31,3 +31,6 @@ coverage.*
 .vscode/
 .DS_Store
 Thumbs.db
+
+# логи инструментов, запущенных в каталоге проекта (MCP-сервер 1c-platform)
+*.log
