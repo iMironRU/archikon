@@ -11,6 +11,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -122,6 +123,10 @@ func RunBackup(
 		return finish(err)
 	}
 
+	if err := confirmLineage(ctx, db, &req); err != nil {
+		return finish(err)
+	}
+
 	res.PointID = uuid.NewString()
 	key, err := naming.ArtifactKey(req.NamingTemplate, naming.Fields{
 		Base:     req.SourceName,
@@ -214,6 +219,68 @@ func RunBackup(
 	}
 
 	return finish(nil)
+}
+
+// ErrLineageChanged — на координате источника другая родословная.
+var ErrLineageChanged = errors.New("на координате источника другая родословная")
+
+// confirmLineage сверяет родословную базы перед копией — у тех методов,
+// которые её дают (MSSQL: family_guid).
+//
+// На обнаружении кред бэкапа ещё нет, и MSSQL-база заводится самореферентной
+// (scan/cycle.go). Первая задача — первый момент, когда до СУБД можно
+// дотянуться: она и записывает родословную в отпечаток источника.
+//
+// Если отпечаток уже есть и не совпал — базу на этой координате затёрли
+// восстановлением мимо Архикона. Снимать её копию под идентичностью прежнего
+// источника нельзя: точки разных линий смешались бы (инв. 2, 7). Задача
+// отказывает, governance-алерт громкий (design-doc §0, дерево распознавания);
+// решение — за оператором (инв. 12).
+//
+// Не прочиталась родословная — копию не блокируем: это подтверждающий
+// сигнал, а не условие бэкапа (иерархия доверия §6.2).
+func confirmLineage(ctx context.Context, db *sql.DB, req *BackupRequest) error {
+	if !req.Method.Manifest().ProvidesLineage {
+		return nil
+	}
+	lineage, err := req.Method.ReadLineage(ctx, req.Conn)
+	if err != nil || lineage == "" {
+		return nil
+	}
+
+	var stored sql.NullString
+	if err := db.QueryRowContext(ctx,
+		`SELECT lineage_fingerprint FROM R_Sources WHERE native_id = ?`, req.SourceRef).Scan(&stored); err != nil {
+		return fmt.Errorf("прочитать отпечаток источника %s: %w", req.SourceRef, err)
+	}
+	switch {
+	case !stored.Valid || stored.String == "":
+		if _, err := db.ExecContext(ctx,
+			`UPDATE R_Sources SET lineage_fingerprint = ? WHERE native_id = ? AND lineage_fingerprint IS NULL`,
+			lineage, req.SourceRef); err != nil {
+			return fmt.Errorf("записать родословную источника %s: %w", req.SourceRef, err)
+		}
+		req.Lineage = lineage
+		return nil
+	case strings.EqualFold(stored.String, lineage):
+		req.Lineage = lineage
+		return nil
+	default:
+		_ = Raise(ctx, db, Alert{
+			Class:    sdk.ClassGovernance,
+			Type:     AlertOverwriteDetected,
+			Severity: sdk.SeverityHigh,
+			SourceID: req.SourceRef,
+			Payload: map[string]any{
+				"координата":    req.Coordinate,
+				"была_линия":    stored.String,
+				"на_координате": lineage,
+				"что_произошло": "база затёрта восстановлением мимо Архикона; копия не снималась",
+			},
+		})
+		return fmt.Errorf("%w: помним %s, на сервере %s — копию не снимаем, решение за оператором",
+			ErrLineageChanged, stored.String, lineage)
+	}
 }
 
 // produceAndStore связывает стратегию и назначение, не давая им узнать друг о

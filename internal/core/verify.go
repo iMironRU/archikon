@@ -107,7 +107,13 @@ func (v *Verifier) ValidateRestorability(ctx context.Context, point VerifiablePo
 		return false, err
 	}
 
-	artifact, finish, cleanup, err := v.materialize(ctx, point, method.Manifest().VerifyRequiresFile)
+	dir, err := artifactDir(ctx, method, conn, v.StagingDir, method.Manifest().VerifyRequiresFile)
+	if err != nil {
+		// Не узнали, куда класть копию (сервер недоступен, staging не задан) —
+		// это сбой вызова, а не приговор копии.
+		return false, fmt.Errorf("проверить восстановимость точки %s: %w", point.ID, err)
+	}
+	artifact, finish, cleanup, err := v.materialize(ctx, point, method.Manifest().VerifyRequiresFile, dir)
 	if cleanup != nil {
 		defer cleanup()
 	}
@@ -167,7 +173,7 @@ var ErrArtifactCorrupted = errors.New("артефакт испорчен")
 // Тогда возвращается finish: после стратегии ядро зовёт его, он дочитывает
 // остаток и сверяет хеш. В файловом режиме finish == nil — хеш уже сверен.
 func (v *Verifier) materialize(
-	ctx context.Context, point VerifiablePoint, needFile bool,
+	ctx context.Context, point VerifiablePoint, needFile bool, dir string,
 ) (artifact sdk.ArtifactSource, finish func() error, cleanup func(), err error) {
 	storage, creds, err := v.Destinations.For(ctx, point.DestinationID)
 	if err != nil {
@@ -213,10 +219,10 @@ func (v *Verifier) materialize(
 		return sdk.ArtifactSource{Reader: plain}, finish, cleanup, nil
 	}
 
-	if err := os.MkdirAll(v.StagingDir, 0o750); err != nil {
+	if err := os.MkdirAll(dir, 0o750); err != nil {
 		return sdk.ArtifactSource{}, nil, cleanup, fmt.Errorf("создать каталог staging: %w", err)
 	}
-	tempPath := filepath.Join(v.StagingDir, point.ID+".verify")
+	tempPath := filepath.Join(dir, "archikon_"+point.ID+".verify")
 	file, err := os.OpenFile(tempPath, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o640)
 	if err != nil {
 		return sdk.ArtifactSource{}, nil, cleanup, fmt.Errorf("создать временный файл проверки: %w", err)
@@ -386,4 +392,24 @@ func (v *Verifier) now() time.Time {
 		return v.Now().UTC()
 	}
 	return time.Now().UTC()
+}
+
+// artifactDir — куда материализовать артефакт для стратегии, которой нужен
+// файл. По умолчанию — staging ядра; стратегия, чей файл читает внешняя
+// система (SQL Server), называет каталог сама (sdk.ArtifactPlacer, v1.3).
+func artifactDir(
+	ctx context.Context, method sdk.MethodStrategy, conn sdk.ConnectionInfo, fallback string, needFile bool,
+) (string, error) {
+	placer, ok := method.(sdk.ArtifactPlacer)
+	if !needFile || !ok {
+		return fallback, nil
+	}
+	dir, err := placer.ArtifactDir(ctx, conn)
+	if err != nil {
+		return "", fmt.Errorf("узнать, куда положить копию для стратегии: %w", err)
+	}
+	if dir == "" {
+		return fallback, nil
+	}
+	return dir, nil
 }

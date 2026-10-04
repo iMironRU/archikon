@@ -223,7 +223,11 @@ func (r *Restorer) perform(
 		DB: r.DB, Destinations: r.Destinations, Keys: r.Keys,
 		Methods: r.Methods, Connections: r.Connections, StagingDir: r.StagingDir,
 	}
-	artifact, finish, cleanup, err := verifier.materialize(ctx, point, method.Manifest().RestoreRequiresFile)
+	dir, err := artifactDir(ctx, method, conn, r.StagingDir, method.Manifest().RestoreRequiresFile)
+	if err != nil {
+		return sdk.RestoreEvidence{}, fmt.Errorf("восстановить точку %s: %w", point.ID, err)
+	}
+	artifact, finish, cleanup, err := verifier.materialize(ctx, point, method.Manifest().RestoreRequiresFile, dir)
 	if cleanup != nil {
 		defer cleanup()
 	}

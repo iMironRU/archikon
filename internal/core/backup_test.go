@@ -147,6 +147,73 @@ func TestRunBackupStoresPointKeyWithRealKeyring(t *testing.T) {
 	}
 }
 
+// lineageMethod — стратегия, которая даёт родословную (как family_guid MSSQL).
+type lineageMethod struct {
+	*producingMethod
+	lineage string
+}
+
+func (l *lineageMethod) Manifest() sdk.MethodManifest {
+	m := l.producingMethod.Manifest()
+	m.ProvidesLineage = true
+	return m
+}
+
+func (l *lineageMethod) ReadLineage(context.Context, sdk.ConnectionInfo) (string, error) {
+	return l.lineage, nil
+}
+
+// MSSQL-база заводится без family_guid (кред на обнаружении нет). Первая
+// задача — первый доступ к СУБД: родословная записывается в отпечаток и в
+// meta.yml точки.
+func TestFirstBackupRecordsLineage(t *testing.T) {
+	db, method, storage, req := backupEnv(t, []byte("копия"), true)
+	req.Lineage = req.SourceRef // самореферентна до первого бэкапа
+	req.Method = &lineageMethod{producingMethod: method, lineage: "family-guid-1"}
+
+	res, err := RunBackup(context.Background(), db, &memKeyring{}, req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var fingerprint sql.NullString
+	if err := db.QueryRow(`SELECT lineage_fingerprint FROM R_Sources WHERE native_id = 'src-1'`).Scan(&fingerprint); err != nil {
+		t.Fatal(err)
+	}
+	if fingerprint.String != "family-guid-1" {
+		t.Fatalf("родословная не записана: %q", fingerprint.String)
+	}
+	meta, err := ParseMeta(fetchAll(t, storage, naming.MetaKey(res.Key)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if meta.Source.Lineage != "family-guid-1" {
+		t.Fatalf("в meta.yml родословная %q", meta.Source.Lineage)
+	}
+}
+
+// На координате другая линия — базу затёрли мимо Архикона. Копию под
+// идентичностью прежнего источника не снимаем, governance громкий (инв. 2, 7).
+func TestBackupRefusesForeignLineage(t *testing.T) {
+	db, method, _, req := backupEnv(t, []byte("копия"), true)
+	mustExec(t, db, `UPDATE R_Sources SET lineage_fingerprint = 'family-guid-1' WHERE native_id = 'src-1'`)
+	req.Method = &lineageMethod{producingMethod: method, lineage: "family-guid-ЧУЖОЙ"}
+
+	_, err := RunBackup(context.Background(), db, &memKeyring{}, req)
+	if !errors.Is(err, ErrLineageChanged) {
+		t.Fatalf("чужая линия забэкаплена под нашей идентичностью: %v", err)
+	}
+	var points, governance int
+	_ = db.QueryRow(`SELECT COUNT(*) FROM R_RecoveryPoints WHERE source_ref = 'src-1'`).Scan(&points)
+	_ = db.QueryRow(`SELECT COUNT(*) FROM D_Alerts WHERE alert_class = 'GOVERNANCE' AND alert_type = ?`,
+		AlertOverwriteDetected).Scan(&governance)
+	if points != 0 {
+		t.Fatal("точка создана несмотря на чужую линию")
+	}
+	if governance != 1 {
+		t.Fatal("затирание мимо Архикона прошло без governance-алерта")
+	}
+}
+
 func TestRunBackupStreamingCreatesPoint(t *testing.T) {
 	payload := bytes.Repeat([]byte("данные базы "), 5000)
 	db, _, storage, req := backupEnv(t, payload, true)

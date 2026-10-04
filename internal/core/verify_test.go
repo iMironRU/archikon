@@ -7,6 +7,8 @@ import (
 	"database/sql"
 	"errors"
 	"io"
+	"os"
+	"path/filepath"
 	"testing"
 	"time"
 
@@ -312,6 +314,49 @@ func TestVerifyRespectsRequiresFile(t *testing.T) {
 	}
 	if streams.method.sawPath || !streams.method.sawReader {
 		t.Fatal("потоковой стратегии зря сматериализовали файл")
+	}
+}
+
+// placingMethod — стратегия, чей файл читает внешняя система (как SQL Server
+// при RESTORE VERIFYONLY): артефакт должен лечь в её каталог.
+type placingMethod struct {
+	*verifyingMethod
+	dir     string
+	sawPath string
+}
+
+func (p *placingMethod) ArtifactDir(context.Context, sdk.ConnectionInfo) (string, error) {
+	return p.dir, nil
+}
+
+func (p *placingMethod) ValidateRestorability(
+	ctx context.Context, conn sdk.ConnectionInfo, artifact sdk.ArtifactSource,
+) (bool, error) {
+	p.sawPath = artifact.LocalPath
+	if _, err := os.Stat(artifact.LocalPath); err != nil {
+		return false, err
+	}
+	return p.verifyingMethod.ValidateRestorability(ctx, conn, artifact)
+}
+
+// Файл копии кладётся туда, где его увидит тот, кто будет его читать, — и
+// убирается после проверки (инв. 23).
+func TestVerifyPlacesArtifactWhereStrategyAsks(t *testing.T) {
+	s := newVerifySetup(t, []byte("копия для SQL Server"), true, true)
+	placer := &placingMethod{verifyingMethod: s.method, dir: t.TempDir()}
+	s.verifier.Methods = func(string, string) (sdk.MethodStrategy, string, error) {
+		return placer, "тестовый_метод", nil
+	}
+
+	ok, err := s.verifier.ValidateRestorability(context.Background(), s.point(t))
+	if err != nil || !ok {
+		t.Fatalf("проверка = %v (%v)", ok, err)
+	}
+	if filepath.Dir(placer.sawPath) != placer.dir {
+		t.Fatalf("артефакт лёг в %s, а стратегия просила %s", placer.sawPath, placer.dir)
+	}
+	if _, err := os.Stat(placer.sawPath); !os.IsNotExist(err) {
+		t.Fatal("сматериализованная копия не убрана после проверки")
 	}
 }
 

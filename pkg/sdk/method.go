@@ -139,3 +139,15 @@ type MethodStrategy interface {
 	// Ядро вызывает ВСЕГДА, включая аварийный путь (инв. 23).
 	Cleanup(ctx context.Context, tempPath string) error
 }
+
+// ArtifactPlacer — необязательное дополнение стратегии, которой артефакт нужен
+// файлом в определённом месте (design-doc §4.1, v1.3).
+//
+// RESTORE VERIFYONLY и RESTORE DATABASE читает сам SQL Server, и файл должен
+// лежать там, куда тот дотягивается, — в staging стратегии, а не в staging
+// ядра. Стратегия называет каталог (как его видит Архикон); ядро кладёт туда
+// сматериализованный артефакт и убирает его после. Транспорт по-прежнему
+// знает только ядро (инв. 24): стратегия говорит «где», а не «откуда».
+type ArtifactPlacer interface {
+	ArtifactDir(ctx context.Context, conn ConnectionInfo) (string, error)
+}
