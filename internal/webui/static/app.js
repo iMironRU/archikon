@@ -118,6 +118,10 @@ function renderGate() {
   $("#topbar").hidden = true;
   $("#tabbar").hidden = true;
 
+  // Инстанс работает, ключи развёрнуты — нужен только токен. Просить тут
+  // passphrase и писать «заблокирован» — врать о режиме (§12.2).
+  if (App.mode === "NORMAL") return renderTokenGate();
+
   const pass = el("input", { type: "password", placeholder: "passphrase", autofocus: true });
   const tokenField = el("input", {
     type: "password",
@@ -150,6 +154,37 @@ function renderGate() {
   );
   pass.addEventListener("keydown", (e) => e.key === "Enter" && submit());
   render(form);
+}
+
+// renderTokenGate — вход в работающий инстанс: только токен доступа.
+function renderTokenGate() {
+  const tokenField = el("input", { type: "password", placeholder: "токен доступа", autofocus: true });
+  const err = el("div", { className: "err" });
+
+  const submit = async () => {
+    err.textContent = "";
+    const token = tokenField.value.trim();
+    if (!token) { err.textContent = "введите токен"; return; }
+    App.token = token;
+    try {
+      // Проверяем токен сразу: неверный не должен запоминаться в браузере.
+      await api("/sources/pending-decisions");
+      localStorage.setItem("archikon_token", token);
+      boot();
+    } catch (e) {
+      App.token = "";
+      err.textContent = e.status === 401 ? "неверный токен" : e.message;
+    }
+  };
+
+  tokenField.addEventListener("keydown", (e) => e.key === "Enter" && submit());
+  render(el("div", { className: "center stack" },
+    el("h1", {}, "Вход в Архикон"),
+    el("p", { className: "muted" }, "Инстанс работает. Введите токен доступа (operator или viewer)."),
+    labeled("Токен доступа", tokenField),
+    el("button", { className: "primary", onclick: submit }, "Войти"),
+    err,
+  ));
 }
 
 function gateError(text) {
