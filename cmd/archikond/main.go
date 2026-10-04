@@ -97,11 +97,22 @@ func run(dataDir string, interval, rpo, verifyAfter time.Duration, verifyBatch i
 
 	registry := runtime.NewRegistry(db, keyring)
 	connections := connectionResolver(db, keyring)
+	methods := runtime.Methods{StateDir: dataDir}
+
+	// Задача, прерванная падением демона, могла оставить постоянный снимок
+	// тома: он держит место и лимит снимков. Убираем до первого тика, пока ни
+	// одна задача не идёт (инв. 23).
+	if removed, err := methods.SweepOrphans(); err != nil {
+		log.Printf("archikon: убраны не все снимки-сироты: %v", err)
+	} else if len(removed) > 0 {
+		log.Printf("archikon: убраны снимки тома, оставшиеся от прерванных задач: %d", len(removed))
+	}
+
 	verifier := &core.Verifier{
 		DB:           db,
 		Destinations: registry,
 		Keys:         keyring,
-		Methods:      runtime.MethodFor,
+		Methods:      methods.For,
 		Connections:  connections,
 		StagingDir:   stagingDir,
 	}
@@ -109,13 +120,13 @@ func run(dataDir string, interval, rpo, verifyAfter time.Duration, verifyBatch i
 		DB:           db,
 		Keyring:      keyring,
 		Destinations: registry,
-		Methods:      runtime.MethodFor,
+		Methods:      methods.For,
 		Connections:  connections,
 		StagingDir:   stagingDir,
 		RPO:          rpo,
 	}
 
-	server, err := startAPI(ctx, db, keyring, registry, connections, stagingDir, restoredPath, listen)
+	server, err := startAPI(ctx, db, keyring, registry, methods, connections, stagingDir, restoredPath, listen)
 	if err != nil {
 		return err
 	}
@@ -292,7 +303,7 @@ func verifyPass(ctx context.Context, verifier *core.Verifier, after time.Duratio
 // API поднимается только на чтение — так безопаснее, чем придумать токен самим
 // и записать его в лог.
 func startAPI(
-	ctx context.Context, db *sql.DB, keyring *crypto.Keyring, registry *runtime.Registry,
+	ctx context.Context, db *sql.DB, keyring *crypto.Keyring, registry *runtime.Registry, methods runtime.Methods,
 	connections core.ConnectionResolver, stagingDir, restoredPath, listen string,
 ) (*http.Server, error) {
 	instance, err := api.NewInstance(ctx, db)
@@ -320,7 +331,7 @@ func startAPI(
 			DB:          db,
 			Instance:    instance,
 			Registry:    registry,
-			Methods:     runtime.MethodFor,
+			Methods:     methods.For,
 			Connections: connections,
 			StagingDir:  stagingDir,
 			Tokens:      tokens,

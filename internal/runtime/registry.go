@@ -11,10 +11,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	goruntime "runtime"
 	"sync"
 
 	"github.com/archikon/archikon/internal/crypto"
 	"github.com/archikon/archikon/internal/methods/mssql"
+	"github.com/archikon/archikon/internal/methods/vss"
 	"github.com/archikon/archikon/internal/plugins/local"
 	"github.com/archikon/archikon/pkg/sdk"
 )
@@ -153,14 +155,47 @@ func newLocalStorage(endpoint json.RawMessage) (sdk.StoragePlugin, error) {
 	return local.New(cfg.Path)
 }
 
-// MethodFor подбирает реализацию под источник и класс метода из политики.
+// Methods — подбор реализаций методов с настройками инстанса.
+type Methods struct {
+	// StateDir — каталог состояния: там стратегии ведут свои журналы
+	// (vss — журнал выданных снимков тома, по нему убираются сироты).
+	StateDir string
+}
+
+// For подбирает реализацию под источник и класс метода из политики.
 //
 // Отказ здесь — это отказ на этапе настройки или планирования, а не падение
 // посреди задачи: несбыточную комбинацию оператор увидит заранее (§8.5).
+// Фильтры — в порядке §8.5: движок и класс, затем платформа.
+func (m Methods) For(engine, methodClass string) (sdk.MethodStrategy, string, error) {
+	return methodFor(engine, methodClass, goruntime.GOOS, m.StateDir)
+}
+
+// MethodFor — подбор без каталога состояния. Годится там, где снимков не
+// снимают: проверка комбинации, verify, restore.
 func MethodFor(engine, methodClass string) (sdk.MethodStrategy, string, error) {
+	return Methods{}.For(engine, methodClass)
+}
+
+// SweepOrphans убирает следы задач, прерванных падением демона: снимки тома,
+// которые стратегия не успела освободить (инв. 23). Зовётся на старте, до
+// планировщика.
+func (m Methods) SweepOrphans() ([]string, error) {
+	return vss.SweepOrphanSnapshots(m.StateDir)
+}
+
+func methodFor(engine, methodClass, platform, stateDir string) (sdk.MethodStrategy, string, error) {
 	switch {
 	case engine == "MSSQL" && methodClass == sdk.ClassPhysical:
 		return mssql.New(), "mssql_native", nil
+	case engine == "NONE" && methodClass == sdk.ClassSnapshot:
+		// Файловая база: снимок тома. VSS есть только в Windows; снимки
+		// LVM/ZFS/btrfs (`fs_snapshot`) — отдельная, ещё не написанная реализация.
+		if platform != sdk.PlatformWindows {
+			return nil, "", fmt.Errorf("%w: снимок файловой базы на %s — нужен fs_snapshot, он не реализован",
+				ErrNoMethod, platform)
+		}
+		return vss.New(stateDir), "vss", nil
 	default:
 		return nil, "", fmt.Errorf("%w: движок %s, класс %s", ErrNoMethod, engine, methodClass)
 	}

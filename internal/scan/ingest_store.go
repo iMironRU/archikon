@@ -7,6 +7,8 @@ import (
 	"fmt"
 
 	"github.com/google/uuid"
+
+	"github.com/archikon/archikon/internal/onec"
 )
 
 // lookupBinding — привязана ли координата к источнику (§5.3, память привязок).
@@ -117,11 +119,11 @@ func insertSource(ctx context.Context, db *sql.DB, candidate Candidate, lineage 
 	if _, err := tx.ExecContext(ctx,
 		`INSERT INTO R_Sources
 		 (native_id, name, source_type, engine, normalized_coordinate, coordinate_form,
-		  lineage_fingerprint, connection_db, status)
-		 VALUES (?,?,?,?,?,?,?,?, 'DISCOVERED')`,
+		  lineage_fingerprint, connection_1c, connection_db, status)
+		 VALUES (?,?,?,?,?,?,?,?,?, 'DISCOVERED')`,
 		newID, candidate.Name, candidate.Kind, candidate.Engine,
 		candidate.Coordinate, candidate.CoordinateForm, fingerprint,
-		connectionDB(candidate)); err != nil {
+		connection1C(candidate), connectionDB(candidate)); err != nil {
 		return "", fmt.Errorf("завести источник %s: %w", candidate.Name, err)
 	}
 	if err := recordCoordinateTx(ctx, tx, newID, candidate); err != nil {
@@ -131,6 +133,18 @@ func insertSource(ctx context.Context, db *sql.DB, candidate Candidate, lineage 
 		return "", fmt.Errorf("зафиксировать источник %s: %w", candidate.Name, err)
 	}
 	return newID, nil
+}
+
+// connection1C — строка подключения файловой базы, как её пишет платформа:
+// `File="D:\bases\buh";` (design-doc §1.2, v1.2). Путь — в исходном регистре:
+// координата идентичности нормализована, а стратегии нужен путь, по которому
+// базу действительно открыть. Для клиент-серверных пока пусто — подключение к
+// СУБД стратегия берёт из connection_db.
+func connection1C(candidate Candidate) any {
+	if candidate.Kind != KindFile || candidate.Path == "" {
+		return nil
+	}
+	return onec.FileConnect(candidate.Path)
 }
 
 // connectionDB собирает observed-адрес СУБД для клиент-серверного источника.
@@ -181,12 +195,17 @@ func bindCoordinateTx(ctx context.Context, tx *sql.Tx, coordinate, sourceID stri
 // touchSource отмечает, что источник виден, и возвращает его в OK, если он
 // числился пропавшим/деградировавшим. Штатную базу в OK трогать не нужно, но
 // пересканы дешевле, чем ветвление ради этого.
+//
+// Строка подключения файловой базы освежается: это observed-факт вне контура
+// идентичности (регистр пути мог смениться, источник мог быть заведён до того,
+// как сканер начал её писать).
 func touchSource(ctx context.Context, db *sql.DB, sourceID string, candidate Candidate) error {
 	if _, err := db.ExecContext(ctx,
 		`UPDATE R_Sources
 		    SET last_scan_at = CURRENT_TIMESTAMP,
-		        status = CASE WHEN status IN ('LOST','DEGRADED','DISCOVERED') THEN 'OK' ELSE status END
-		  WHERE native_id = ?`, sourceID); err != nil {
+		        status = CASE WHEN status IN ('LOST','DEGRADED','DISCOVERED') THEN 'OK' ELSE status END,
+		        connection_1c = COALESCE(?, connection_1c)
+		  WHERE native_id = ?`, connection1C(candidate), sourceID); err != nil {
 		return fmt.Errorf("отметить источник %s как видимый: %w", sourceID, err)
 	}
 	return nil

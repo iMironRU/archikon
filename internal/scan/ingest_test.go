@@ -3,9 +3,12 @@ package scan
 import (
 	"context"
 	"database/sql"
+	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
+	"github.com/archikon/archikon/internal/onec"
 	"github.com/archikon/archikon/internal/store"
 )
 
@@ -271,6 +274,47 @@ func TestIngestNewFileWritesMarker(t *testing.T) {
 	}
 	if marker.Path != dir {
 		t.Fatal("метка не запомнила путь-на-момент")
+	}
+}
+
+// Стратегии нужен путь, по которому базу открыть, — в исходном регистре, а не
+// нормализованная координата. Сканер кладёт его строкой подключения 1С и
+// освежает при каждом проходе (design-doc §1.2).
+func TestIngestFileKeepsConnectString(t *testing.T) {
+	db := openDB(t)
+	dir := filepath.Join(t.TempDir(), "DemoTrd")
+	if err := os.MkdirAll(dir, 0o750); err != nil {
+		t.Fatal(err)
+	}
+	coordinate, _ := NormalizePath(dir)
+
+	first, err := Ingest(context.Background(), db, fileCandidate("Демо", coordinate, dir), "", dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := sourceField(t, db, first.SourceID, "connection_1c"); got != onec.FileConnect(dir) {
+		t.Fatalf("строка подключения %q", got)
+	}
+	gotDir, err := onec.FileDir(sourceField(t, db, first.SourceID, "connection_1c"))
+	if err != nil || gotDir != dir {
+		t.Fatalf("из строки подключения не достать путь: %q %v", gotDir, err)
+	}
+
+	// Та же база, путь записан в другом регистре — координата та же,
+	// строка подключения освежилась.
+	upper := strings.ToUpper(dir[:1]) + dir[1:]
+	if upper == dir {
+		upper = strings.ToLower(dir[:1]) + dir[1:]
+	}
+	second, err := Ingest(context.Background(), db, fileCandidate("Демо", coordinate, upper), "", dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if second.SourceID != first.SourceID {
+		t.Fatalf("смена регистра пути завела новый источник: %+v", second)
+	}
+	if got := sourceField(t, db, first.SourceID, "connection_1c"); got != onec.FileConnect(upper) {
+		t.Fatalf("строка подключения не освежилась: %q", got)
 	}
 }
 

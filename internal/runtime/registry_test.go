@@ -170,6 +170,25 @@ func TestMethodFor(t *testing.T) {
 	}
 }
 
+// Файловая база берётся снимком тома, и только там, где VSS есть: на Linux
+// отказ виден при настройке, а не посреди ночной задачи (§8.5).
+func TestMethodForFileInfobase(t *testing.T) {
+	strategy, name, err := methodFor("NONE", sdk.ClassSnapshot, sdk.PlatformWindows, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if name != "vss" || strategy.Manifest().ClassType != sdk.ClassSnapshot {
+		t.Fatalf("подобрана реализация %s (%s)", name, strategy.Manifest().ClassType)
+	}
+	if _, _, err := methodFor("NONE", sdk.ClassSnapshot, sdk.PlatformLinux, ""); !errors.Is(err, ErrNoMethod) {
+		t.Fatalf("VSS подобран на Linux: %v", err)
+	}
+	// Файловую базу BACKUP DATABASE не снять — класс из политики не подходит.
+	if _, _, err := methodFor("NONE", sdk.ClassPhysical, sdk.PlatformWindows, ""); !errors.Is(err, ErrNoMethod) {
+		t.Fatalf("получено %v, ожидался ErrNoMethod", err)
+	}
+}
+
 type stubStorage struct{ sdk.StoragePlugin }
 
 func (s *stubStorage) Manifest() sdk.StorageManifest {
