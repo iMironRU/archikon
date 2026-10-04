@@ -41,6 +41,15 @@
 | 1.2 | verify `vss` — структурный, потоком; restore — из файла | verify: архив читается целиком, есть `1Cv8.1CD`, заголовок `1CDBMSV8`, служебные страницы (`1C FF`, `1C FD`), длина = страницы × размер страницы. restore требует файл (`RestoreRequiresFile`): ядро сверяет хеш **до** первой записи в цель. Поверх живой базы: открытая база — отказ (пользователей не выгоняем, инв. 17); `DoNotCopy.txt` цели не трогается; файлы журнала регистрации цели не откатываются — только дополняются недостающими (журнал — история, не состояние) |
 | 1.2 | Потоковый verify: ядро дочитывает поток и сверяет хеш | Раньше в потоковом режиме хеш не сверялся вовсе, а порча шифротекста приходила в стратегию ошибкой чтения и не снимала подтверждение. Теперь порча — приговор копии независимо от ответа стратегии (инв. 21) |
 | 1.2 | Точка и её DEK — одной транзакцией | Ключ ссылается на точку внешним ключом; прежний порядок (ключ раньше точки) ронял каждую шифрованную задачу |
+| 1.3 | `mssql_native` переводит адрес из формата 1С | 1С пишет `host\instance,port` и `.`/`(local)`; драйвер ждёт экземпляр путём URL и порт через двоеточие. Без перевода именованный экземпляр (`.\SQLEXPRESS` — типичный у клиентов 1С) не подключался. Разбор — `internal/onec`, общий со сканером |
+| 1.3 | Staging `mssql_native`: для SQL Server на этой же машине — каталог бэкапов экземпляра | «Эта же машина» — по `SERVERPROPERTY('MachineName')`, а не по адресу из 1С. Каталог — `InstanceDefaultBackupPath` (SQL 2019+): служба SQL туда пишет, Архикон-служба читает, путь один. SQL Server на другой машине — staging обязан задать оператор (пара путей), иначе probe DEGRADED с причиной до всякого BACKUP |
+| 1.3 | `R_Sources.method_settings` — настройки метода как **намерение** | staging, сжатие, раскладка при восстановлении знает только оператор → desired-поле, приходит из `SourceDesired`, переживает DR. Событие `SourceDesired` несёт desired-состояние **целиком** (поменять одно поле — прочитать, поправить, записать всё). Стратегии ядро отдаёт слияние: настройки + observed `connection_db`; адрес и имя базы — **только** observed (инв. 10) |
+| 1.3 | `sdk.ArtifactPlacer` — необязательное дополнение стратегии | `RESTORE VERIFYONLY` / `RESTORE DATABASE` читает SQL Server: файл должен лежать в его staging, а не в staging ядра. Стратегия называет каталог, ядро материализует туда и убирает после. Раньше это работало только случайно — когда staging ядра и SQL Server совпадали |
+| 1.3 | verify `mssql_native`: «не могу проверить» ≠ «копия битая» | Нет прав (262 — нужно CREATE DATABASE), файл не виден серверу (3201), нет связи — ошибка вызова, точка не понижается. Остальные отказы `VERIFYONLY` — приговор копии (инв. 21). Иначе неверный staging выглядел бы порчей всех копий разом |
+| 1.3 | `mssql_native` отдаёт файл копии потоком | Копия ложится в staging SQL Server, а оттуда уходит в назначение потоком — без второй копии в staging ядра. Мастер §8.1 так и обещал (поток ✔); код теперь совпадает |
+| 1.3 | Родословная MSSQL — с первой задачи | На обнаружении кред нет, база заводится самореферентной. Первая задача читает `family_guid` и пишет в отпечаток (обещание из `scan/cycle.go`, которое код не выполнял). Отпечаток есть и **не совпал** — базу затёрли мимо Архикона: копия не снимается, громкий governance `OVERWRITE_DETECTED`, решение за оператором (инв. 2, 7, 12) |
+| 1.3 | Restore `mssql_native`: раскладка файлов и место | Без `MOVE` восстановление рядом с оригиналом упирается в его `.mdf`. Раскладка: цель есть — её же файлы; цели нет — каталоги данных/журналов экземпляра с именем цели. Безопасный режим отказывает, если база-цель уже есть. Восстановление — на сервер источника; координату цели строит сервер API |
+| 1.3 | `PUT /sources/{id}/credentials`, `PUT /sources/{id}/method-settings` | Учётку бэкапа и staging задать было нечем — путь MSSQL до точки не проходил через API. Учётка — в `S_Secrets` (`DB_BACKUP_USER`), не в журнал и не в ответ; `GET /sources` показывает только факт `has_credentials`. Права учётки (мастер §14): `db_backupoperator` в базе; для verify и restore — `dbcreator` |
 | 1.2 | `PUT/DELETE /sources/{id}/protection` | Взять обнаруженный источник под защиту было нечем: политика назначалась только усыновлением копии. Назначение — намерение `SourceDesired`; несбыточная пара «класс метода × движок» и политика без назначений отвергаются сразу (мастер §8.5) |
 
 ---
@@ -78,6 +87,7 @@ CREATE TABLE R_Sources (
     -- ВНЕ контура идентичности: дрейф 1С-адреса не порождает событий распознавания
     connection_1c         TEXT,           -- файловые: строка подключения 1С File="…"; (v1.2)
     connection_db         TEXT,           -- JSON; NULL для файловых
+    method_settings       TEXT,           -- desired: staging, сжатие, раскладка (v1.3); без секретов
     -- В контуре идентичности: только СУБД-адрес / файловый путь (инв. 11)
     normalized_coordinate TEXT NOT NULL,
     coordinate_form       TEXT NOT NULL,  -- 'LOCAL_PATH' | 'UNC' | 'SQL'
@@ -439,6 +449,48 @@ paths:
     delete:
       summary: Снять с защиты (точки остаются и доживают по своим флагам, инв. 5)
 
+  /api/v1/sources/{native_id}/credentials:
+    put:
+      summary: Учётка бэкапа СУБД (v1.3) — в S_Secrets, не в журнал и не в ответ
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [user]
+              properties:
+                user:     { type: string }
+                password: { type: string, format: password }
+      responses:
+        '200': { description: Сохранена }
+        '422': { description: Источник не клиент-серверный }
+
+  /api/v1/sources/{native_id}/method-settings:
+    put:
+      summary: Настройки метода — намерение (v1.3); пустой объект — сбросить
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                staging:
+                  type: object
+                  properties:
+                    sql_server_path: { type: string, description: 'куда пишет BACKUP DATABASE' }
+                    local_path:      { type: string, description: 'тот же каталог глазами Архикона' }
+                compression: { type: boolean }
+                relocations:
+                  type: array
+                  items:
+                    type: object
+                    properties:
+                      logical_name: { type: string }
+                      target_path:  { type: string }
+      responses:
+        '200': { description: Записано в журнал намерений }
+        '400': { description: 'staging задан наполовину или неизвестное поле' }
+
   /api/v1/restores:
     post:
       summary: Запуск восстановления (одношаговое, локальное)
@@ -550,6 +602,13 @@ type MethodStrategy interface {
 type ArtifactSource struct {
     Reader    io.Reader // если VerifyRequiresFile/RestoreRequiresFile = false
     LocalPath string    // ядро сматериализовало из fetch()
+}
+
+// v1.3: необязательное дополнение. Файл читает внешняя система (SQL Server) —
+// стратегия называет каталог (как его видит Архикон), ядро кладёт туда
+// сматериализованный артефакт и убирает после. Транспорт по-прежнему у ядра.
+type ArtifactPlacer interface {
+    ArtifactDir(ctx context.Context, conn ConnectionInfo) (string, error)
 }
 type ProbeResult struct { Status string; Reasons []string } // OK|DEGRADED|IMPOSSIBLE
 type ProduceResult struct { BytesWritten int64; Hash string }
