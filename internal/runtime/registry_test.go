@@ -105,7 +105,7 @@ func TestRegistryCachesPlugin(t *testing.T) {
 
 func TestRegistryUnknownCases(t *testing.T) {
 	db := openDB(t)
-	addDestination(t, db, "dst-s3", "s3", `{"bucket":"backups"}`)
+	addDestination(t, db, "dst-sftp", "sftp", `{"host":"backup-srv"}`)
 	reg := NewRegistry(db, stubSecrets{})
 	ctx := context.Background()
 
@@ -113,7 +113,7 @@ func TestRegistryUnknownCases(t *testing.T) {
 		t.Fatalf("получено %v, ожидался ErrDestinationMissing", err)
 	}
 	// Тип известен модели, но реализации ещё нет — отказ внятный, не паника.
-	if _, _, err := reg.For(ctx, "dst-s3"); !errors.Is(err, ErrUnknownPlugin) {
+	if _, _, err := reg.For(ctx, "dst-sftp"); !errors.Is(err, ErrUnknownPlugin) {
 		t.Fatalf("получено %v, ожидался ErrUnknownPlugin", err)
 	}
 }
@@ -168,6 +168,11 @@ func TestMethodFor(t *testing.T) {
 	if _, _, err := MethodFor("POSTGRESQL", sdk.ClassSnapshot); !errors.Is(err, ErrNoMethod) {
 		t.Fatalf("получено %v, ожидался ErrNoMethod", err)
 	}
+
+	// PostgreSQL — логической копией pg_dump (мастер §8.1).
+	if _, name, err := MethodFor("POSTGRESQL", sdk.ClassLogical); err != nil || name != "pg_dump" {
+		t.Fatalf("для PostgreSQL подобрано %q (%v)", name, err)
+	}
 }
 
 // Файловая база берётся снимком тома, и только там, где VSS есть: на Linux
@@ -220,5 +225,28 @@ func TestMergeConnDB(t *testing.T) {
 	}
 	if same, _ := MergeConnDB(`{"server":"s","database":"d"}`, ""); same != `{"server":"s","database":"d"}` {
 		t.Fatalf("без настроек подключение изменилось: %s", same)
+	}
+}
+
+// S3 поднимается из описания назначения; неполное описание — внятный отказ.
+func TestS3DestinationBuilds(t *testing.T) {
+	db := openDB(t)
+	addDestination(t, db, "dst-s3", "s3", `{"endpoint":"https://s3.example.ru","bucket":"backups","prefix":"archikon"}`)
+	addDestination(t, db, "dst-s3-bad", "s3", `{"bucket":"backups"}`)
+	reg := NewRegistry(db, stubSecrets{})
+
+	plugin, _, err := reg.For(context.Background(), "dst-s3")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if plugin.Manifest().PluginType != sdk.StorageS3 {
+		t.Fatalf("поднят %s", plugin.Manifest().PluginType)
+	}
+	if _, _, err := reg.For(context.Background(), "dst-s3-bad"); err == nil {
+		t.Fatal("S3 без endpoint поднят")
+	}
+	// DR-bootstrap поднимает назначение мимо реестра — S3 там тоже должен быть.
+	if _, err := BuildStorage(sdk.StorageS3, []byte(`{"endpoint":"https://s3.example.ru","bucket":"b"}`)); err != nil {
+		t.Fatalf("DR не поднимет S3: %v", err)
 	}
 }

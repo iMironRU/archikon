@@ -17,8 +17,10 @@ import (
 
 	"github.com/archikon/archikon/internal/crypto"
 	"github.com/archikon/archikon/internal/methods/mssql"
+	"github.com/archikon/archikon/internal/methods/pgdump"
 	"github.com/archikon/archikon/internal/methods/vss"
 	"github.com/archikon/archikon/internal/plugins/local"
+	"github.com/archikon/archikon/internal/plugins/s3"
 	"github.com/archikon/archikon/pkg/sdk"
 )
 
@@ -56,6 +58,7 @@ func NewRegistry(db *sql.DB, secrets Secrets) *Registry {
 		cache:     map[string]sdk.StoragePlugin{},
 	}
 	r.factories[sdk.StorageLocal] = newLocalStorage
+	r.factories[sdk.StorageS3] = newS3Storage
 	return r
 }
 
@@ -74,6 +77,8 @@ func BuildStorage(pluginType string, endpoint json.RawMessage) (sdk.StoragePlugi
 	switch pluginType {
 	case sdk.StorageLocal:
 		return newLocalStorage(endpoint)
+	case sdk.StorageS3:
+		return newS3Storage(endpoint)
 	default:
 		return nil, fmt.Errorf("%w: %s", ErrUnknownPlugin, pluginType)
 	}
@@ -217,6 +222,9 @@ func methodFor(engine, methodClass, platform, stateDir string) (sdk.MethodStrate
 	switch {
 	case engine == "MSSQL" && methodClass == sdk.ClassPhysical:
 		return mssql.New(), "mssql_native", nil
+	case engine == "POSTGRESQL" && methodClass == sdk.ClassLogical:
+		// pg_dump ходит по сети, платформа Архикона значения не имеет.
+		return pgdump.New(), "pg_dump", nil
 	case engine == "NONE" && methodClass == sdk.ClassSnapshot:
 		// Файловая база: снимок тома. VSS есть только в Windows; снимки
 		// LVM/ZFS/btrfs (`fs_snapshot`) — отдельная, ещё не написанная реализация.
@@ -228,4 +236,8 @@ func methodFor(engine, methodClass, platform, stateDir string) (sdk.MethodStrate
 	default:
 		return nil, "", fmt.Errorf("%w: движок %s, класс %s", ErrNoMethod, engine, methodClass)
 	}
+}
+
+func newS3Storage(endpoint json.RawMessage) (sdk.StoragePlugin, error) {
+	return s3.New(endpoint)
 }
