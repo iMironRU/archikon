@@ -363,6 +363,14 @@ function sourceCard(s, policies) {
       el("button", { className: "link", onclick: () => credentialsForm(s) }, "учётка бэкапа"),
       el("button", { className: "link", onclick: () => stagingForm(s) }, "staging"),
     );
+  } else if (s.type === "CLIENT_SERVER" && s.engine === "POSTGRESQL") {
+    const binDir = s.method_settings?.pg_bin_dir;
+    dbLine = el("div", { className: "sub" },
+      `учётка бэкапа: ${s.has_credentials ? "задана" : "НЕ задана"} · утилиты: ${binDir || "из PATH"}`);
+    dbActions = el("div", { className: "row", style: "gap:10px;margin-top:8px" },
+      el("button", { className: "link", onclick: () => credentialsForm(s) }, "учётка бэкапа"),
+      el("button", { className: "link", onclick: () => pgToolsForm(s) }, "утилиты PostgreSQL"),
+    );
   }
 
   return el("div", { className: "card" },
@@ -404,9 +412,40 @@ function credentialsForm(s) {
     el("h1", {}, "Учётка бэкапа СУБД"),
     el("div", { className: "sub" }, `${s.name} · ${s.coordinate}`),
     el("div", { className: "sub" },
-      "Отдельный логин SQL Server, не 1С-овский: db_backupoperator в базе, для проверки и восстановления — dbcreator."),
+      s.engine === "POSTGRESQL"
+        ? "Отдельная роль PostgreSQL, не 1С-овская: pg_read_all_data для копии, CREATEDB — для восстановления."
+        : "Отдельный логин SQL Server, не 1С-овский: db_backupoperator в базе, для проверки и восстановления — dbcreator."),
     labeled("Логин", user),
     labeled("Пароль", password),
+    el("button", { className: "primary", onclick: save }, "Сохранить"),
+    err,
+  ));
+}
+
+// pgToolsForm — где на машине Архикона лежат pg_dump/pg_restore. Версия
+// утилит должна быть не младше сервера — это проверит probe.
+function pgToolsForm(s) {
+  const binDir = el("input", { type: "text", placeholder: "C:\\.dev\\.tools\\postgres\\bin",
+    value: s.method_settings?.pg_bin_dir || "" });
+  const err = el("div", { className: "err" });
+
+  const save = async () => {
+    err.textContent = "";
+    try {
+      await api(`/sources/${s.native_id}/method-settings`, {
+        method: "PUT", body: binDir.value ? { pg_bin_dir: binDir.value } : {},
+      });
+      toast("Настройки сохранены");
+      showScreen("sources");
+    } catch (e) { err.textContent = e.message; }
+  };
+
+  render(el("div", { className: "stack" },
+    el("button", { className: "link", onclick: () => showScreen("sources") }, "← назад"),
+    el("h1", {}, "Утилиты PostgreSQL"),
+    el("div", { className: "sub" }, `${s.name} · ${s.coordinate}`),
+    el("div", { className: "sub" }, "Каталог bin с pg_dump и pg_restore. Пусто — ищутся в PATH."),
+    labeled("Каталог утилит", binDir),
     el("button", { className: "primary", onclick: save }, "Сохранить"),
     err,
   ));
@@ -461,7 +500,7 @@ async function protectForm(s) {
     return;
   }
   // Подходящий класс — первым: файловую базу берёт снимок, MS SQL — BACKUP DATABASE.
-  const fitting = s.engine === "NONE" ? "SNAPSHOT" : s.engine === "MSSQL" ? "PHYSICAL" : "";
+  const fitting = { NONE: "SNAPSHOT", MSSQL: "PHYSICAL", POSTGRESQL: "LOGICAL" }[s.engine] || "";
   policies.sort((a, b) => (b.method_class === fitting) - (a.method_class === fitting));
 
   const pick = el("select", {}, ...policies.map((p) =>
@@ -619,7 +658,7 @@ function restoreDialog(p) {
     el("button", { className: "link", onclick: () => showScreen("catalog") }, "← назад"),
     el("h1", {}, "Восстановление"),
     el("div", { className: "sub" }, shortKey(p.artifact_key)),
-    labeled(fileBased ? "Каталог восстановления" : "Имя базы на том же SQL Server", dbName),
+    labeled(fileBased ? "Каталог восстановления" : "Имя базы на том же сервере СУБД", dbName),
     el("label", { className: "row", style: "gap:8px" }, destructive, el("span", {}, "Destructive overwrite")),
     warn,
     el("button", { className: "primary", onclick: run }, "Восстановить"),
@@ -650,12 +689,15 @@ async function renderPolicies() {
 
     // Назначения — куда класть копии. Политика на них ссылается, не владеет.
     view.append(el("h1", { style: "margin-top:24px" }, "Назначения"));
-    view.append(el("button", { className: "ghost", style: "margin-bottom:12px", onclick: newFolderDestinationForm }, "+ Папка"));
+    view.append(el("div", { className: "row", style: "gap:10px;margin-bottom:12px" },
+      el("button", { className: "ghost", onclick: newFolderDestinationForm }, "+ Папка"),
+      el("button", { className: "ghost", onclick: newS3DestinationForm }, "+ S3"),
+    ));
     if (!destinations.length) view.append(el("div", { className: "empty" }, "Назначений нет — копиям некуда ложиться."));
     for (const d of destinations) {
       view.append(el("div", { className: "card" },
         el("div", { className: "title" }, d.name),
-        el("div", { className: "sub" }, `${d.plugin_type} · ${d.endpoint?.path || JSON.stringify(d.endpoint)}`),
+        el("div", { className: "sub" }, `${d.plugin_type} · ${d.endpoint?.path || (d.endpoint?.bucket ? `${d.endpoint.endpoint} · бакет ${d.endpoint.bucket}${d.endpoint.prefix ? "/" + d.endpoint.prefix : ""}` : JSON.stringify(d.endpoint))}`),
       ));
     }
     render(view);
@@ -681,6 +723,7 @@ async function newPolicyForm() {
   const methodClass = el("select", {},
     el("option", { value: "SNAPSHOT" }, methodTitle("SNAPSHOT")),
     el("option", { value: "PHYSICAL" }, methodTitle("PHYSICAL")),
+    el("option", { value: "LOGICAL" }, methodTitle("LOGICAL")),
   );
   const dest = el("select", {}, ...destinations.map((d) => el("option", { value: d.id }, `${d.name} (${d.plugin_type})`)));
   const err = el("div", { className: "err" });
@@ -727,6 +770,59 @@ async function newPolicyForm() {
     destinations.length
       ? labeled("Назначение", dest)
       : el("div", { className: "warn-box" }, "Назначений нет: заведите папку в разделе «Назначения» ниже на экране политик."),
+    el("button", { className: "primary", onclick: save }, "Создать"),
+    err,
+  ));
+}
+
+// newS3DestinationForm — бакет S3 (AWS и совместимые: Garage, MinIO, Яндекс).
+// Описание уходит в журнал намерений, ключи — в секреты под мастер-ключ.
+function newS3DestinationForm() {
+  const name = el("input", { type: "text", value: "S3" });
+  const endpoint = el("input", { type: "text", placeholder: "https://s3.example.ru" });
+  const bucket = el("input", { type: "text", placeholder: "backups" });
+  const prefix = el("input", { type: "text", value: "archikon" });
+  const region = el("input", { type: "text", placeholder: "пусто — спросить у хранилища" });
+  const quota = el("input", { type: "number", min: "0", placeholder: "ГБ, если у бакета есть квота" });
+  const keyId = el("input", { type: "text", autocomplete: "off" });
+  const secret = el("input", { type: "password", autocomplete: "new-password" });
+  const err = el("div", { className: "err" });
+
+  const save = async () => {
+    err.textContent = "";
+    if (!endpoint.value || !bucket.value || !keyId.value || !secret.value) {
+      err.textContent = "нужны адрес, бакет и ключ доступа"; return;
+    }
+    const ep = { endpoint: endpoint.value, bucket: bucket.value };
+    if (prefix.value) ep.prefix = prefix.value;
+    if (region.value) ep.region = region.value;
+    if (Number(quota.value) > 0) ep.quota_bytes = Math.round(Number(quota.value) * 1024 ** 3);
+    try {
+      await api("/destinations", {
+        method: "POST",
+        body: {
+          name: name.value, plugin_type: "s3", endpoint: ep,
+          credentials: { access_key_id: keyId.value, secret_access_key: secret.value },
+        },
+      });
+      toast("Назначение заведено");
+      showScreen("policies");
+    } catch (e) { err.textContent = e.message; }
+  };
+
+  render(el("div", { className: "stack" },
+    el("button", { className: "link", onclick: () => showScreen("policies") }, "← назад"),
+    el("h1", {}, "Назначение: S3"),
+    labeled("Имя", name),
+    labeled("Адрес (endpoint)", endpoint),
+    labeled("Бакет", bucket),
+    labeled("Префикс ключей", prefix),
+    labeled("Регион", region),
+    labeled("Квота бакета, ГБ", quota),
+    labeled("Access key ID", keyId),
+    labeled("Secret access key", secret),
+    el("div", { className: "sub" },
+      "Место через S3 не измерить: если у бакета есть квота — укажите, pre-flight будет считать от неё. Versioning без Object Lock — не защита от удаления."),
     el("button", { className: "primary", onclick: save }, "Создать"),
     err,
   ));
