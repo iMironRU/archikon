@@ -352,6 +352,19 @@ function sourceCard(s, policies) {
     action = el("button", { className: "link", onclick: () => unprotect(s) }, "снять с защиты");
   }
 
+  // Клиент-серверной базе нужны учётка бэкапа (мастер §14) и, если SQL Server
+  // на другой машине, staging. Учётку API не показывает — только факт.
+  let dbLine = "", dbActions = "";
+  if (s.type === "CLIENT_SERVER" && s.engine === "MSSQL") {
+    const staging = s.method_settings?.staging;
+    dbLine = el("div", { className: "sub" },
+      `учётка бэкапа: ${s.has_credentials ? "задана" : "НЕ задана"} · staging: ${staging ? staging.local_path : "по умолчанию (SQL Server на этой машине)"}`);
+    dbActions = el("div", { className: "row", style: "gap:10px;margin-top:8px" },
+      el("button", { className: "link", onclick: () => credentialsForm(s) }, "учётка бэкапа"),
+      el("button", { className: "link", onclick: () => stagingForm(s) }, "staging"),
+    );
+  }
+
   return el("div", { className: "card" },
     el("div", { className: "row" },
       el("span", { className: "dot s-" + s.status }),
@@ -359,10 +372,82 @@ function sourceCard(s, policies) {
         el("div", { className: "title" }, s.name),
         el("div", { className: "sub" }, `${roleName(s.role)} · ${kindName(s)} · ${s.status} · ${s.coordinate}`),
         protectedLine,
+        dbLine,
       ),
     ),
+    dbActions,
     action ? el("div", { style: "margin-top:10px" }, action) : "",
   );
+}
+
+// credentialsForm — отдельная учётка СУБД с правом бэкапа. Пароль уходит в
+// секреты под мастер-ключ и обратно не показывается.
+function credentialsForm(s) {
+  const user = el("input", { type: "text", placeholder: "archikon_backup", autocomplete: "off" });
+  const password = el("input", { type: "password", autocomplete: "new-password" });
+  const err = el("div", { className: "err" });
+
+  const save = async () => {
+    err.textContent = "";
+    if (!user.value) { err.textContent = "укажите логин"; return; }
+    try {
+      await api(`/sources/${s.native_id}/credentials`, {
+        method: "PUT", body: { user: user.value, password: password.value },
+      });
+      toast("Учётка сохранена");
+      showScreen("sources");
+    } catch (e) { err.textContent = e.message; }
+  };
+
+  render(el("div", { className: "stack" },
+    el("button", { className: "link", onclick: () => showScreen("sources") }, "← назад"),
+    el("h1", {}, "Учётка бэкапа СУБД"),
+    el("div", { className: "sub" }, `${s.name} · ${s.coordinate}`),
+    el("div", { className: "sub" },
+      "Отдельный логин SQL Server, не 1С-овский: db_backupoperator в базе, для проверки и восстановления — dbcreator."),
+    labeled("Логин", user),
+    labeled("Пароль", password),
+    el("button", { className: "primary", onclick: save }, "Сохранить"),
+    err,
+  ));
+}
+
+// stagingForm — куда SQL Server кладёт копию и как это место видит Архикон.
+// Для SQL Server на этой же машине оставьте пустым: возьмётся каталог бэкапов
+// экземпляра.
+function stagingForm(s) {
+  const current = s.method_settings || {};
+  const sqlPath = el("input", { type: "text", placeholder: "D:\\Backup", value: current.staging?.sql_server_path || "" });
+  const localPath = el("input", { type: "text", placeholder: "\\\\SRV-SQL\\Backup", value: current.staging?.local_path || "" });
+  const compression = el("input", { type: "checkbox", checked: !!current.compression });
+  const err = el("div", { className: "err" });
+
+  const save = async () => {
+    err.textContent = "";
+    const body = {};
+    if (sqlPath.value || localPath.value) {
+      body.staging = { sql_server_path: sqlPath.value, local_path: localPath.value };
+    }
+    if (compression.checked) body.compression = true;
+    try {
+      await api(`/sources/${s.native_id}/method-settings`, { method: "PUT", body });
+      toast("Настройки сохранены");
+      showScreen("sources");
+    } catch (e) { err.textContent = e.message; }
+  };
+
+  render(el("div", { className: "stack" },
+    el("button", { className: "link", onclick: () => showScreen("sources") }, "← назад"),
+    el("h1", {}, "Staging копии"),
+    el("div", { className: "sub" }, `${s.name} · ${s.coordinate}`),
+    el("div", { className: "sub" },
+      "BACKUP DATABASE пишет файл на машине SQL Server. Если она — эта же, оставьте поля пустыми: возьмётся каталог бэкапов экземпляра."),
+    labeled("Путь на стороне SQL Server", sqlPath),
+    labeled("Тот же каталог глазами Архикона", localPath),
+    el("label", { className: "row", style: "gap:8px" }, compression, el("span", {}, "Сжимать копию (не в Express)")),
+    el("button", { className: "primary", onclick: save }, "Сохранить"),
+    err,
+  ));
 }
 
 // protectForm — назначить источнику политику. Несбыточную комбинацию (класс
@@ -493,9 +578,9 @@ function pointCard(p) {
 
 function restoreDialog(p) {
   // Файловая база восстанавливается в каталог: координата — это он же, её
-  // нормализует сервер (инв. 11). У клиент-серверной — адрес СУБД и имя базы.
+  // нормализует сервер (инв. 11). Клиент-серверная — новой базой на том же
+  // сервере СУБД, что у источника.
   const fileBased = p.class === "SNAPSHOT";
-  const coord = el("input", { type: "text", placeholder: "srv:1433/база_копия" });
   const dbName = el("input", { type: "text",
     placeholder: fileBased ? "D:\\Bases\\Бухгалтерия_копия" : "имя целевой базы" });
   const destructive = el("input", { type: "checkbox" });
@@ -507,8 +592,8 @@ function restoreDialog(p) {
 
   const run = async () => {
     err.textContent = "";
-    if (!dbName.value || (!fileBased && !coord.value)) {
-      err.textContent = fileBased ? "укажите каталог восстановления" : "укажите координату и имя базы";
+    if (!dbName.value) {
+      err.textContent = fileBased ? "укажите каталог восстановления" : "укажите имя новой базы";
       return;
     }
     try {
@@ -516,7 +601,8 @@ function restoreDialog(p) {
         method: "POST",
         body: {
           point_id: p.id,
-          target_coordinate: fileBased ? undefined : coord.value,
+          // Координату цели нормализует сервер (инв. 11): у файловой — каталог,
+          // у клиент-серверной — тот же сервер СУБД, что у источника.
           target_database: dbName.value,
           replacement_mode: destructive.checked ? "DESTRUCTIVE_OVERWRITE" : "SAFE_NEW_INSTANCE",
           idempotency_key: uuid(),
@@ -533,8 +619,7 @@ function restoreDialog(p) {
     el("button", { className: "link", onclick: () => showScreen("catalog") }, "← назад"),
     el("h1", {}, "Восстановление"),
     el("div", { className: "sub" }, shortKey(p.artifact_key)),
-    fileBased ? "" : labeled("Целевая координата", coord),
-    labeled(fileBased ? "Каталог восстановления" : "Имя целевой базы", dbName),
+    labeled(fileBased ? "Каталог восстановления" : "Имя базы на том же SQL Server", dbName),
     el("label", { className: "row", style: "gap:8px" }, destructive, el("span", {}, "Destructive overwrite")),
     warn,
     el("button", { className: "primary", onclick: run }, "Восстановить"),

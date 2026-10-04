@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"fmt"
+	"strings"
 
 	"github.com/archikon/archikon/internal/naming"
 )
@@ -50,6 +51,10 @@ type SourceDesired struct {
 	DataCategory        string  `json:"data_category"`
 	ActivePolicyID      *string `json:"active_policy_id,omitempty"`
 	ActivePolicyVersion *int    `json:"active_policy_version,omitempty"`
+	// MethodSettings — настройки метода, которые знает только оператор
+	// (staging, сжатие, раскладка при восстановлении), v1.3. Событие несёт
+	// desired-состояние целиком: отсутствие — значит «не задано».
+	MethodSettings json.RawMessage `json:"method_settings,omitempty"`
 }
 
 // Mask — правило исключения (инв. 14).
@@ -223,9 +228,10 @@ func projectSourceDesired(ctx context.Context, tx *sql.Tx, e Event) error {
 		     name = COALESCE(NULLIF(?, ''), name),
 		     data_category = COALESCE(NULLIF(?, ''), data_category),
 		     active_policy_id = ?,
-		     active_policy_version = ?
+		     active_policy_version = ?,
+		     method_settings = ?
 		  WHERE native_id = ?`,
-		s.Name, s.DataCategory, s.ActivePolicyID, s.ActivePolicyVersion, e.EntityID)
+		s.Name, s.DataCategory, s.ActivePolicyID, s.ActivePolicyVersion, nullableJSON(s.MethodSettings), e.EntityID)
 	if err != nil {
 		return fmt.Errorf("обновить источник %s: %w", e.EntityID, err)
 	}
@@ -285,4 +291,13 @@ func boolToInt(b bool) int {
 		return 1
 	}
 	return 0
+}
+
+// nullableJSON — пустой JSON хранится как NULL: «не задано», а не «пустой объект».
+func nullableJSON(raw json.RawMessage) any {
+	trimmed := strings.TrimSpace(string(raw))
+	if trimmed == "" || trimmed == "null" || trimmed == "{}" {
+		return nil
+	}
+	return trimmed
 }

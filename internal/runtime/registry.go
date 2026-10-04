@@ -12,6 +12,7 @@ import (
 	"errors"
 	"fmt"
 	goruntime "runtime"
+	"strings"
 	"sync"
 
 	"github.com/archikon/archikon/internal/crypto"
@@ -153,6 +154,34 @@ func newLocalStorage(endpoint json.RawMessage) (sdk.StoragePlugin, error) {
 		return nil, errors.New("для назначения-папки не задан путь")
 	}
 	return local.New(cfg.Path)
+}
+
+// MergeConnDB собирает ConnectionInfo.ConnDB для стратегии: настройки метода,
+// заданные оператором (method_settings: staging, сжатие, раскладка), плюс
+// observed-адрес СУБД от 1С (connection_db). Адрес и имя базы — только из
+// observed: это то, что сообщила 1С (инв. 10), и настройкой их не подменить.
+func MergeConnDB(observed, settings string) (string, error) {
+	if strings.TrimSpace(settings) == "" {
+		return observed, nil
+	}
+	merged := map[string]json.RawMessage{}
+	if err := json.Unmarshal([]byte(settings), &merged); err != nil {
+		return "", fmt.Errorf("разобрать настройки метода: %w", err)
+	}
+	if strings.TrimSpace(observed) != "" {
+		var obs map[string]json.RawMessage
+		if err := json.Unmarshal([]byte(observed), &obs); err != nil {
+			return "", fmt.Errorf("разобрать подключение к СУБД: %w", err)
+		}
+		for key, value := range obs {
+			merged[key] = value
+		}
+	}
+	raw, err := json.Marshal(merged)
+	if err != nil {
+		return "", fmt.Errorf("собрать подключение к СУБД: %w", err)
+	}
+	return string(raw), nil
 }
 
 // Methods — подбор реализаций методов с настройками инстанса.

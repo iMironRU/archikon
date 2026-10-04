@@ -369,15 +369,20 @@ func unlockOrInitialize(db *sql.DB, passphrase string) (*crypto.Keyring, error) 
 	return crypto.Initialize(context.Background(), db, passphrase, crypto.DefaultKDF)
 }
 
-// connectionResolver собирает подключение источника: адрес из R_Sources,
-// креды — из S_Secrets под мастер-ключом.
+// connectionResolver собирает подключение источника: observed-адрес из
+// R_Sources, настройки метода оператора (method_settings) поверх — и креды из
+// S_Secrets под мастер-ключом.
 func connectionResolver(db *sql.DB, keyring *crypto.Keyring) core.ConnectionResolver {
 	return func(ctx context.Context, src core.ProtectedSource) (sdk.ConnectionInfo, error) {
-		var conn1C, connDB sql.NullString
+		var conn1C, connDB, settings sql.NullString
 		if err := db.QueryRowContext(ctx,
-			`SELECT connection_1c, connection_db FROM R_Sources WHERE native_id = ?`,
-			src.NativeID).Scan(&conn1C, &connDB); err != nil {
+			`SELECT connection_1c, connection_db, method_settings FROM R_Sources WHERE native_id = ?`,
+			src.NativeID).Scan(&conn1C, &connDB, &settings); err != nil {
 			return sdk.ConnectionInfo{}, fmt.Errorf("прочитать подключение источника %s: %w", src.NativeID, err)
+		}
+		merged, err := runtime.MergeConnDB(connDB.String, settings.String)
+		if err != nil {
+			return sdk.ConnectionInfo{}, fmt.Errorf("источник %s: %w", src.NativeID, err)
 		}
 
 		creds, err := keyring.Secret(ctx, crypto.ScopeDBBackup, src.NativeID)
@@ -387,7 +392,7 @@ func connectionResolver(db *sql.DB, keyring *crypto.Keyring) core.ConnectionReso
 
 		return sdk.ConnectionInfo{
 			Conn1C: conn1C.String,
-			ConnDB: connDB.String,
+			ConnDB: merged,
 			Creds:  creds,
 		}, nil
 	}

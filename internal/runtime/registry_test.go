@@ -199,3 +199,26 @@ func quote(s string) string {
 	out, _ := json.Marshal(s)
 	return string(out)
 }
+
+// Настройки оператора дополняют подключение, но адрес и имя базы — только
+// те, что сообщила 1С (инв. 10): настройкой их не подменить.
+func TestMergeConnDB(t *testing.T) {
+	got, err := MergeConnDB(`{"server":".\\SQLEXPRESS","database":"buh"}`,
+		`{"staging":{"sql_server_path":"D:\\b","local_path":"\\\\srv\\b"},"server":"подмена"}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var cfg map[string]any
+	if err := json.Unmarshal([]byte(got), &cfg); err != nil {
+		t.Fatal(err)
+	}
+	if cfg["server"] != `.\SQLEXPRESS` || cfg["database"] != "buh" {
+		t.Fatalf("observed-адрес подменён настройкой: %s", got)
+	}
+	if cfg["staging"] == nil {
+		t.Fatalf("staging из настроек потерян: %s", got)
+	}
+	if same, _ := MergeConnDB(`{"server":"s","database":"d"}`, ""); same != `{"server":"s","database":"d"}` {
+		t.Fatalf("без настроек подключение изменилось: %s", same)
+	}
+}

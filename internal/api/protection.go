@@ -33,20 +33,19 @@ func (s *Server) handleProtect(w http.ResponseWriter, r *http.Request) {
 	}
 
 	sourceID := r.PathValue("id")
-	var engine, role, status string
-	err := s.DB.QueryRowContext(r.Context(),
-		`SELECT engine, role, status FROM R_Sources WHERE native_id = ?`, sourceID).Scan(&engine, &role, &status)
-	if errors.Is(err, sql.ErrNoRows) {
-		writeError(w, http.StatusNotFound, "источник не найден")
+	source, err := s.loadSource(r.Context(), sourceID)
+	if errors.Is(err, errSourceNotFound) {
+		writeError(w, http.StatusNotFound, err.Error())
 		return
 	}
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
+	engine := source.Engine
 	// Копию под защиту берут только усыновлением (инв. 12): это решение
 	// оператора о природе базы, а не побочный эффект назначения политики.
-	if role == "COPY" || status == "PARKED" || status == "IGNORED" {
+	if source.Role == "COPY" || source.Status == "PARKED" || source.Status == "IGNORED" {
 		writeError(w, http.StatusConflict,
 			"источник распознан как копия: взять под защиту можно только решением «усыновить как форк»")
 		return
@@ -88,11 +87,11 @@ func (s *Server) handleProtect(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// Desired-состояние целиком: настройки метода остаются как были (v1.3).
 	policyID, policyVersion := body.PolicyID, body.PolicyVersion
-	if err := s.recordIntent(r, intent.EntitySourceDesired, sourceID, intent.ActionUpdate, intent.SourceDesired{
-		ActivePolicyID:      &policyID,
-		ActivePolicyVersion: &policyVersion,
-	}); err != nil {
+	desired := source.Desired
+	desired.ActivePolicyID, desired.ActivePolicyVersion = &policyID, &policyVersion
+	if err := s.recordIntent(r, intent.EntitySourceDesired, sourceID, intent.ActionUpdate, desired); err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}

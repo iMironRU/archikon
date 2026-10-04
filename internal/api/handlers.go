@@ -51,7 +51,10 @@ func (s *Server) handleUnlock(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleSources(w http.ResponseWriter, r *http.Request) {
 	query := `SELECT native_id, name, source_type, engine, role, status,
 	                 normalized_coordinate, data_category,
-	                 COALESCE(active_policy_id, ''), COALESCE(active_policy_version, 0)
+	                 COALESCE(active_policy_id, ''), COALESCE(active_policy_version, 0),
+	                 COALESCE(method_settings, ''),
+	                 EXISTS(SELECT 1 FROM S_Secrets k
+	                         WHERE k.scope = 'DB_BACKUP_USER' AND k.owner_ref = R_Sources.native_id)
 	            FROM R_Sources`
 	var args []any
 	if status := r.URL.Query().Get("status"); status != "" {
@@ -78,16 +81,26 @@ func (s *Server) handleSources(w http.ResponseWriter, r *http.Request) {
 		DataCategory  string `json:"data_category"`
 		PolicyID      string `json:"policy_id,omitempty"`
 		PolicyVersion int    `json:"policy_version,omitempty"`
+		// Настройки метода (без секретов) и факт наличия учётки бэкапа —
+		// саму учётку API не отдаёт никогда.
+		MethodSettings json.RawMessage `json:"method_settings,omitempty"`
+		HasCredentials bool            `json:"has_credentials"`
 	}
 
 	out := []source{}
 	for rows.Next() {
-		var item source
+		var (
+			item     source
+			settings string
+		)
 		if err := rows.Scan(&item.NativeID, &item.Name, &item.Type, &item.Engine,
 			&item.Role, &item.Status, &item.Coordinate, &item.DataCategory,
-			&item.PolicyID, &item.PolicyVersion); err != nil {
+			&item.PolicyID, &item.PolicyVersion, &settings, &item.HasCredentials); err != nil {
 			writeError(w, http.StatusInternalServerError, err.Error())
 			return
+		}
+		if settings != "" {
+			item.MethodSettings = json.RawMessage(settings)
 		}
 		out = append(out, item)
 	}
@@ -395,10 +408,13 @@ func (s *Server) handleRestore(w http.ResponseWriter, r *http.Request) {
 
 	// Недостающее достраиваем из того, что знает сам инстанс, — а не из
 	// догадок клиента.
-	var sourceType, sourceStatus string
+	var (
+		sourceType, sourceStatus string
+		connDB                   sql.NullString
+	)
 	err := s.DB.QueryRowContext(r.Context(),
-		`SELECT s.source_type, s.status FROM R_RecoveryPoints p
-		   JOIN R_Sources s ON s.native_id = p.source_ref WHERE p.id = ?`, body.PointID).Scan(&sourceType, &sourceStatus)
+		`SELECT s.source_type, s.status, s.connection_db FROM R_RecoveryPoints p
+		   JOIN R_Sources s ON s.native_id = p.source_ref WHERE p.id = ?`, body.PointID).Scan(&sourceType, &sourceStatus, &connDB)
 	if errors.Is(err, sql.ErrNoRows) {
 		writeError(w, http.StatusNotFound, "точка не найдена")
 		return
@@ -408,13 +424,26 @@ func (s *Server) handleRestore(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if body.TargetCoordinate == "" {
-		// У файловой базы координата — её каталог; нормализует его тот же код,
-		// что и сканер, иначе сравнение «та же координата» врало бы (инв. 11).
-		if sourceType != scan.KindFile {
+		// Координату цели нормализует тот же код, что и сканер, иначе сравнение
+		// «та же координата» врало бы (инв. 11). У файловой базы координата —
+		// её каталог; у клиент-серверной — тот же сервер СУБД, что у источника,
+		// и имя целевой базы (восстановление идёт на сервер источника).
+		switch {
+		case sourceType == scan.KindFile:
+			body.TargetCoordinate, _ = scan.NormalizePath(body.TargetDatabase)
+		case connDB.Valid:
+			var observed struct {
+				Server string `json:"server"`
+			}
+			if err := json.Unmarshal([]byte(connDB.String), &observed); err != nil || observed.Server == "" {
+				writeError(w, http.StatusBadRequest, "нужна target_coordinate: адрес СУБД источника неизвестен")
+				return
+			}
+			body.TargetCoordinate = scan.NormalizeSQL(observed.Server, body.TargetDatabase)
+		default:
 			writeError(w, http.StatusBadRequest, "нужна target_coordinate")
 			return
 		}
-		body.TargetCoordinate, _ = scan.NormalizePath(body.TargetDatabase)
 	}
 	if body.SourceStillAlive == nil {
 		// «Живой» = не поглощён (мастер §15): пропавшая и деградировавшая база
