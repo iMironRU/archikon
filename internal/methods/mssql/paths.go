@@ -6,10 +6,18 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
+
+	"github.com/archikon/archikon/internal/onec"
 )
 
 // dsn собирает строку подключения. Пароль уходит в неё значением url.Userinfo —
 // в текст ошибок и логов драйвера он не попадает.
+//
+// Адрес сервера — как его пишет 1С (`host\instance,port`, инв. 10). Драйвер
+// ждёт другое: экземпляр — путём URL (его порт он узнает у SQL Browser),
+// порт — через двоеточие. `.` и `(local)` для драйвера не адрес: это
+// localhost — и осмысленно, только когда Архикон на хосте SQL Server
+// (мастер §15, таблица алиасов).
 func dsn(cfg Config, creds Credentials) string {
 	query := url.Values{}
 	query.Set("database", cfg.Database)
@@ -19,9 +27,21 @@ func dsn(cfg Config, creds Credentials) string {
 	query.Set("encrypt", "true")
 	query.Set("trustservercertificate", "true")
 
-	u := url.URL{Scheme: "sqlserver", Host: cfg.Server, RawQuery: query.Encode()}
+	host, instance, port := onec.SplitDBServer(cfg.Server)
+	if onec.IsLoopbackHost(host) {
+		host = "localhost"
+	}
 	if cfg.Port > 0 {
-		u.Host = fmt.Sprintf("%s:%d", cfg.Server, cfg.Port)
+		port = fmt.Sprintf("%d", cfg.Port)
+	}
+
+	u := url.URL{Scheme: "sqlserver", Host: host, RawQuery: query.Encode()}
+	switch {
+	case port != "":
+		// Явный порт главнее экземпляра: к SQL Browser ходить незачем.
+		u.Host = host + ":" + port
+	case instance != "":
+		u.Path = "/" + instance
 	}
 	if creds.User != "" {
 		u.User = url.UserPassword(creds.User, creds.Password)

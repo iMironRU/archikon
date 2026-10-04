@@ -2,9 +2,12 @@ package mssql
 
 import (
 	"errors"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
+
+	mssqldrv "github.com/microsoft/go-mssqldb"
 
 	"github.com/archikon/archikon/pkg/sdk"
 )
@@ -137,8 +140,10 @@ func TestVerifyStatementUsesChecksum(t *testing.T) {
 // Соврав здесь, стратегия ломает pre-flight, а не себя.
 func TestManifestMatchesReality(t *testing.T) {
 	m := New().Manifest()
-	if m.SupportsStreaming {
-		t.Fatal("BACKUP DATABASE пишет только в файл — потока не даёт")
+	// Копию BACKUP DATABASE пишет в файл на стороне SQL Server, а из файла
+	// стратегия отдаёт её ядру потоком — второго staging у ядра не нужно.
+	if !m.SupportsStreaming {
+		t.Fatal("файл копии отдаётся ядру потоком — манифест обязан это объявить")
 	}
 	if !m.VerifyRequiresFile || !m.RestoreRequiresFile {
 		t.Fatal("RESTORE VERIFYONLY и RESTORE DATABASE читают файл, не поток")
@@ -243,11 +248,93 @@ func TestProduceRefusesStreamTarget(t *testing.T) {
 	}
 }
 
-func TestProduceRequiresStagingPaths(t *testing.T) {
-	_, err := New().Produce(t.Context(),
-		sdk.ConnectionInfo{ConnDB: `{"server":"s","database":"d"}`},
-		sdk.ProduceTarget{LocalPath: `C:\tmp\a.bin`})
-	if err == nil || !strings.Contains(err.Error(), "staging") {
-		t.Fatalf("отсутствие staging-путей не поймано: %v", err)
+func TestStagingHalfSpecifiedRejected(t *testing.T) {
+	// Наполовину заданный staging — ошибка настройки, а не повод угадывать
+	// вторую половину. До сервера при этом не ходим.
+	for _, st := range []Staging{{SQLServerPath: `D:\backup`}, {LocalPath: `\\srv\backup`}} {
+		if _, err := resolveStaging(t.Context(), nil, Config{Staging: st}); err == nil {
+			t.Fatalf("staging %+v принят", st)
+		}
+	}
+	got, err := resolveStaging(t.Context(), nil, Config{Staging: Staging{SQLServerPath: `D:\b`, LocalPath: `\\srv\b`}})
+	if err != nil || got.LocalPath != `\\srv\b` {
+		t.Fatalf("заданный оператором staging не взят как есть: %+v %v", got, err)
+	}
+}
+
+// Адрес приходит в формате 1С: `.\SQLEXPRESS`, `host,port`. Драйверу нужен
+// экземпляр путём URL и порт через двоеточие — иначе подключение не встанет.
+func TestDSNTranslatesPlatformAddress(t *testing.T) {
+	cases := []struct {
+		server string
+		port   int
+		want   string
+	}{
+		{`.\SQLEXPRESS`, 0, "sqlserver://localhost/SQLEXPRESS?"},
+		{`(local)`, 0, "sqlserver://localhost?"},
+		{`SRV-SQL\SQL2022,14330`, 0, "sqlserver://SRV-SQL:14330?"},
+		{`SRV-SQL\SQL2022`, 1500, "sqlserver://SRV-SQL:1500?"},
+		{`srv-sql`, 0, "sqlserver://srv-sql?"},
+	}
+	for _, tc := range cases {
+		got := dsn(Config{Server: tc.server, Port: tc.port, Database: "buh"}, Credentials{})
+		if !strings.HasPrefix(got, tc.want) {
+			t.Fatalf("%q (порт %d) → %s, ожидалось начало %s", tc.server, tc.port, got, tc.want)
+		}
+	}
+}
+
+// Явный staging из настроек — без похода к серверу.
+func TestArtifactDirFromExplicitStaging(t *testing.T) {
+	dir, err := New().ArtifactDir(t.Context(), sdk.ConnectionInfo{
+		ConnDB: `{"server":"srv","database":"buh","staging":{"sql_server_path":"D:\\b","local_path":"\\\\srv\\b"}}`,
+	})
+	if err != nil || dir != `\\srv\b` {
+		t.Fatalf("каталог для артефакта %q (%v)", dir, err)
+	}
+}
+
+// Рядом с оригиналом — новые файлы с именем цели; поверх существующей базы —
+// её же файлы. Иначе RESTORE упрётся в открытые .mdf оригинала.
+func TestPlanRelocations(t *testing.T) {
+	files := []backupFile{{"buh", "D"}, {"buh_log", "L"}, {"buh_extra", "D"}}
+
+	fresh := planRelocations(files, map[string]string{}, `D:\Data`, `E:\Log`, "buh_copy")
+	want := []FileRelocation{
+		{"buh", `D:\Data\buh_copy_buh.mdf`},
+		{"buh_log", `E:\Log\buh_copy_buh_log.ldf`},
+		{"buh_extra", `D:\Data\buh_copy_buh_extra.ndf`},
+	}
+	if !reflect.DeepEqual(fresh, want) {
+		t.Fatalf("раскладка новой базы:\n%v\nожидалась:\n%v", fresh, want)
+	}
+
+	existing := map[string]string{"buh": `F:\buh.mdf`, "buh_log": `F:\buh_log.ldf`}
+	over := planRelocations(files[:2], existing, `D:\Data`, `E:\Log`, "buh")
+	if over[0].TargetPath != `F:\buh.mdf` || over[1].TargetPath != `F:\buh_log.ldf` {
+		t.Fatalf("затирание разложило файлы мимо файлов цели: %v", over)
+	}
+}
+
+// «Не могу проверить» ≠ «копия битая»: нет прав или файл не виден серверу —
+// ошибка вызова; иначе неверный staging выглядел бы порчей всех копий.
+func TestVerifyErrorClassification(t *testing.T) {
+	cannotOpen := mssqldrv.Error{Number: 3013, All: []mssqldrv.Error{
+		{Number: 3201, Message: "Cannot open backup device"}, {Number: 3013},
+	}}
+	if call, _ := isCallError(cannotOpen); !call {
+		t.Fatal("недоступный серверу файл копии принят за порчу")
+	}
+	if call, _ := isCallError(mssqldrv.Error{Number: 262}); !call {
+		t.Fatal("отсутствие права CREATE DATABASE принято за порчу")
+	}
+	if call, _ := isCallError(errors.New("connection reset")); !call {
+		t.Fatal("обрыв сети принят за порчу")
+	}
+	corrupt := mssqldrv.Error{Number: 3013, All: []mssqldrv.Error{
+		{Number: 3189, Message: "Damage to the backup set was detected"}, {Number: 3013},
+	}}
+	if call, _ := isCallError(corrupt); call {
+		t.Fatal("повреждённая копия принята за сбой вызова — её никто не понизит")
 	}
 }

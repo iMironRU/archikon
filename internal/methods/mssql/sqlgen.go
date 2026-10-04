@@ -82,10 +82,19 @@ func buildVerifyStatement(path string) (string, error) {
 	return fmt.Sprintf("RESTORE VERIFYONLY FROM DISK = %s WITH CHECKSUM", quoteLiteral(path)), nil
 }
 
+// buildFileListStatement — какие файлы записаны в копии: без этого не
+// разложить их при восстановлении рядом с оригиналом.
+func buildFileListStatement(path string) (string, error) {
+	if err := checkSafe("путь к файлу копии", path); err != nil {
+		return "", err
+	}
+	return fmt.Sprintf("RESTORE FILELISTONLY FROM DISK = %s", quoteLiteral(path)), nil
+}
+
 // FileRelocation — куда положить файл базы при восстановлении на новое место.
 type FileRelocation struct {
-	LogicalName string
-	TargetPath  string
+	LogicalName string `json:"logical_name"`
+	TargetPath  string `json:"target_path"`
 }
 
 // buildRestoreStatement — одношаговое восстановление (цепочек нет, инв. 3),

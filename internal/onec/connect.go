@@ -85,6 +85,35 @@ func FileDir(connect string) (string, error) {
 	return dir, nil
 }
 
+// SplitDBServer разбирает адрес СУБД так, как его пишет 1С в реестре кластера и
+// в строке подключения: `host\instance,port`, любая часть кроме хоста может
+// отсутствовать. Префикс протокола (`tcp:`) отбрасывается.
+func SplitDBServer(server string) (host, instance, port string) {
+	server = strings.TrimSpace(server)
+	if i := strings.Index(server, ":"); i > 0 && strings.EqualFold(server[:i], "tcp") {
+		server = server[i+1:]
+	}
+	if comma := strings.LastIndex(server, ","); comma >= 0 {
+		port = strings.TrimSpace(server[comma+1:])
+		server = server[:comma]
+	}
+	if backslash := strings.Index(server, `\`); backslash >= 0 {
+		instance = strings.TrimSpace(server[backslash+1:])
+		server = server[:backslash]
+	}
+	return strings.TrimSpace(server), instance, port
+}
+
+// IsLoopbackHost — адрес, означающий «эта же машина» с точки зрения того, кто
+// его записал. `.` и `(local)` — так 1С пишет локальный SQL Server.
+func IsLoopbackHost(host string) bool {
+	switch strings.ToLower(strings.TrimSpace(host)) {
+	case ".", "localhost", "(local)", "127.0.0.1", "::1", "":
+		return true
+	}
+	return false
+}
+
 // FileConnect собирает строку подключения файловой базы так, как её пишет сама
 // платформа: `File="D:\bases\buh";`. Обратные слэши не экранируются — это не
 // строковый литерал Go.

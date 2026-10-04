@@ -3,6 +3,8 @@ package scan
 import (
 	"fmt"
 	"strings"
+
+	"github.com/archikon/archikon/internal/onec"
 )
 
 // NormalizeSQL приводит координату клиент-серверной базы к сравнимому виду.
@@ -14,10 +16,10 @@ import (
 // `(local)` локальны для хоста сервера 1С и из сегмента Архикона означают
 // другое место. Помечаем их явно, а не молча считаем адресом.
 func NormalizeSQL(server, database string) string {
-	host, instance, port := splitSQLServer(server)
+	host, instance, port := onec.SplitDBServer(server)
 
 	host = strings.ToLower(strings.TrimSpace(host))
-	if isLoopback(host) {
+	if onec.IsLoopbackHost(host) {
 		// Сохраняем как есть: подменять на имя хоста нельзя — мы не знаем,
 		// с чьей точки зрения эта «локальность» записана.
 		host = "localhost"
@@ -37,31 +39,8 @@ func NormalizeSQL(server, database string) string {
 // Такую координату нельзя использовать для подключения из другого сегмента,
 // и оператору об этом надо сказать, а не подставлять что-то наугад.
 func IsAmbiguousHost(server string) bool {
-	host, _, _ := splitSQLServer(server)
-	return isLoopback(strings.ToLower(strings.TrimSpace(host)))
-}
-
-func isLoopback(host string) bool {
-	switch host {
-	case ".", "localhost", "(local)", "127.0.0.1", "::1", "":
-		return true
-	}
-	return false
-}
-
-// splitSQLServer разбирает `host\instance,port` — так адрес пишет сама 1С.
-func splitSQLServer(server string) (host, instance, port string) {
-	server = strings.TrimSpace(server)
-
-	if comma := strings.LastIndex(server, ","); comma >= 0 {
-		port = strings.TrimSpace(server[comma+1:])
-		server = server[:comma]
-	}
-	if backslash := strings.Index(server, "\\"); backslash >= 0 {
-		instance = strings.TrimSpace(server[backslash+1:])
-		server = server[:backslash]
-	}
-	return strings.TrimSpace(server), instance, port
+	host, _, _ := onec.SplitDBServer(server)
+	return onec.IsLoopbackHost(host)
 }
 
 // NormalizePath приводит путь к файловой базе к сравнимому виду.

@@ -41,6 +41,31 @@ func TestBrokenConnectStringRejected(t *testing.T) {
 	}
 }
 
+func TestSplitDBServerAsPlatformWritesIt(t *testing.T) {
+	cases := []struct{ in, host, instance, port string }{
+		{`.\SQLEXPRESS`, ".", "SQLEXPRESS", ""},
+		{`SRV-SQL\SQL2022,1433`, "SRV-SQL", "SQL2022", "1433"},
+		{`srv-sql,14330`, "srv-sql", "", "14330"},
+		{`tcp:srv-sql,1433`, "srv-sql", "", "1433"},
+		{` localhost `, "localhost", "", ""},
+		{`(local)`, "(local)", "", ""},
+	}
+	for _, tc := range cases {
+		host, instance, port := SplitDBServer(tc.in)
+		if host != tc.host || instance != tc.instance || port != tc.port {
+			t.Fatalf("%q → %q %q %q, ожидалось %q %q %q", tc.in, host, instance, port, tc.host, tc.instance, tc.port)
+		}
+	}
+	for _, local := range []string{".", "(local)", "LOCALHOST", "127.0.0.1"} {
+		if !IsLoopbackHost(local) {
+			t.Fatalf("%q не признан локальным", local)
+		}
+	}
+	if IsLoopbackHost("srv-sql") {
+		t.Fatal("сетевое имя признано локальным")
+	}
+}
+
 // Писатель и читатель формата обязаны сходиться: сканер пишет, стратегия читает.
 func TestFileConnectRoundTrip(t *testing.T) {
 	for _, dir := range []string{`C:\Users\mal\Documents\1C\DemoTrd`, `\\fs\share\"странно"`, `D:\a;b`} {

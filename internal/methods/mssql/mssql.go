@@ -10,6 +10,8 @@
 // пишет файл на машине SQL Server, а не там, где работает Архикон. В двухзвенке
 // это разные хосты (мастер §14). Поэтому стратегии нужны два взгляда на одно
 // место: путь, каким его видит SQL Server, и путь, каким его видит Архикон.
+// Когда SQL Server на той же машине, это один каталог — каталог бэкапов
+// экземпляра (staging.go).
 package mssql
 
 import (
@@ -32,22 +34,24 @@ import (
 //
 // Локально: SQL Server пишет в `D:\backup`, Архикон читает `\\SRV-SQL\backup`.
 // Если пути совпадают (Архикон стоит на том же хосте), достаточно заполнить оба
-// одинаково.
+// одинаково — или не заполнять вовсе: тогда берётся каталог бэкапов экземпляра.
 type Staging struct {
 	SQLServerPath string `json:"sql_server_path"` // куда пишет BACKUP DATABASE
 	LocalPath     string `json:"local_path"`      // где этот же файл читает Архикон
 }
 
-// Config — то, что ядро кладёт в ConnectionInfo.ConnDB.
-// Секретов здесь нет: логин и пароль приходят отдельно, в Creds.
+// Config — то, что ядро кладёт в ConnectionInfo.ConnDB: адрес сервера и имя
+// базы (observed, от 1С, инв. 10) вместе с настройками метода, которые задал
+// оператор (staging, сжатие, перемещения). Секретов здесь нет: логин и пароль
+// приходят отдельно, в Creds.
 type Config struct {
-	Server      string  `json:"server"`
+	Server      string  `json:"server"` // как пишет 1С: host\instance,port
 	Port        int     `json:"port"`
 	Database    string  `json:"database"`
 	Staging     Staging `json:"staging"`
 	Compression bool    `json:"compression"`
-	// Relocations — куда положить файлы базы при восстановлении. Нужны, когда
-	// цель живёт рядом с оригиналом: пути файлов обязаны разойтись.
+	// Relocations — куда положить файлы базы при восстановлении. Не заданы —
+	// раскладку строит planRelocations.
 	Relocations []FileRelocation `json:"relocations,omitempty"`
 	// TODO(открытый вопрос, мастер §15): таблица алиасов СУБД. 1С отдаёт
 	// `.\SQLEXPRESS` и NetBIOS-имена, не резолвящиеся из сегмента Архикона;
@@ -64,7 +68,10 @@ type Credentials struct {
 // Strategy — реализация контракта метода.
 type Strategy struct{}
 
-var _ sdk.MethodStrategy = (*Strategy)(nil)
+var (
+	_ sdk.MethodStrategy = (*Strategy)(nil)
+	_ sdk.ArtifactPlacer = (*Strategy)(nil)
+)
 
 func New() *Strategy { return &Strategy{} }
 
@@ -72,9 +79,10 @@ func (s *Strategy) Manifest() sdk.MethodManifest {
 	return sdk.MethodManifest{
 		ClassType:        sdk.ClassPhysical,
 		ConsistencyLevel: sdk.ConsistencyApplication,
-		// BACKUP DATABASE умеет писать только в файл или VDI-устройство;
-		// потока наружу не даёт. Ядро будет стейджить.
-		SupportsStreaming:     false,
+		// BACKUP DATABASE пишет файл на стороне SQL Server; из этого файла
+		// стратегия отдаёт копию ядру потоком — второй копии в staging ядра не
+		// нужно (мастер §8.1: поток ✔).
+		SupportsStreaming:     true,
 		Platform:              sdk.PlatformAny,
 		ProvidesLineage:       true, // family_guid
 		ProvidesRestoreSignal: true, // msdb.dbo.restorehistory
@@ -90,6 +98,14 @@ func (s *Strategy) Probe(ctx context.Context, conn sdk.ConnectionInfo) (sdk.Prob
 	cfg, err := parseConfig(conn)
 	if err != nil {
 		return sdk.ProbeResult{}, err
+	}
+	if len(conn.Creds) == 0 {
+		// Без учётки задача упадёт на входе; сказать об этом заранее и
+		// по-человечески дешевле, чем ждать «login failed».
+		return sdk.ProbeResult{
+			Status:  sdk.ProbeDegraded,
+			Reasons: []string{"не задана учётка бэкапа СУБД: отдельный логин с правом BACKUP DATABASE (мастер §14)"},
+		}, nil
 	}
 	db, err := open(ctx, cfg, conn.Creds)
 	if err != nil {
@@ -134,6 +150,13 @@ func (s *Strategy) Probe(ctx context.Context, conn sdk.ConnectionInfo) (sdk.Prob
 		reasons = append(reasons, "у учётной записи нет права BACKUP DATABASE")
 	}
 
+	// Куда ляжет копия и увидит ли её Архикон — тоже до BACKUP, а не после.
+	if staging, err := resolveStaging(ctx, db, cfg); err != nil {
+		reasons = append(reasons, err.Error())
+	} else if err := checkStagingVisible(staging); err != nil {
+		reasons = append(reasons, err.Error())
+	}
+
 	if len(reasons) > 0 {
 		return sdk.ProbeResult{Status: sdk.ProbeDegraded, Reasons: reasons}, nil
 	}
@@ -164,39 +187,38 @@ func (s *Strategy) Estimate(ctx context.Context, conn sdk.ConnectionInfo) (sdk.E
 		return sdk.EstimateSize{}, fmt.Errorf("база %s не видна в sys.master_files", cfg.Database)
 	}
 
-	// size в sys.master_files — страницы по 8 КБ.
+	// size в sys.master_files — страницы по 8 КБ. Копия сначала ложится на
+	// диск SQL Server, потом уезжает в назначение: место нужно в обоих местах.
 	bytes := pages.Int64 * 8192
-	// Копия сначала ложится на диск SQL Server, потом уезжает в назначение:
-	// место нужно в обоих местах.
 	return sdk.EstimateSize{StagingBytes: bytes, FinalBytes: bytes}, nil
 }
 
-// Produce снимает копию и отдаёт её ядру по пути, который ядро же и назвало.
-// Потока стратегия не даёт (см. манифест), поэтому target.Writer не используется.
+// Produce снимает копию в staging SQL Server и отдаёт её ядру: потоком, если
+// ядро дало Writer, или файлом по его пути.
 func (s *Strategy) Produce(
 	ctx context.Context, conn sdk.ConnectionInfo, target sdk.ProduceTarget,
 ) (sdk.ProduceResult, error) {
-	if target.LocalPath == "" {
-		return sdk.ProduceResult{}, errors.New("mssql_native не умеет писать в поток: ядро обязано дать путь")
+	if (target.Writer == nil) == (target.LocalPath == "") {
+		return sdk.ProduceResult{}, errors.New("ядро обязано дать ровно одно: поток или путь")
 	}
 	cfg, err := parseConfig(conn)
 	if err != nil {
 		return sdk.ProduceResult{}, err
 	}
-	if cfg.Staging.SQLServerPath == "" || cfg.Staging.LocalPath == "" {
-		return sdk.ProduceResult{}, errors.New(
-			"не заданы пути staging: BACKUP DATABASE пишет на хосте SQL Server, Архикон читает файл оттуда")
-	}
-
 	db, err := open(ctx, cfg, conn.Creds)
 	if err != nil {
 		return sdk.ProduceResult{}, err
 	}
 	defer func() { _ = db.Close() }()
 
+	staging, err := resolveStaging(ctx, db, cfg)
+	if err != nil {
+		return sdk.ProduceResult{}, err
+	}
+
 	name := stagingFileName(cfg.Database, time.Now())
-	sqlSidePath := joinSQLPath(cfg.Staging.SQLServerPath, name)
-	localSidePath := filepath.Join(cfg.Staging.LocalPath, name)
+	sqlSidePath := joinSQLPath(staging.SQLServerPath, name)
+	localSidePath := filepath.Join(staging.LocalPath, name)
 
 	stmt, err := buildBackupStatement(cfg.Database, sqlSidePath, cfg.Compression)
 	if err != nil {
@@ -205,21 +227,55 @@ func (s *Strategy) Produce(
 	if _, err := db.ExecContext(ctx, stmt); err != nil {
 		return sdk.ProduceResult{}, fmt.Errorf("снять копию базы %s: %w", cfg.Database, err)
 	}
-	// Файл на стороне SQL Server — временный: он уже не нужен, как только
-	// уехал в назначение. Cleanup ядро зовёт всегда (инв. 23), но здесь
-	// убираем и сами — по успешному пути это дешевле.
+	// Файл на стороне SQL Server — временный: он не нужен, как только уехал в
+	// назначение. Убираем и на успехе, и на сбое передачи (инв. 23).
 	defer func() { _ = os.Remove(localSidePath) }()
 
-	written, err := copyFile(localSidePath, target.LocalPath)
+	src, err := os.Open(localSidePath)
+	if err != nil {
+		return sdk.ProduceResult{}, fmt.Errorf("прочитать копию %s (виден ли staging SQL Server из Архикона?): %w", localSidePath, err)
+	}
+	defer func() { _ = src.Close() }()
+
+	if target.Writer != nil {
+		written, err := io.Copy(target.Writer, src)
+		if err != nil {
+			return sdk.ProduceResult{}, fmt.Errorf("передать копию базы %s: %w", cfg.Database, err)
+		}
+		return sdk.ProduceResult{BytesWritten: written}, nil
+	}
+	written, err := copyTo(src, target.LocalPath)
 	if err != nil {
 		return sdk.ProduceResult{}, err
 	}
 	return sdk.ProduceResult{BytesWritten: written}, nil
 }
 
-// ValidateRestorability — deep-проверка силами SQL Server.
-// Артефакт должен лежать там, где сервер его увидит: ядро стейджит файл
-// (VerifyRequiresFile), но положить его обязано в staging-каталог сервера.
+// ArtifactDir — куда ядру положить копию для проверки и восстановления: в
+// staging, который видит SQL Server. Иначе RESTORE VERIFYONLY упрётся в путь,
+// существующий только на машине Архикона.
+func (s *Strategy) ArtifactDir(ctx context.Context, conn sdk.ConnectionInfo) (string, error) {
+	cfg, err := parseConfig(conn)
+	if err != nil {
+		return "", err
+	}
+	if cfg.Staging.LocalPath != "" && cfg.Staging.SQLServerPath != "" {
+		return cfg.Staging.LocalPath, nil
+	}
+	db, err := open(ctx, cfg, conn.Creds)
+	if err != nil {
+		return "", err
+	}
+	defer func() { _ = db.Close() }()
+	staging, err := resolveStaging(ctx, db, cfg)
+	if err != nil {
+		return "", err
+	}
+	return staging.LocalPath, nil
+}
+
+// ValidateRestorability — deep-проверка силами SQL Server. Артефакт ядро кладёт
+// в каталог, названный ArtifactDir, — его SQL Server видит.
 func (s *Strategy) ValidateRestorability(
 	ctx context.Context, conn sdk.ConnectionInfo, artifact sdk.ArtifactSource,
 ) (bool, error) {
@@ -236,13 +292,22 @@ func (s *Strategy) ValidateRestorability(
 	}
 	defer func() { _ = db.Close() }()
 
-	stmt, err := buildVerifyStatement(sqlSideOf(cfg.Staging, artifact.LocalPath))
+	staging, err := resolveStaging(ctx, db, cfg)
+	if err != nil {
+		return false, err
+	}
+	stmt, err := buildVerifyStatement(sqlSideOf(staging, artifact.LocalPath))
 	if err != nil {
 		return false, err
 	}
 	if _, err := db.ExecContext(ctx, stmt); err != nil {
-		// Провал проверки — не сбой вызова, а ответ «эта копия не восстановима».
-		// Ядро переведёт точку в не_подтверждена и поднимет алерт (инв. 21).
+		// Нет прав, файл не виден серверу, нет связи — проверить не смогли,
+		// это ошибка вызова, а не приговор копии.
+		if call, reason := isCallError(err); call {
+			return false, fmt.Errorf("проверить копию не удалось (%s): %w", reason, err)
+		}
+		// Остальное — ответ «эта копия не восстановима»: ядро переведёт точку
+		// в не_подтверждена и поднимет алерт (инв. 21).
 		return false, nil
 	}
 	return true, nil
@@ -251,15 +316,15 @@ func (s *Strategy) ValidateRestorability(
 // Restore восстанавливает копию в целевую базу и возвращает сырьё для
 // классификации. Тип события (откат / форк / overwrite) определяет ядро
 // (инв. 19): стратегия не знает, сама ли система эту копию снимала.
-//
-// Перекладку файлов базы (MOVE) задаёт конфигурация цели: при восстановлении
-// рядом с оригиналом пути обязаны разойтись, иначе SQL Server откажет.
 func (s *Strategy) Restore(
 	ctx context.Context, conn sdk.ConnectionInfo, artifact sdk.ArtifactSource,
 	targetDatabase string, mode string,
 ) (sdk.RestoreEvidence, error) {
 	if artifact.LocalPath == "" {
 		return sdk.RestoreEvidence{}, errors.New("RESTORE DATABASE читает файл: ядро обязано сматериализовать артефакт")
+	}
+	if mode != sdk.ModeSafeNewInstance && mode != sdk.ModeDestructiveOverwrite {
+		return sdk.RestoreEvidence{}, fmt.Errorf("неизвестный режим восстановления %q", mode)
 	}
 	cfg, err := parseConfig(conn)
 	if err != nil {
@@ -271,9 +336,37 @@ func (s *Strategy) Restore(
 	}
 	defer func() { _ = db.Close() }()
 
-	stmt, err := buildRestoreStatement(
-		targetDatabase, sqlSideOf(cfg.Staging, artifact.LocalPath),
-		mode == sdk.ModeDestructiveOverwrite, cfg.Relocations)
+	staging, err := resolveStaging(ctx, db, cfg)
+	if err != nil {
+		return sdk.RestoreEvidence{}, err
+	}
+	sqlSidePath := sqlSideOf(staging, artifact.LocalPath)
+
+	destructive := mode == sdk.ModeDestructiveOverwrite
+	if !destructive {
+		// Безопасный режим: на месте цели ничего быть не должно. Проверяем
+		// сами — внятнее, чем разбирать отказ RESTORE.
+		var exists int
+		if err := db.QueryRowContext(ctx,
+			`SELECT COUNT(*) FROM sys.databases WHERE name = @p1`, targetDatabase).Scan(&exists); err != nil {
+			return sdk.RestoreEvidence{}, fmt.Errorf("проверить базу %s: %w", targetDatabase, err)
+		}
+		if exists > 0 {
+			return sdk.RestoreEvidence{}, fmt.Errorf(
+				"база %s на сервере уже есть: затирание требует режима DESTRUCTIVE_OVERWRITE", targetDatabase)
+		}
+	}
+
+	moves := cfg.Relocations
+	if len(moves) == 0 {
+		files, targetFiles, dataDir, logDir, err := readRelocationFacts(ctx, db, sqlSidePath, targetDatabase)
+		if err != nil {
+			return sdk.RestoreEvidence{}, err
+		}
+		moves = planRelocations(files, targetFiles, dataDir, logDir, targetDatabase)
+	}
+
+	stmt, err := buildRestoreStatement(targetDatabase, sqlSidePath, destructive, moves)
 	if err != nil {
 		return sdk.RestoreEvidence{}, err
 	}
@@ -413,13 +506,7 @@ func coordinate(cfg Config, database string) string {
 	return fmt.Sprintf("%s/%s", cfg.Server, database)
 }
 
-func copyFile(from, to string) (int64, error) {
-	src, err := os.Open(from)
-	if err != nil {
-		return 0, fmt.Errorf("прочитать копию %s (виден ли каталог SQL Server из Архикона?): %w", from, err)
-	}
-	defer func() { _ = src.Close() }()
-
+func copyTo(src io.Reader, to string) (int64, error) {
 	dst, err := os.OpenFile(to, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0o640)
 	if err != nil {
 		return 0, fmt.Errorf("создать %s: %w", to, err)
