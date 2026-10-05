@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"sync"
 
 	"golang.org/x/crypto/scrypt"
 )
@@ -54,6 +55,9 @@ type Keyring struct {
 	kek       []byte
 	kekSalt   []byte
 	kekParams KDFParams
+	// kekMu — KEK меняется на ходу сменой passphrase, а самобэкап читает его
+	// из своей горутины (v1.11).
+	kekMu sync.RWMutex
 }
 
 // Initialize создаёт первый мастер-ключ инстанса.
@@ -143,25 +147,159 @@ func Unlock(ctx context.Context, db *sql.DB, passphrase string) (*Keyring, error
 // CurrentFingerprint — отпечаток мастер-ключа, которым заворачиваются новые DEK.
 func (k *Keyring) CurrentFingerprint() string { return k.current }
 
-// SealUnderKEK шифрует поток под KEK текущего мастера — для самобэкапа.
+// KEKSnapshot — KEK текущего мастера вместе с тем, из чего он выведен.
 //
-// Именно под KEK, а не под мастер-ключом: мастер-ключ лежит завёрнутым внутри
-// самобэкапа, и разворачивать им же самобэкап нельзя (круг). KEK выводится из
-// passphrase и соли; соль отдаёт DerivationInfo в читаемый спутник, и при DR
-// KEK выводится заново из passphrase — без всякой зависимости от содержимого
-// зашифрованного дампа.
-func (k *Keyring) SealUnderKEK(w io.Writer) (io.WriteCloser, error) {
-	if k == nil || k.kek == nil {
-		return nil, ErrLocked
-	}
-	return SealWriter(w, k.kek)
+// Самобэкап шифруется под KEK, а не под мастер-ключом: мастер-ключ лежит
+// завёрнутым внутри самобэкапа, и разворачивать им же самобэкап нельзя (круг).
+// Соль и параметры кладутся в читаемый спутник, и при DR KEK выводится заново
+// из passphrase.
+//
+// Всё одним срезом (v1.11): шифр и спутник, взятые разными вызовами, смена
+// passphrase между ними развела бы — архив не открылся бы никакой фразой.
+type KEKSnapshot struct {
+	Key      []byte
+	Salt     []byte
+	Params   KDFParams
+	MasterFP string
 }
 
-// DerivationInfo — соль и параметры вывода KEK текущего мастера.
-// Не секрет: соль и параметры KDF раскрывать безопасно, они лишь привязывают
-// вывод ключа к конкретному инстансу. Кладутся в спутник самобэкапа.
-func (k *Keyring) DerivationInfo() (salt []byte, params KDFParams) {
-	return k.kekSalt, k.kekParams
+// Seal шифрует поток под этим KEK.
+func (s KEKSnapshot) Seal(w io.Writer) (io.WriteCloser, error) {
+	if s.Key == nil {
+		return nil, ErrLocked
+	}
+	return SealWriter(w, s.Key)
+}
+
+// KEK — срез KEK текущего мастера для самобэкапа. Соль и параметры KDF не
+// секрет: они лишь привязывают вывод ключа к инстансу.
+func (k *Keyring) KEK() (KEKSnapshot, error) {
+	if k == nil {
+		return KEKSnapshot{}, ErrLocked
+	}
+	k.kekMu.RLock()
+	defer k.kekMu.RUnlock()
+	if k.kek == nil {
+		return KEKSnapshot{}, ErrLocked
+	}
+	return KEKSnapshot{
+		Key:      append([]byte(nil), k.kek...),
+		Salt:     append([]byte(nil), k.kekSalt...),
+		Params:   k.kekParams,
+		MasterFP: k.current,
+	}, nil
+}
+
+// ChangePassphrase перезаворачивает все мастер-ключи под KEK новой фразы
+// (v1.11).
+//
+// Не ротация мастера: Unlock разворачивает все мастер-ключи одной фразой, и
+// новый ключ под новой фразой рядом со старыми под старой не дал бы инстансу
+// подняться. Меняется только обёртка мастер-ключей; DEK'и, секреты и
+// артефакты остаются как были.
+//
+// Текущая фраза обязательна: токена оператора мало, чтобы сменить то, чем
+// открываются все копии. Всё одной транзакцией — половина ключей под новой
+// фразой, половина под старой была бы тем же неподнимаемым инстансом.
+func (k *Keyring) ChangePassphrase(ctx context.Context, current, next string, params KDFParams) error {
+	if k == nil || len(k.masters) == 0 {
+		return ErrLocked
+	}
+	if params == (KDFParams{}) {
+		params = DefaultKDF
+	}
+
+	tx, err := k.db.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("начать транзакцию смены passphrase: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	rows, err := tx.QueryContext(ctx, `SELECT fingerprint, wrapped_key, kdf_salt, kdf_params FROM S_MasterKeys`)
+	if err != nil {
+		return fmt.Errorf("прочитать мастер-ключи: %w", err)
+	}
+	type stored struct {
+		fingerprint string
+		wrapped     []byte
+		salt        []byte
+		params      KDFParams
+	}
+	var keys []stored
+	for rows.Next() {
+		var (
+			s         stored
+			rawParams string
+		)
+		if err := rows.Scan(&s.fingerprint, &s.wrapped, &s.salt, &rawParams); err != nil {
+			_ = rows.Close()
+			return fmt.Errorf("разобрать мастер-ключ: %w", err)
+		}
+		if err := json.Unmarshal([]byte(rawParams), &s.params); err != nil {
+			_ = rows.Close()
+			return fmt.Errorf("разобрать параметры KDF ключа %s: %w", s.fingerprint, err)
+		}
+		keys = append(keys, s)
+	}
+	_ = rows.Close()
+	if err := rows.Err(); err != nil {
+		return fmt.Errorf("прочитать мастер-ключи: %w", err)
+	}
+
+	// Проверка текущей фразы — тем же способом, что Unlock: она верна, только
+	// если разворачивает каждый ключ.
+	for _, s := range keys {
+		kek, err := deriveKEK(current, s.salt, s.params)
+		if err != nil {
+			return err
+		}
+		if _, err := unwrap(kek, s.wrapped); err != nil {
+			return ErrWrongPassphrase
+		}
+	}
+
+	rawParams, err := json.Marshal(params)
+	if err != nil {
+		return fmt.Errorf("сериализовать параметры KDF: %w", err)
+	}
+	var currentKEK, currentSalt []byte
+	for _, s := range keys {
+		master, ok := k.masters[s.fingerprint]
+		if !ok {
+			return fmt.Errorf("мастер-ключ %s есть на диске, но не развёрнут", s.fingerprint)
+		}
+		salt := make([]byte, 16)
+		if _, err := rand.Read(salt); err != nil {
+			return fmt.Errorf("сгенерировать соль: %w", err)
+		}
+		kek, err := deriveKEK(next, salt, params)
+		if err != nil {
+			return err
+		}
+		wrapped, err := wrap(kek, master)
+		if err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx,
+			`UPDATE S_MasterKeys SET wrapped_key = ?, kdf_salt = ?, kdf_params = ? WHERE fingerprint = ?`,
+			wrapped, salt, string(rawParams), s.fingerprint); err != nil {
+			return fmt.Errorf("перезавернуть мастер-ключ %s: %w", s.fingerprint, err)
+		}
+		if s.fingerprint == k.current {
+			currentKEK, currentSalt = kek, salt
+		}
+	}
+	if currentKEK == nil {
+		return errors.New("текущий мастер-ключ не найден на диске")
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("зафиксировать смену passphrase: %w", err)
+	}
+
+	k.kekMu.Lock()
+	k.kek, k.kekSalt, k.kekParams = currentKEK, currentSalt, params
+	k.kekMu.Unlock()
+	return nil
 }
 
 // OpenUnderPassphrase расшифровывает самобэкап при DR.
@@ -281,7 +419,9 @@ func (k *Keyring) RotateMaster(ctx context.Context, passphrase string, params KD
 	previous := k.current
 	k.current = fingerprint
 	// Самобэкап шифруется под KEK текущего мастера — после ротации это новый KEK.
+	k.kekMu.Lock()
 	k.kek, k.kekSalt, k.kekParams = kek, salt, used
+	k.kekMu.Unlock()
 
 	// Текущим уже стал новый ключ, и это правильно: новые точки и секреты
 	// должны заворачиваться им. Недоперезавёрнутое остаётся на прежнем мастере —

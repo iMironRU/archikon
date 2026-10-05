@@ -6,8 +6,11 @@ import (
 	"log"
 	"net/http"
 	"strings"
+	"sync"
+	"time"
 
 	"github.com/archikon/archikon/internal/core"
+	"github.com/archikon/archikon/internal/crypto"
 	"github.com/archikon/archikon/internal/runtime"
 )
 
@@ -29,6 +32,13 @@ type Server struct {
 	// Jobs — задачи по требованию: «снять сейчас», «проверить сейчас» (v1.9).
 	Jobs Jobs
 
+	// SelfBackup — исполнитель самобэкапа: статус и «сделать сейчас» (v1.11).
+	SelfBackup SelfBackup
+
+	// KDF — параметры вывода KEK при смене passphrase. Пусто — боевые
+	// (crypto.DefaultKDF); тесты ставят дешёвые.
+	KDF crypto.KDFParams
+
 	// Tokens — токен → роль. Заводятся снаружи (конфиг инстанса).
 	Tokens map[string]string
 
@@ -37,6 +47,10 @@ type Server struct {
 
 	// Log — куда писать отказы авторизации; аудит пишется на исполнителе (инв. 29).
 	Log *log.Logger
+
+	// Когда токену последний раз отмечали last_used_at (v1.11).
+	tokenMu sync.Mutex
+	touched map[string]time.Time
 }
 
 // Handler собирает маршруты.
@@ -77,6 +91,14 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/v1/tasks", s.handleTasks)
 	mux.HandleFunc("POST /api/v1/restores", s.handleRestore)
 	mux.HandleFunc("GET /api/v1/alerts", s.handleAlerts)
+
+	mux.HandleFunc("GET /api/v1/settings/selfbackup", s.handleSelfBackupStatus)
+	mux.HandleFunc("PUT /api/v1/settings/selfbackup", s.handleSelfBackupSettings)
+	mux.HandleFunc("POST /api/v1/settings/selfbackup/run", s.handleSelfBackupRun)
+	mux.HandleFunc("PUT /api/v1/instance/passphrase", s.handlePassphrase)
+	mux.HandleFunc("GET /api/v1/tokens", s.handleTokens)
+	mux.HandleFunc("POST /api/v1/tokens", s.handleCreateToken)
+	mux.HandleFunc("DELETE /api/v1/tokens/{id}", s.handleRevokeToken)
 
 	apiHandler := s.authenticate(s.gate(mux))
 
@@ -134,19 +156,29 @@ func (s *Server) authenticate(next http.Handler) http.Handler {
 			return
 		}
 
+		// Токен — из окружения или выпущенный оператором (v1.11).
 		token := strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")
-		role, ok := s.Tokens[token]
-		if token == "" || !ok {
+		if token == "" {
 			writeError(w, http.StatusUnauthorized, "нужен токен доступа")
 			return
 		}
+		identity, ok, err := s.resolveToken(r.Context(), token)
+		if err != nil {
+			writeError(w, http.StatusInternalServerError, err.Error())
+			return
+		}
+		if !ok {
+			writeError(w, http.StatusUnauthorized, "нужен токен доступа")
+			return
+		}
+		role := identity.Role
 		if r.Method != http.MethodGet && role != RoleOperator {
 			s.logf("отказ: роль %s пыталась выполнить %s %s", role, r.Method, r.URL.Path)
 			writeError(w, http.StatusForbidden, "роль "+role+" не может изменять состояние")
 			return
 		}
 
-		next.ServeHTTP(w, r.WithContext(withRole(r.Context(), role)))
+		next.ServeHTTP(w, r.WithContext(withToken(withRole(r.Context(), role), identity.ID)))
 	})
 }
 

@@ -23,6 +23,8 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"sort"
+	"strings"
 	"time"
 
 	"github.com/archikon/archikon/internal/crypto"
@@ -52,11 +54,10 @@ type Snapshotter interface {
 	SnapshotInto(ctx context.Context, path string) error
 }
 
-// KEKSealer — то, что самобэкапу нужно от связки ключей.
+// KEKSealer — то, что самобэкапу нужно от связки ключей: срез KEK, которым
+// шифруется архив и который описывает спутник (v1.11).
 type KEKSealer interface {
-	SealUnderKEK(w io.Writer) (io.WriteCloser, error)
-	DerivationInfo() (salt []byte, params crypto.KDFParams)
-	CurrentFingerprint() string
+	KEK() (crypto.KEKSnapshot, error)
 }
 
 // Deps — зависимости создания самобэкапа.
@@ -86,19 +87,24 @@ func Create(ctx context.Context, deps Deps, now time.Time) (string, error) {
 	// аварийном пути: незашифрованному дампу не место на диске.
 	defer func() { _ = os.Remove(snapshotPath) }()
 
+	// Шифр и спутник — из одного среза KEK: смена passphrase посреди
+	// самобэкапа иначе развела бы их, и архив не открылся бы никакой фразой.
+	kek, err := deps.Keyring.KEK()
+	if err != nil {
+		return "", err
+	}
 	key := naming.SelfBackupKey(now)
-	size, sum, err := encryptAndPut(ctx, deps, snapshotPath, key)
+	size, sum, err := encryptAndPut(ctx, deps, kek, snapshotPath, key)
 	if err != nil {
 		return "", err
 	}
 
-	salt, params := deps.Keyring.DerivationInfo()
 	meta := Meta{
 		ArchikonVersion: 1,
 		CreatedAt:       now.UTC(),
-		MasterFP:        deps.Keyring.CurrentFingerprint(),
-		KDFSaltHex:      hex.EncodeToString(salt),
-		KDFParams:       params,
+		MasterFP:        kek.MasterFP,
+		KDFSaltHex:      hex.EncodeToString(kek.Salt),
+		KDFParams:       kek.Params,
 		SizeBytes:       size,
 		SHA256:          sum,
 	}
@@ -112,7 +118,7 @@ func Create(ctx context.Context, deps Deps, now time.Time) (string, error) {
 	return key, nil
 }
 
-func encryptAndPut(ctx context.Context, deps Deps, snapshotPath, key string) (int64, string, error) {
+func encryptAndPut(ctx context.Context, deps Deps, kek crypto.KEKSnapshot, snapshotPath, key string) (int64, string, error) {
 	snapshot, err := os.Open(snapshotPath)
 	if err != nil {
 		return 0, "", fmt.Errorf("открыть снимок состояния: %w", err)
@@ -123,7 +129,7 @@ func encryptAndPut(ctx context.Context, deps Deps, snapshotPath, key string) (in
 	hasher := sha256.New()
 
 	go func() {
-		sealed, err := deps.Keyring.SealUnderKEK(io.MultiWriter(pw, hasher))
+		sealed, err := kek.Seal(io.MultiWriter(pw, hasher))
 		if err != nil {
 			_ = pw.CloseWithError(err)
 			return
@@ -155,6 +161,44 @@ type Available struct {
 // List перечисляет самобэкапы в назначении. Показываем только те, у кого есть
 // спутник: без него архив недописан (инв. 4), и предлагать его для DR — значит
 // звать восстановиться из обрубка.
+// ListNewest — не больше n самых свежих самобэкапов, новые первыми.
+//
+// Для экрана настроек: List читает спутник каждого архива, а за год
+// ежедневных это сотни запросов к назначению. Ключ несёт время в формате
+// фиксированной ширины (naming.SelfBackupKey), поэтому свежие — последние по
+// имени, и спутники читаются только у них.
+func ListNewest(ctx context.Context, storage sdk.StoragePlugin, creds []byte, n int) ([]Available, error) {
+	keys, err := storage.List(ctx, naming.SelfPrefix, creds)
+	if err != nil {
+		return nil, fmt.Errorf("перечислить самобэкапы: %w", err)
+	}
+	metas := map[string]bool{}
+	for _, key := range keys {
+		if strings.HasSuffix(key, MetaExt) {
+			metas[strings.TrimSuffix(key, MetaExt)] = true
+		}
+	}
+	sort.Sort(sort.Reverse(sort.StringSlice(keys)))
+
+	var out []Available
+	for _, key := range keys {
+		if len(out) >= n {
+			break
+		}
+		if !metas[key] {
+			continue
+		}
+		meta, err := fetchMeta(ctx, storage, key+MetaExt, creds)
+		if err != nil {
+			continue
+		}
+		out = append(out, Available{
+			Key: key, CreatedAt: meta.CreatedAt, SizeBytes: meta.SizeBytes, MasterFP: meta.MasterFP,
+		})
+	}
+	return out, nil
+}
+
 func List(ctx context.Context, storage sdk.StoragePlugin, creds []byte) ([]Available, error) {
 	keys, err := storage.List(ctx, naming.SelfPrefix, creds)
 	if err != nil {

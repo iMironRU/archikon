@@ -66,8 +66,8 @@ main {
   background: none;
   border: none;
   color: var(--muted);
-  padding: 12px 4px;
-  font-size: 13px;
+  padding: 12px 2px;
+  font-size: 12px; /* шесть вкладок на ширине телефона */
   cursor: pointer;
 }
 #tabbar button.active { color: var(--accent); font-weight: 600; }

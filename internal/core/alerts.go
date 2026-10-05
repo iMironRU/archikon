@@ -21,6 +21,9 @@ const (
 	AlertRotationDone     = "ROTATION_DONE"
 	AlertLowSpace         = "LOW_SPACE"
 	AlertIntegrityFailed  = "INTEGRITY_FAILED"
+	// AlertSelfBackupFailed — самобэкап не отработал: без него DR невозможен,
+	// чинить первым (мастер §11.1, v1.11).
+	AlertSelfBackupFailed = "SELFBACKUP_FAILED"
 	// Governance: полная копия оказалась там, где её раньше не было, либо
 	// законное, но необратимое действие над чужими данными (§11.2).
 	AlertDestructiveRestore = "DESTRUCTIVE_RESTORE_DONE"

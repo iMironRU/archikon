@@ -3,7 +3,8 @@
 // Поднимает состояние, разворачивает ключи по passphrase, периодически сканирует
 // и распознаёт базы, крутит тик планировщика (снять что положено, вычистить что
 // истекло, пожаловаться на то, чего нет), делает самобэкап по расписанию и
-// держит локальный API с PWA. Чистый бинарь без passphrase встаёт в RECOVERY.
+// держит локальный API с PWA. Чистый бинарь без passphrase встаёт в RECOVERY;
+// инстанс с ключами, но без подходящей passphrase — в LOCKED и ждёт её в PWA.
 //
 // Скан выключен, пока не заданы каталоги/источники обнаружения (ARCHIKON_SCAN_*):
 // молча обходить весь диск по умолчанию — не то, чего оператор ждёт.
@@ -93,13 +94,26 @@ func run(dataDir string, interval, rpo, verifyAfter time.Duration, verifyBatch i
 		return serveRecovery(ctx, db, restoredPath, listen)
 	}
 
-	if passphrase == "" {
-		return errors.New("не задана ARCHIKON_PASSPHRASE: без неё ключи не развернуть (режим LOCKED)")
-	}
-
-	keyring, err := unlockOrInitialize(db, passphrase)
+	keyring, err := unlockOrInitialize(db, hasKeys, passphrase)
 	if err != nil {
 		return err
+	}
+	if keyring == nil {
+		// Ключи есть, а фразы нет или она не подходит (её сменили в интерфейсе,
+		// а переменную службы — нет): режим LOCKED, как обещает §12.2, а не
+		// падение. Оператор разблокирует из PWA, дальше — обычный старт (v1.11).
+		reason := "не задана"
+		if passphrase != "" {
+			reason = "не подходит"
+		}
+		log.Printf("archikon: ARCHIKON_PASSPHRASE %s — режим LOCKED, разблокируйте в интерфейсе на %s", reason, listen)
+		if keyring, err = waitUnlock(ctx, db, listen); err != nil {
+			return err
+		}
+		if keyring == nil {
+			return nil // остановили, не разблокировав
+		}
+		log.Print("archikon: ключи развёрнуты из интерфейса")
 	}
 
 	registry := runtime.NewRegistry(db, keyring)
@@ -152,7 +166,22 @@ func run(dataDir string, interval, rpo, verifyAfter time.Duration, verifyBatch i
 	// после остановки API, чтобы новых запросов уже не было.
 	defer jobs.Wait()
 
-	server, err := startAPI(ctx, db, keyring, registry, methods, connections, jobs, stagingDir, restoredPath, listen)
+	// Самобэкап — своей горутиной (v1.11): главный цикл часами занят копиями.
+	// Ждём его до закрытия базы; свой контекст — чтобы выход по ошибке старта
+	// тоже его остановил.
+	selfBackup := newSelfBackup(db, keyring, registry, stagingDir)
+	selfCtx, selfStop := context.WithCancel(ctx)
+	selfDone := make(chan struct{})
+	go func() {
+		defer close(selfDone)
+		selfBackup.loop(selfCtx)
+	}()
+	defer func() {
+		selfStop()
+		<-selfDone
+	}()
+
+	server, err := startAPI(ctx, db, keyring, registry, methods, connections, jobs, selfBackup, stagingDir, restoredPath, listen)
 	if err != nil {
 		return err
 	}
@@ -164,7 +193,6 @@ func run(dataDir string, interval, rpo, verifyAfter time.Duration, verifyBatch i
 		_ = server.Shutdown(shutdownCtx)
 	}()
 
-	selfBackup := newSelfBackup(db, keyring, registry, stagingDir)
 	scanner := newScanRunner(db)
 	if scanner.enabled() {
 		log.Printf("archikon: скан включён, период %s, поставщиков %d", scanner.every, len(scanner.providers))
@@ -177,7 +205,6 @@ func run(dataDir string, interval, rpo, verifyAfter time.Duration, verifyBatch i
 	for {
 		scanner.maybeRun(ctx)
 		tick(ctx, scheduler, verifier, verifyAfter, verifyBatch)
-		selfBackup.maybeRun(ctx)
 		select {
 		case <-ctx.Done():
 			log.Print("archikon: остановка")
@@ -325,12 +352,13 @@ func verifyPass(ctx context.Context, verifier *core.Verifier, after time.Duratio
 // startAPI поднимает локальный API.
 //
 // Слушаем петлю: интерфейс локальный, обзор парка — снаружи через метрики
-// (инв. 30). Токены задаются переменными окружения; без операторского токена
-// API поднимается только на чтение — так безопаснее, чем придумать токен самим
-// и записать его в лог.
+// (инв. 30). Токены — из окружения (первый вход, аварийный ключ) и выпущенные в
+// интерфейсе (v1.11). Сами токен не придумываем: записать его в лог хуже, чем
+// попросить оператора задать переменную.
 func startAPI(
 	ctx context.Context, db *sql.DB, keyring *crypto.Keyring, registry *runtime.Registry, methods runtime.Methods,
-	connections core.ConnectionResolver, jobs api.Jobs, stagingDir, restoredPath, listen string,
+	connections core.ConnectionResolver, jobs api.Jobs, selfBackup api.SelfBackup,
+	stagingDir, restoredPath, listen string,
 ) (*http.Server, error) {
 	instance, err := api.NewInstance(ctx, db)
 	if err != nil {
@@ -340,34 +368,33 @@ func startAPI(
 	// Ключи уже развёрнуты при старте — второй раз passphrase не спрашиваем.
 	instance.Adopt(keyring)
 
-	tokens := map[string]string{}
-	if token := os.Getenv("ARCHIKON_TOKEN_OPERATOR"); token != "" {
-		tokens[token] = api.RoleOperator
-	}
-	if token := os.Getenv("ARCHIKON_TOKEN_VIEWER"); token != "" {
-		tokens[token] = api.RoleViewer
-	}
+	tokens := envTokens()
 	if len(tokens) == 0 {
-		log.Print("archikon: токены не заданы, API отвечает 401 на всё, кроме /state")
+		log.Print("archikon: токенов в окружении нет — пускают только выпущенные в интерфейсе")
 	}
 
+	return serve(listen, &api.Server{
+		DB:          db,
+		Instance:    instance,
+		Registry:    registry,
+		Methods:     methods.For,
+		Connections: connections,
+		Jobs:        jobs,
+		SelfBackup:  selfBackup,
+		StagingDir:  stagingDir,
+		Tokens:      tokens,
+		WebUI:       webui.Handler(),
+		Log:         log.Default(),
+	})
+}
+
+// serve занимает адрес и отдаёт API в фоне.
+func serve(listen string, apiServer *api.Server) (*http.Server, error) {
 	server := &http.Server{
-		Addr: listen,
-		Handler: (&api.Server{
-			DB:          db,
-			Instance:    instance,
-			Registry:    registry,
-			Methods:     methods.For,
-			Connections: connections,
-			Jobs:        jobs,
-			StagingDir:  stagingDir,
-			Tokens:      tokens,
-			WebUI:       webui.Handler(),
-			Log:         log.Default(),
-		}).Handler(),
+		Addr:              listen,
+		Handler:           apiServer.Handler(),
 		ReadHeaderTimeout: 10 * time.Second,
 	}
-
 	listener, err := net.Listen("tcp", listen)
 	if err != nil {
 		return nil, fmt.Errorf("занять адрес %s: %w", listen, err)
@@ -380,20 +407,68 @@ func startAPI(
 	return server, nil
 }
 
+// envTokens — токены из окружения службы: первый вход и аварийный ключ.
+// Остальные выпускаются в интерфейсе и живут в S_ApiTokens (v1.11).
+func envTokens() map[string]string {
+	tokens := map[string]string{}
+	if token := os.Getenv("ARCHIKON_TOKEN_OPERATOR"); token != "" {
+		tokens[token] = api.RoleOperator
+	}
+	if token := os.Getenv("ARCHIKON_TOKEN_VIEWER"); token != "" {
+		tokens[token] = api.RoleViewer
+	}
+	return tokens
+}
+
+// waitUnlock держит API в режиме LOCKED, пока оператор не введёт passphrase в
+// PWA (§12.2, v1.11). Отдаёт развёрнутые ключи или nil, если демон
+// остановили раньше. Планировщик в это время не работает: без ключей ему
+// нечем шифровать копии.
+func waitUnlock(ctx context.Context, db *sql.DB, listen string) (*crypto.Keyring, error) {
+	instance, err := api.NewInstance(ctx, db)
+	if err != nil {
+		return nil, err
+	}
+	server, err := serve(listen, &api.Server{
+		DB: db, Instance: instance, Tokens: envTokens(), WebUI: webui.Handler(), Log: log.Default(),
+	})
+	if err != nil {
+		return nil, err
+	}
+	defer func() {
+		// Ответ на разблокировку должен уйти до остановки: Shutdown его дождётся.
+		shutdownCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+		defer cancel()
+		_ = server.Shutdown(shutdownCtx)
+	}()
+
+	select {
+	case <-ctx.Done():
+		return nil, nil
+	case <-instance.Unlocked():
+	}
+	return instance.Keyring()
+}
+
 // unlockOrInitialize: чистый инстанс создаёт мастер-ключ, поднятый — разворачивает.
 // Различать эти случаи важно: LOCKED — «расшифруй меня», RECOVERY — «восстанови
 // с нуля» (§12.2), и второй сценарий выполняется мастером DR, а не молча здесь.
-func unlockOrInitialize(db *sql.DB, passphrase string) (*crypto.Keyring, error) {
+//
+// Ключи есть, а фразы нет или она не подходит — nil без ошибки: это LOCKED,
+// его решает вызывающий (v1.11).
+func unlockOrInitialize(db *sql.DB, hasKeys bool, passphrase string) (*crypto.Keyring, error) {
+	if !hasKeys {
+		log.Print("archikon: мастер-ключ не найден, инициализирую инстанс")
+		return crypto.Initialize(context.Background(), db, passphrase, crypto.DefaultKDF)
+	}
+	if passphrase == "" {
+		return nil, nil
+	}
 	keyring, err := crypto.Unlock(context.Background(), db, passphrase)
-	if err == nil {
-		return keyring, nil
+	if errors.Is(err, crypto.ErrWrongPassphrase) {
+		return nil, nil
 	}
-	if !errors.Is(err, crypto.ErrNoMasterKey) {
-		return nil, err
-	}
-
-	log.Print("archikon: мастер-ключ не найден, инициализирую инстанс")
-	return crypto.Initialize(context.Background(), db, passphrase, crypto.DefaultKDF)
+	return keyring, err
 }
 
 // connectionResolver собирает подключение источника: observed-адрес из

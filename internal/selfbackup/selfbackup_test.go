@@ -272,3 +272,21 @@ func TestRestoreDetectsCorruption(t *testing.T) {
 		t.Fatal("битый архив восстановился")
 	}
 }
+
+// Для экрана настроек — только свежие самобэкапы, новые первыми.
+func TestListNewestReturnsLatestFirst(t *testing.T) {
+	env := newEnv(t)
+	base := time.Date(2026, 10, 1, 3, 0, 0, 0, time.UTC)
+	for i := 0; i < 4; i++ {
+		if _, err := Create(context.Background(), env.deps, base.Add(time.Duration(i)*24*time.Hour)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	got, err := ListNewest(context.Background(), env.storage, nil, 2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 2 || !got[0].CreatedAt.Equal(base.Add(72*time.Hour)) || !got[1].CreatedAt.Equal(base.Add(48*time.Hour)) {
+		t.Fatalf("свежие самобэкапы: %+v", got)
+	}
+}

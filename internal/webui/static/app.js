@@ -53,12 +53,19 @@ class ApiError extends Error {
 // ── Загрузка состояния и маршрутизация ────────────────────────────────────
 
 async function boot() {
+  // Несколько попыток: после разблокировки из LOCKED демон пересаживает API на
+  // полный, и долю секунды адрес не отвечает; так же — при перезапуске службы.
   let state;
-  try {
-    state = await api("/state");
-  } catch {
-    render(gateError("Инстанс недоступен. Демон запущен?"));
-    return;
+  for (let attempt = 0; !state; attempt++) {
+    try {
+      state = await api("/state");
+    } catch {
+      if (attempt >= 4) {
+        render(gateError("Инстанс недоступен. Демон запущен?"));
+        return;
+      }
+      await new Promise((r) => setTimeout(r, 700));
+    }
   }
   App.mode = state.mode;
 
@@ -123,6 +130,7 @@ function showScreen(name) {
     catalog: renderCatalog,
     policies: renderPolicies,
     alerts: renderAlerts,
+    settings: renderSettings,
   })[name]();
 }
 
@@ -1290,6 +1298,208 @@ function alertCard(a, gov) {
 
 // ── Мелочи ────────────────────────────────────────────────────────────────
 
+// ── Настройки (§13.2): самобэкап · passphrase · токены доступа ─────────────
+
+async function renderSettings() {
+  render(el("div", {}, el("h1", {}, "Настройки"), el("div", { className: "muted" }, "Загрузка…")));
+  try {
+    const [status, destinations] = await Promise.all([api("/settings/selfbackup"), api("/destinations")]);
+    // Токены видит только оператор: наблюдателю API отвечает 403.
+    let tokens = null;
+    try { tokens = await api("/tokens"); } catch (e) { if (e.status !== 403) throw e; }
+
+    const view = el("div", {}, el("h1", {}, "Настройки"));
+    view.append(selfBackupSection(status, destinations));
+    view.append(passphraseSection());
+    view.append(tokensSection(tokens));
+    render(view);
+    refreshWhile(status.running, "settings");
+  } catch (e) {
+    handleLoadError(e);
+  }
+}
+
+// selfBackupSection — без самобэкапа DR невозможен (§12.3): поэтому сначала
+// статус — когда был последний и что лежит в назначении, потом настройка.
+function selfBackupSection(st, destinations) {
+  const destName = (id) => destinations.find((d) => d.id === id)?.name || id;
+  const card = el("div", { className: "card" });
+
+  const lines = [];
+  if (!st.destination_id) {
+    lines.push(el("div", { className: "sub", style: "color:var(--danger)" },
+      st.source === "setting" ? "Самобэкап выключен в настройках — DR будет не из чего." : "Самобэкап не настроен — DR будет не из чего."));
+  } else {
+    lines.push(el("div", { className: "sub" },
+      `→ ${destName(st.destination_id)} · раз в ${fmtEvery(st.every)}${st.source === "env" ? " · задано окружением службы" : ""}`));
+    lines.push(el("div", { className: "sub" },
+      st.running ? "идёт самобэкап…"
+        : st.last_at ? `последний ${fmtAgo(st.last_at)}${st.next_at ? ` · следующий ${new Date(st.next_at) <= new Date() ? "скоро" : fmtWhen(st.next_at)}` : ""}`
+        : "самобэкапов ещё не было"));
+    if (st.last_error) {
+      lines.push(el("div", { className: "sub", style: "color:var(--danger)" },
+        `не отработал ${fmtAgo(st.last_error_at)}: ${st.last_error}`));
+    }
+    if (st.stored_error) {
+      lines.push(el("div", { className: "sub", style: "color:var(--danger)" }, `назначение не читается: ${st.stored_error}`));
+    } else if (st.stored.length) {
+      lines.push(el("div", { className: "sub" }, `в назначении: ${st.stored.map((s) =>
+        `${fmtWhen(s.created_at)} (${fmtBytes(s.size_bytes)})`).join(", ")}`));
+    }
+  }
+
+  const dest = el("select", {},
+    el("option", { value: "" }, "— выключен —"),
+    ...destinations.map((d) => el("option", { value: d.id }, `${d.name} (${d.plugin_type})`)));
+  dest.value = st.destination_id || "";
+  const every = el("select", {},
+    ...[["1h", "каждый час"], ["6h", "каждые 6 часов"], ["12h", "каждые 12 часов"], ["24h", "раз в сутки"]]
+      .map(([v, t]) => el("option", { value: v }, t)));
+  every.value = ["1h", "6h", "12h", "24h"].includes(st.every) ? st.every : "24h";
+  const err = el("div", { className: "err" });
+
+  const save = async () => {
+    err.textContent = "";
+    if (!dest.value && !confirm("Выключить самобэкап? Без него инстанс не восстановить после потери сервера.")) return;
+    try {
+      await api("/settings/selfbackup", { method: "PUT", body: { destination_id: dest.value, every: dest.value ? every.value : "" } });
+      toast("Настройка самобэкапа сохранена");
+      renderSettings();
+    } catch (e) { err.textContent = e.message; }
+  };
+  const runNow = async () => {
+    try {
+      await api("/settings/selfbackup/run", { method: "POST" });
+      toast("Самобэкап запущен");
+      setTimeout(renderSettings, 1500);
+    } catch (e) { toast(e.message, true); }
+  };
+
+  card.append(
+    el("div", { className: "title" }, "Самобэкап"),
+    ...lines,
+    el("div", { className: "stack", style: "margin-top:10px" },
+      labeled("Назначение", dest),
+      labeled("Период", every),
+      el("div", { className: "row", style: "gap:10px" },
+        el("button", { className: "ghost", onclick: save }, "Сохранить"),
+        st.destination_id ? el("button", { className: "link", onclick: runNow }, "сделать сейчас") : ""),
+      err),
+  );
+  return card;
+}
+
+// passphraseSection — смена фразы. Предупреждения — до кнопки: последствия
+// смены (переменная службы, прежние самобэкапы) оператор должен знать заранее.
+function passphraseSection() {
+  const current = el("input", { type: "password", autocomplete: "current-password" });
+  const next = el("input", { type: "password", autocomplete: "new-password" });
+  const repeat = el("input", { type: "password", autocomplete: "new-password" });
+  const err = el("div", { className: "err" });
+  const result = el("div");
+
+  const change = async () => {
+    err.textContent = "";
+    result.replaceChildren();
+    if ([...next.value].length < 12) { err.textContent = "новая passphrase — не короче 12 символов"; return; }
+    if (next.value !== repeat.value) { err.textContent = "повтор не совпадает"; return; }
+    try {
+      const res = await api("/instance/passphrase", { method: "PUT", body: { current: current.value, new: next.value } });
+      current.value = next.value = repeat.value = "";
+      // Итог — в карточке, а не всплывающим окном: напоминание про переменную
+      // службы должно остаться перед глазами, пока его не выполнили.
+      result.replaceChildren(el("div", { className: "warn-box" },
+        el("div", { className: "title" }, "Passphrase сменена"),
+        el("div", {}, `Самобэкап: ${res.selfbackup}.`),
+        el("div", {}, `Важно: ${res.reminder}.`)));
+    } catch (e) { err.textContent = e.message; }
+  };
+
+  return el("div", { className: "card" },
+    el("div", { className: "title" }, "Passphrase"),
+    el("div", { className: "warn-box", style: "margin-top:8px" },
+      "Фраза открывает все копии. После смены: поменяйте ARCHIKON_PASSPHRASE у службы (иначе после перезапуска инстанс встанет в LOCKED и попросит фразу здесь); прежние самобэкапы открываются прежней фразой — новый снимется сразу."),
+    el("div", { className: "stack", style: "margin-top:10px" },
+      labeled("Текущая", current),
+      labeled("Новая (от 12 символов)", next),
+      labeled("Новая ещё раз", repeat),
+      el("button", { className: "ghost", onclick: change }, "Сменить passphrase"),
+      err,
+      result),
+  );
+}
+
+// tokensSection — кто может войти. Значение токена показывается один раз —
+// в базе только хеш.
+function tokensSection(tokens) {
+  const card = el("div", { className: "card" }, el("div", { className: "title" }, "Токены доступа"));
+  if (tokens === null) {
+    card.append(el("div", { className: "sub" }, "Токены видит и выпускает только оператор."));
+    return card;
+  }
+
+  for (const t of tokens) {
+    const role = t.role === "operator" ? "оператор" : "наблюдатель";
+    const meta = t.source === "env"
+      ? "задан окружением службы"
+      : t.revoked_at ? `отозван ${fmtWhen(t.revoked_at)}`
+      : `выпущен ${fmtWhen(t.created_at)} · ${t.last_used_at ? `входил ${fmtAgo(t.last_used_at)}` : "ещё не входил"}`;
+    const revoke = t.source === "db" && !t.revoked_at
+      ? el("button", { className: "link", onclick: () => revokeToken(t) }, "отозвать") : "";
+    card.append(el("div", { className: "row", style: "padding:8px 0;border-top:1px solid var(--line)" },
+      el("span", { className: "dot " + (t.revoked_at ? "s-grey" : "s-green") }),
+      el("div", { className: "grow" },
+        el("div", {}, `${t.name}${t.current ? " · это вы" : ""}`),
+        el("div", { className: "sub" }, `${role} · ${meta}`)),
+      revoke));
+  }
+
+  const name = el("input", { type: "text", placeholder: "например, телефон дежурного" });
+  const role = el("select", {},
+    el("option", { value: "viewer" }, "наблюдатель — только смотреть"),
+    el("option", { value: "operator" }, "оператор — смотреть и менять"));
+  const issued = el("div");
+  const err = el("div", { className: "err" });
+
+  const issue = async () => {
+    err.textContent = "";
+    if (!name.value.trim()) { err.textContent = "назовите токен — по имени его узнают в списке"; return; }
+    try {
+      const res = await api("/tokens", { method: "POST", body: { name: name.value, role: role.value } });
+      const value = el("input", { type: "text", value: res.token, readOnly: true, onclick: (e) => e.target.select() });
+      issued.replaceChildren(el("div", { className: "warn-box", style: "margin-top:8px" },
+        el("div", {}, `Токен «${res.name}». Скопируйте сейчас — больше он показан не будет:`),
+        value,
+        el("button", { className: "link", onclick: async () => {
+          try { await navigator.clipboard.writeText(res.token); toast("Скопировано"); }
+          catch { value.select(); toast("Выделено — скопируйте вручную"); }
+        } }, "скопировать"),
+        el("button", { className: "link", style: "margin-left:12px", onclick: renderSettings }, "готово"),
+      ));
+      name.value = "";
+    } catch (e) { err.textContent = e.message; }
+  };
+
+  card.append(el("div", { className: "stack", style: "margin-top:12px" },
+    labeled("Новый токен", name),
+    labeled("Роль", role),
+    el("button", { className: "ghost", onclick: issue }, "Выпустить"),
+    issued,
+    err));
+  return card;
+}
+
+async function revokeToken(t) {
+  const self = t.current ? "\n\nЭто токен, которым вы вошли: после отзыва придётся войти другим." : "";
+  if (!confirm(`Отозвать токен «${t.name}»? Им больше нельзя будет войти.${self}`)) return;
+  try {
+    await api(`/tokens/${t.id}`, { method: "DELETE" });
+    toast("Токен отозван");
+    if (t.current) { localStorage.removeItem("archikon_token"); location.reload(); return; }
+    renderSettings();
+  } catch (e) { toast(e.message, true); }
+}
+
 function labeled(text, input) {
   const id = "f" + Math.random().toString(36).slice(2, 8);
   input.id = id;
@@ -1321,6 +1531,7 @@ const alertTitle = (t) => ({
   FORK_CREATED: "Появилась копия данных",
   DESTRUCTIVE_RESTORE_DONE: "Выполнено destructive-восстановление",
   COORDINATE_DRIFT: "База переехала",
+  SELFBACKUP_FAILED: "Самобэкап не отработал",
 }[t] || t);
 
 function fmtBytes(n) {
@@ -1354,6 +1565,9 @@ function fmtWhen(iso) {
   if (d.toDateString() === day(-1)) return `вчера в ${time}`;
   return `${d.toLocaleDateString("ru-RU", { day: "2-digit", month: "2-digit" })} в ${time}`;
 }
+
+// fmtEvery — период самобэкапа по-человечески: 6h → «6 ч».
+const fmtEvery = (s) => (s || "").replace(/^(\d+)h$/, "$1 ч").replace(/^(\d+)m$/, "$1 мин");
 
 function fmtDuration(ms) {
   const s = Math.round(ms / 1000);

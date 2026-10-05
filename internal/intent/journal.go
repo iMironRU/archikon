@@ -27,6 +27,8 @@ const (
 	EntityChannel       = "Channel"
 	EntitySourceDesired = "SourceDesired"
 	EntityMask          = "Mask"
+	// EntityInstanceSetting — настройка инстанса (самобэкап), v1.11.
+	EntityInstanceSetting = "InstanceSetting"
 )
 
 const (
@@ -158,7 +160,7 @@ func (s *Store) Replay(ctx context.Context) error {
 
 	// Порядок обратный зависимостям: политики держат источники, назначения —
 	// точки. Точки и источники не сносим: это не намерение, а факты и observed.
-	for _, table := range []string{"R_ExclusionMasks", "R_NotificationChannels", "R_Policies"} {
+	for _, table := range []string{"R_InstanceSettings", "R_ExclusionMasks", "R_NotificationChannels", "R_Policies"} {
 		if _, err := tx.ExecContext(ctx, "DELETE FROM "+table); err != nil {
 			return fmt.Errorf("очистить %s: %w", table, err)
 		}
@@ -177,7 +179,8 @@ func (s *Store) Replay(ctx context.Context) error {
 
 func validate(e Event) error {
 	switch e.EntityType {
-	case EntityPolicy, EntityDestination, EntityChannel, EntitySourceDesired, EntityMask:
+	case EntityPolicy, EntityDestination, EntityChannel, EntitySourceDesired, EntityMask,
+		EntityInstanceSetting:
 	default:
 		return fmt.Errorf("%w: %q", ErrUnknownEntity, e.EntityType)
 	}

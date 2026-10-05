@@ -78,6 +78,8 @@ func project(ctx context.Context, tx *sql.Tx, e Event) error {
 		return projectSourceDesired(ctx, tx, e)
 	case EntityMask:
 		return projectMask(ctx, tx, e)
+	case EntityInstanceSetting:
+		return projectInstanceSetting(ctx, tx, e)
 	default:
 		return fmt.Errorf("%w: %q", ErrUnknownEntity, e.EntityType)
 	}
@@ -314,4 +316,32 @@ func nullableJSON(raw json.RawMessage) any {
 		return nil
 	}
 	return trimmed
+}
+
+// Ключи настроек инстанса.
+const SettingSelfBackup = "selfbackup"
+
+// SelfBackupSetting — куда и как часто самобэкап (v1.11). Пустое назначение —
+// самобэкап выключен оператором.
+type SelfBackupSetting struct {
+	DestinationID string `json:"destination_id"`
+	Every         string `json:"every"`
+}
+
+// projectInstanceSetting — настройка целиком под своим ключом. Удаление —
+// вернуться к умолчанию (переменным окружения).
+func projectInstanceSetting(ctx context.Context, tx *sql.Tx, e Event) error {
+	if e.Action == ActionDelete {
+		if _, err := tx.ExecContext(ctx, `DELETE FROM R_InstanceSettings WHERE key = ?`, e.EntityID); err != nil {
+			return fmt.Errorf("сбросить настройку %s: %w", e.EntityID, err)
+		}
+		return nil
+	}
+	if _, err := tx.ExecContext(ctx,
+		`INSERT INTO R_InstanceSettings (key, value) VALUES (?, ?)
+		 ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = CURRENT_TIMESTAMP`,
+		e.EntityID, string(e.Payload)); err != nil {
+		return fmt.Errorf("сохранить настройку %s: %w", e.EntityID, err)
+	}
+	return nil
 }

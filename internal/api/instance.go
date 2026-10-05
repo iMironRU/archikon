@@ -39,6 +39,11 @@ type Instance struct {
 	mode    string
 	keyring *crypto.Keyring
 
+	// unlocked закрывается, когда ключи развёрнуты: демон, стартовавший в
+	// LOCKED, ждёт его, чтобы начать работу (v1.11).
+	unlocked     chan struct{}
+	unlockedOnce sync.Once
+
 	// recovery — назначение, введённое при DR-bootstrap. Держим между
 	// вызовами: bootstrap ввёл creds и увидел список, restore выбирает архив.
 	recovery *recoverySession
@@ -58,7 +63,7 @@ type recoverySession struct {
 // Чистый инстанс — это RECOVERY: намерения нет, ключей нет, и предлагать ему
 // ввести passphrase бессмысленно — расшифровывать нечего.
 func NewInstance(ctx context.Context, db *sql.DB) (*Instance, error) {
-	inst := &Instance{db: db, mode: ModeRecovery}
+	inst := &Instance{db: db, mode: ModeRecovery, unlocked: make(chan struct{})}
 
 	var masters int
 	if err := db.QueryRowContext(ctx, `SELECT COUNT(*) FROM S_MasterKeys`).Scan(&masters); err != nil {
@@ -88,6 +93,7 @@ func (i *Instance) Unlock(ctx context.Context, passphrase string) error {
 	defer i.mu.Unlock()
 	i.keyring = keyring
 	i.mode = ModeNormal
+	i.markUnlocked()
 	return nil
 }
 
@@ -98,6 +104,14 @@ func (i *Instance) Adopt(keyring *crypto.Keyring) {
 	defer i.mu.Unlock()
 	i.keyring = keyring
 	i.mode = ModeNormal
+	i.markUnlocked()
+}
+
+// Unlocked закрывается, когда ключи развёрнуты.
+func (i *Instance) Unlocked() <-chan struct{} { return i.unlocked }
+
+func (i *Instance) markUnlocked() {
+	i.unlockedOnce.Do(func() { close(i.unlocked) })
 }
 
 // Keyring отдаёт ключи или отказывает, если инстанс не разблокирован.
