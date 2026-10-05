@@ -60,8 +60,8 @@ func TestLimiterIsSharedBudget(t *testing.T) {
 
 func TestBitsPerSecond(t *testing.T) {
 	// 80 Мбит/с — это 10 МБ/с (десятичные мегабиты, как у провайдеров).
-	if l := FromBitsPerSecond(80_000_000); l.rate != 10_000_000 {
-		t.Fatalf("80 Мбит/с → %v байт/с", l.rate)
+	if got := FromBitsPerSecond(80_000_000).rateAt(time.Now()); got != 10_000_000 {
+		t.Fatalf("80 Мбит/с → %v байт/с", got)
 	}
 }
 

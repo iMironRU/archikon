@@ -34,6 +34,8 @@ type Destination struct {
 	Endpoint     json.RawMessage `json:"endpoint"`
 	Capabilities json.RawMessage `json:"capabilities"`
 	ThrottleBPS  *int64          `json:"throttle_bps,omitempty"`
+	// ThrottleSchedule — расписание скорости (v1.7): окна поверх throttle_bps.
+	ThrottleSchedule json.RawMessage `json:"throttle_schedule,omitempty"`
 }
 
 // Channel — канал уведомлений и классы, на которые он подписан.
@@ -159,16 +161,17 @@ func projectDestination(ctx context.Context, tx *sql.Tx, e Event) error {
 		return fmt.Errorf("разобрать назначение %s: %w", e.EntityID, err)
 	}
 	_, err := tx.ExecContext(ctx,
-		`INSERT INTO R_Destinations (id, name, plugin_type, connection_endpoint, capabilities_json, throttle_bps)
-		 VALUES (?,?,?,?,?,?)
+		`INSERT INTO R_Destinations (id, name, plugin_type, connection_endpoint, capabilities_json, throttle_bps, throttle_schedule)
+		 VALUES (?,?,?,?,?,?,?)
 		 ON CONFLICT(id) DO UPDATE SET
 		     name = excluded.name,
 		     plugin_type = excluded.plugin_type,
 		     connection_endpoint = excluded.connection_endpoint,
 		     capabilities_json = excluded.capabilities_json,
-		     throttle_bps = excluded.throttle_bps`,
+		     throttle_bps = excluded.throttle_bps,
+		     throttle_schedule = excluded.throttle_schedule`,
 		e.EntityID, d.Name, d.PluginType, rawOr(d.Endpoint, "{}"),
-		rawOr(d.Capabilities, "{}"), d.ThrottleBPS)
+		rawOr(d.Capabilities, "{}"), d.ThrottleBPS, nullableJSON(d.ThrottleSchedule))
 	if err != nil {
 		return fmt.Errorf("сохранить назначение %s: %w", e.EntityID, err)
 	}

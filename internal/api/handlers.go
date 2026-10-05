@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"time"
 
 	"github.com/google/uuid"
 
@@ -13,6 +14,7 @@ import (
 	"github.com/archikon/archikon/internal/crypto"
 	"github.com/archikon/archikon/internal/intent"
 	"github.com/archikon/archikon/internal/scan"
+	"github.com/archikon/archikon/internal/throttle"
 	"github.com/archikon/archikon/pkg/sdk"
 )
 
@@ -268,7 +270,8 @@ func (s *Server) pointsUnderOldSchema(r *http.Request, policyID string) (int, er
 
 func (s *Server) handleDestinations(w http.ResponseWriter, r *http.Request) {
 	rows, err := s.DB.QueryContext(r.Context(),
-		`SELECT id, name, plugin_type, connection_endpoint, COALESCE(throttle_bps, 0) FROM R_Destinations ORDER BY name`)
+		`SELECT id, name, plugin_type, connection_endpoint, COALESCE(throttle_bps, 0), COALESCE(throttle_schedule, '')
+		   FROM R_Destinations ORDER BY name`)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
@@ -280,8 +283,13 @@ func (s *Server) handleDestinations(w http.ResponseWriter, r *http.Request) {
 		Name       string          `json:"name"`
 		PluginType string          `json:"plugin_type"`
 		Endpoint   json.RawMessage `json:"endpoint"`
-		// ThrottleBPS — ограничение скорости, бит/с; 0 — без ограничения.
+		// ThrottleBPS — обычное ограничение скорости, бит/с; 0 — без ограничения.
 		ThrottleBPS int64 `json:"throttle_bps"`
+		// ThrottleSchedule — окна расписания скорости поверх обычного (v1.7).
+		ThrottleSchedule json.RawMessage `json:"throttle_schedule,omitempty"`
+		// ThrottleNowBPS — что действует прямо сейчас: оператору не нужно
+		// вычислять окна в уме.
+		ThrottleNowBPS int64 `json:"throttle_now_bps"`
 	}
 
 	out := []destination{}
@@ -289,12 +297,21 @@ func (s *Server) handleDestinations(w http.ResponseWriter, r *http.Request) {
 		var (
 			item     destination
 			endpoint string
+			schedule string
 		)
-		if err := rows.Scan(&item.ID, &item.Name, &item.PluginType, &endpoint, &item.ThrottleBPS); err != nil {
+		if err := rows.Scan(&item.ID, &item.Name, &item.PluginType, &endpoint, &item.ThrottleBPS, &schedule); err != nil {
 			writeError(w, http.StatusInternalServerError, err.Error())
 			return
 		}
 		item.Endpoint = json.RawMessage(endpoint)
+		settings := throttle.Settings{DefaultBPS: item.ThrottleBPS}
+		if schedule != "" {
+			item.ThrottleSchedule = json.RawMessage(schedule)
+			// Не разобралось — «сейчас» покажем по обычному ограничению; задачам
+			// реестр в этом случае откажет громко.
+			settings.Schedule, _ = throttle.ParseSchedule([]byte(schedule))
+		}
+		item.ThrottleNowBPS = settings.BitsAt(time.Now())
 		out = append(out, item)
 	}
 	writeJSON(w, http.StatusOK, out)

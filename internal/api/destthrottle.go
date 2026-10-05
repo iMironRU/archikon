@@ -4,54 +4,61 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"net/http"
 
 	"github.com/archikon/archikon/internal/intent"
+	"github.com/archikon/archikon/internal/throttle"
 )
 
-// minThrottleBPS — ниже 64 Кбит/с ограничение почти наверняка задано не в тех
-// единицах (байты вместо бит, Мбит вместо бит): копия базы при такой скорости
-// не доедет никогда, и лучше сказать это сразу.
-const minThrottleBPS = 64_000
-
-// throttleValue проверяет ограничение скорости (бит/с). 0 — без ограничения.
+// throttleValue проверяет обычное ограничение скорости (бит/с). 0 — без
+// ограничения (в журнал уходит отсутствие значения).
 func throttleValue(bps int64) (*int64, error) {
-	switch {
-	case bps == 0:
+	if err := throttle.CheckBits(bps); err != nil {
+		return nil, err
+	}
+	if bps == 0 {
 		return nil, nil
-	case bps < 0:
-		return nil, errors.New("ограничение скорости не может быть отрицательным")
-	case bps < minThrottleBPS:
-		return nil, fmt.Errorf("ограничение %d бит/с меньше 64 Кбит/с — проверьте единицы (throttle_bps — биты в секунду)", bps)
 	}
 	return &bps, nil
 }
 
-// handleDestinationThrottle меняет ограничение скорости назначения.
+// handleDestinationThrottle задаёт скорость назначения: обычное ограничение и
+// расписание (v1.6, v1.7).
 //
-// Ограничение — свойство транспорта, не политики (design-doc §1.2): оно одно на
-// назначение и действует на заливку копий, самобэкап и чтение при проверке.
-// Восстановление идёт без него. Правка — намерение: событие Destination несёт
+// Скорость — свойство транспорта, не политики (design-doc §1.2): одна на
+// назначение, действует на заливку копий, самобэкап и чтение при проверке;
+// восстановление идёт без неё. Правка — намерение: событие Destination несёт
 // описание назначения целиком, поэтому прочие поля берутся текущими.
+// Запрос задаёт скорость целиком: расписание не передано — его нет.
 func (s *Server) handleDestinationThrottle(w http.ResponseWriter, r *http.Request) {
 	var body struct {
-		ThrottleBPS int64 `json:"throttle_bps"`
+		ThrottleBPS int64           `json:"throttle_bps"`
+		Schedule    json.RawMessage `json:"schedule,omitempty"`
 	}
 	if err := decodeBody(r, &body); err != nil {
 		writeError(w, http.StatusBadRequest, "не разобрать запрос: "+err.Error())
 		return
 	}
-	throttle, err := throttleValue(body.ThrottleBPS)
+	bps, err := throttleValue(body.ThrottleBPS)
 	if err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
+	sched, err := throttle.ParseSchedule(body.Schedule)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	var schedRaw json.RawMessage
+	if sched != nil {
+		if schedRaw, err = json.Marshal(sched); err != nil {
+			writeError(w, http.StatusInternalServerError, err.Error())
+			return
+		}
+	}
 
 	id := r.PathValue("id")
-	var (
-		name, pluginType, endpoint, capabilities string
-	)
+	var name, pluginType, endpoint, capabilities string
 	err = s.DB.QueryRowContext(r.Context(),
 		`SELECT name, plugin_type, connection_endpoint, capabilities_json FROM R_Destinations WHERE id = ?`, id,
 	).Scan(&name, &pluginType, &endpoint, &capabilities)
@@ -65,11 +72,12 @@ func (s *Server) handleDestinationThrottle(w http.ResponseWriter, r *http.Reques
 	}
 
 	if err := s.recordIntent(r, intent.EntityDestination, id, intent.ActionUpdate, intent.Destination{
-		Name:         name,
-		PluginType:   pluginType,
-		Endpoint:     json.RawMessage(endpoint),
-		Capabilities: json.RawMessage(capabilities),
-		ThrottleBPS:  throttle,
+		Name:             name,
+		PluginType:       pluginType,
+		Endpoint:         json.RawMessage(endpoint),
+		Capabilities:     json.RawMessage(capabilities),
+		ThrottleBPS:      bps,
+		ThrottleSchedule: schedRaw,
 	}); err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
@@ -77,10 +85,13 @@ func (s *Server) handleDestinationThrottle(w http.ResponseWriter, r *http.Reques
 	// Плагин поднимается заново — уже с новой полосой.
 	s.Registry.Invalidate(id)
 
-	if throttle == nil {
-		s.logf("роль %s: у назначения %s снято ограничение скорости", roleOf(r.Context()), id)
-	} else {
-		s.logf("роль %s: назначение %s ограничено %d бит/с", roleOf(r.Context()), id, *throttle)
+	windows := 0
+	if sched != nil {
+		windows = len(sched.Windows)
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"id": id, "throttle_bps": body.ThrottleBPS})
+	s.logf("роль %s: скорость назначения %s — обычная %d бит/с, окон расписания %d",
+		roleOf(r.Context()), id, body.ThrottleBPS, windows)
+	writeJSON(w, http.StatusOK, map[string]any{
+		"id": id, "throttle_bps": body.ThrottleBPS, "throttle_schedule": schedRaw,
+	})
 }

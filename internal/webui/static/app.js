@@ -698,7 +698,7 @@ async function renderPolicies() {
       view.append(el("div", { className: "card" },
         el("div", { className: "title" }, d.name),
         el("div", { className: "sub" }, `${d.plugin_type} · ${d.endpoint?.path || (d.endpoint?.bucket ? `${d.endpoint.endpoint} · бакет ${d.endpoint.bucket}${d.endpoint.prefix ? "/" + d.endpoint.prefix : ""}` : JSON.stringify(d.endpoint))}`),
-        el("div", { className: "sub" }, `скорость: ${d.throttle_bps ? "до " + fmtMbps(d.throttle_bps) : "без ограничения"}`),
+        speedSummary(d),
         el("button", { className: "link", style: "margin-top:6px", onclick: () => throttleForm(d) }, "скорость"),
       ));
     }
@@ -845,17 +845,89 @@ function throttleInput(bps = 0) {
 const mbpsToBps = (v) => (Number(v) > 0 ? Math.round(Number(v) * 1e6) : 0);
 const fmtMbps = (bps) => `${+(bps / 1e6).toFixed(2)} Мбит/с`;
 
+
+const DAY_NAMES = ["Пн", "Вт", "Ср", "Чт", "Пт", "Сб", "Вс"];
+
+// fmtDays — дни окна по-человечески: [1..5] → «Пн–Пт», пусто → «ежедневно».
+function fmtDays(days) {
+  if (!days || !days.length || days.length === 7) return "ежедневно";
+  const sorted = [...days].sort((a, b) => a - b);
+  const parts = [];
+  for (let i = 0; i < sorted.length; i++) {
+    let j = i;
+    while (j + 1 < sorted.length && sorted[j + 1] === sorted[j] + 1) j++;
+    parts.push(j - i >= 2 ? `${DAY_NAMES[sorted[i] - 1]}–${DAY_NAMES[sorted[j] - 1]}`
+      : sorted.slice(i, j + 1).map((d) => DAY_NAMES[d - 1]).join(", "));
+    i = j;
+  }
+  return parts.join(", ");
+}
+
+const fmtLimit = (bps) => (bps ? `до ${fmtMbps(bps)}` : "без ограничения");
+
+// speedSummary — скорость назначения в карточке: что действует сейчас,
+// обычное ограничение и окна расписания.
+function speedSummary(d) {
+  const box = el("div", { className: "sub" },
+    `скорость сейчас: ${fmtLimit(d.throttle_now_bps)} · обычно: ${fmtLimit(d.throttle_bps)}`);
+  const sched = d.throttle_schedule;
+  if (sched?.windows?.length) {
+    for (const w of sched.windows) {
+      box.append(el("div", {}, `${fmtDays(w.days)} ${w.from}–${w.to} — ${fmtLimit(w.bps)}`));
+    }
+    box.append(el("div", {}, `часовой пояс расписания: ${sched.timezone}`));
+  }
+  return box;
+}
+
+// throttleForm — скорость назначения: обычное ограничение и окна расписания.
+// Окно: дни, время с/по («ЧЧ:ММ», конец может быть 24:00, с > по — через
+// полночь), лимит в Мбит/с (пусто — в это время без ограничения).
+// Срабатывает первое подходящее окно; вне окон — обычное ограничение.
 function throttleForm(d) {
   const throttle = throttleInput(d.throttle_bps);
+  const tz = el("input", { type: "text",
+    value: d.throttle_schedule?.timezone || Intl.DateTimeFormat().resolvedOptions().timeZone || "Asia/Yekaterinburg" });
+  const rows = el("div", { className: "stack" });
   const err = el("div", { className: "err" });
+
+  const addRow = (w = { days: [1, 2, 3, 4, 5], from: "08:00", to: "20:00", bps: 10_000_000 }) => {
+    const boxes = DAY_NAMES.map((name, i) => {
+      const cb = el("input", { type: "checkbox", checked: !w.days?.length || w.days.includes(i + 1) });
+      cb.dataset.day = String(i + 1);
+      return el("label", { className: "row", style: "gap:2px" }, cb, el("span", {}, name));
+    });
+    const from = el("input", { type: "text", value: w.from, placeholder: "08:00", style: "width:5em" });
+    const to = el("input", { type: "text", value: w.to, placeholder: "20:00", style: "width:5em" });
+    const limit = throttleInput(w.bps);
+    limit.style.width = "8em";
+    const row = el("div", { className: "card" },
+      el("div", { className: "row", style: "gap:8px;flex-wrap:wrap" }, ...boxes),
+      el("div", { className: "row", style: "gap:8px;margin-top:8px;flex-wrap:wrap" },
+        el("span", {}, "с"), from, el("span", {}, "по"), to, el("span", {}, "Мбит/с"), limit,
+        el("button", { className: "link", onclick: () => row.remove() }, "удалить")),
+    );
+    row.collect = () => {
+      const days = [...row.querySelectorAll("input[type=checkbox]")]
+        .filter((cb) => cb.checked).map((cb) => Number(cb.dataset.day));
+      // Не отмечен ни один день — это не «каждый день», а ошибка: окно никогда
+      // не сработало бы, и оператор этого не заметил бы.
+      if (!days.length) return null;
+      return { days: days.length === 7 ? [] : days, from: from.value.trim(), to: to.value.trim(), bps: mbpsToBps(limit.value) };
+    };
+    rows.append(row);
+  };
+  for (const w of d.throttle_schedule?.windows || []) addRow(w);
 
   const save = async () => {
     err.textContent = "";
+    const windows = [...rows.children].map((r) => r.collect());
+    if (windows.includes(null)) { err.textContent = "в каждом окне отметьте хотя бы один день"; return; }
+    const body = { throttle_bps: mbpsToBps(throttle.value) };
+    if (windows.length) body.schedule = { timezone: tz.value.trim(), windows };
     try {
-      await api(`/destinations/${d.id}/throttle`, {
-        method: "PUT", body: { throttle_bps: mbpsToBps(throttle.value) },
-      });
-      toast(throttle.value ? `Ограничение: ${throttle.value} Мбит/с` : "Ограничение снято");
+      await api(`/destinations/${d.id}/throttle`, { method: "PUT", body });
+      toast("Скорость назначения сохранена");
       showScreen("policies");
     } catch (e) { err.textContent = e.message; }
   };
@@ -864,9 +936,15 @@ function throttleForm(d) {
     el("button", { className: "link", onclick: () => showScreen("policies") }, "← назад"),
     el("h1", {}, "Скорость назначения"),
     el("div", { className: "sub" }, d.name),
-    labeled("Ограничение, Мбит/с", throttle),
+    labeled("Обычное ограничение, Мбит/с", throttle),
+    el("h2", { style: "margin:12px 0 0" }, "Расписание"),
     el("div", { className: "sub" },
-      "Действует на заливку копий, самобэкап и проверку. Восстановление идёт без ограничения — при аварии важна скорость."),
+      "Окна проверяются сверху вниз, срабатывает первое подходящее; вне окон — обычное ограничение. Время «с» больше «по» — окно через полночь. Пустой лимит окна — в это время без ограничения."),
+    labeled("Часовой пояс расписания", tz),
+    rows,
+    el("button", { className: "ghost", onclick: () => addRow() }, "+ окно"),
+    el("div", { className: "sub" },
+      "Действует на заливку копий, самобэкап и проверку; меняется посреди заливки. Восстановление идёт без ограничения — при аварии важна скорость."),
     el("button", { className: "primary", onclick: save }, "Сохранить"),
     err,
   ));

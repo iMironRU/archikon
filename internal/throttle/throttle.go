@@ -17,10 +17,13 @@ import (
 
 // Limiter — «ведро жетонов» на байты. Один на назначение: задача, проверка и
 // самобэкап делят одну полосу, а не получают каждая свою.
+//
+// Скорость не постоянная: её спрашивают на каждом куске потока (rateAt).
+// Поэтому смена окна расписания действует посреди долгой заливки — задача,
+// начатая в 19:50 при дневном ограничении, в 20:00 разгоняется сама.
 type Limiter struct {
 	mu     sync.Mutex
-	rate   float64 // байт в секунду
-	burst  float64
+	rateAt func(time.Time) float64 // байт в секунду; 0 — без ограничения
 	tokens float64
 	last   time.Time
 
@@ -28,38 +31,61 @@ type Limiter struct {
 	sleep func(context.Context, time.Duration) error
 }
 
-// New — ограничитель на bytesPerSec. Ведро — десятая доля секунды трафика
-// (не меньше 32 КБ): поток идёт ровно, без рывков «секунду всё, секунду ничего».
-func New(bytesPerSec int64) *Limiter {
-	rate := float64(bytesPerSec)
-	burst := rate / 10
-	if burst < 32<<10 {
-		burst = 32 << 10
-	}
-	return &Limiter{rate: rate, burst: burst, tokens: burst, now: time.Now, sleep: sleepCtx}
+func newLimiter(rateAt func(time.Time) float64) *Limiter {
+	return &Limiter{rateAt: rateAt, now: time.Now, sleep: sleepCtx}
 }
 
-// FromBitsPerSecond — ограничитель по настройке назначения: throttle_bps в
-// битах в секунду, как принято для каналов связи.
+// New — постоянное ограничение bytesPerSec.
+func New(bytesPerSec int64) *Limiter {
+	rate := float64(bytesPerSec)
+	return newLimiter(func(time.Time) float64 { return rate })
+}
+
+// FromBitsPerSecond — постоянное ограничение в битах в секунду, как принято
+// для каналов связи (throttle_bps).
 func FromBitsPerSecond(bps int64) *Limiter { return New(bps / 8) }
+
+// FromSettings — ограничение по настройкам назначения: обычное плюс
+// расписание (v1.7).
+func FromSettings(s Settings) *Limiter {
+	return newLimiter(func(t time.Time) float64 { return float64(s.BitsAt(t)) / 8 })
+}
+
+// burstFor — ведро: десятая доля секунды трафика, не меньше 32 КБ. Поток идёт
+// ровно, без рывков «секунду всё, секунду ничего».
+func burstFor(rate float64) float64 {
+	if b := rate / 10; b > 32<<10 {
+		return b
+	}
+	return 32 << 10
+}
 
 // Wait берёт n байт из полосы и, если их не хватает, ждёт. Долг остаётся в
 // ведре: следующий читатель подождёт и за него — так суммарная скорость
-// держится при любом числе потребителей.
+// держится при любом числе потребителей. Без ограничения долг прощается.
 func (l *Limiter) Wait(ctx context.Context, n int) error {
 	l.mu.Lock()
 	now := l.now()
-	if !l.last.IsZero() {
-		l.tokens += now.Sub(l.last).Seconds() * l.rate
-		if l.tokens > l.burst {
-			l.tokens = l.burst
+	rate := l.rateAt(now)
+	if rate <= 0 {
+		l.tokens, l.last = 0, now
+		l.mu.Unlock()
+		return ctx.Err()
+	}
+	burst := burstFor(rate)
+	if l.last.IsZero() {
+		l.tokens = burst
+	} else {
+		l.tokens += now.Sub(l.last).Seconds() * rate
+		if l.tokens > burst {
+			l.tokens = burst
 		}
 	}
 	l.last = now
 	l.tokens -= float64(n)
 	var wait time.Duration
 	if l.tokens < 0 {
-		wait = time.Duration(-l.tokens / l.rate * float64(time.Second))
+		wait = time.Duration(-l.tokens / rate * float64(time.Second))
 	}
 	l.mu.Unlock()
 
@@ -69,8 +95,20 @@ func (l *Limiter) Wait(ctx context.Context, n int) error {
 	return ctx.Err()
 }
 
+// chunk — сколько читать за раз: ведро при ограничении, крупнее без него.
+func (l *Limiter) chunk() int {
+	l.mu.Lock()
+	rate := l.rateAt(l.now())
+	l.mu.Unlock()
+	if rate <= 0 {
+		return 256 << 10
+	}
+	return int(burstFor(rate))
+}
+
 // Reader — поток, читаемый не быстрее полосы. Крупные чтения режутся до
-// размера ведра, чтобы ожидание шло мелкими шагами и вовремя замечало отмену.
+// размера ведра, чтобы ожидание шло мелкими шагами, вовремя замечало отмену
+// и смену окна расписания.
 func (l *Limiter) Reader(ctx context.Context, r io.Reader) io.Reader {
 	return &reader{ctx: ctx, r: r, l: l}
 }
@@ -82,7 +120,7 @@ type reader struct {
 }
 
 func (r *reader) Read(p []byte) (int, error) {
-	if max := int(r.l.burst); len(p) > max {
+	if max := r.l.chunk(); len(p) > max {
 		p = p[:max]
 	}
 	n, err := r.r.Read(p)

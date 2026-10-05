@@ -147,10 +147,11 @@ func (r *Registry) build(ctx context.Context, destinationID string) (cachedDesti
 		pluginType string
 		endpoint   string
 		bps        sql.NullInt64
+		schedule   sql.NullString
 	)
 	err := r.db.QueryRowContext(ctx,
-		`SELECT plugin_type, connection_endpoint, throttle_bps FROM R_Destinations WHERE id = ?`,
-		destinationID).Scan(&pluginType, &endpoint, &bps)
+		`SELECT plugin_type, connection_endpoint, throttle_bps, throttle_schedule FROM R_Destinations WHERE id = ?`,
+		destinationID).Scan(&pluginType, &endpoint, &bps, &schedule)
 	if errors.Is(err, sql.ErrNoRows) {
 		return cachedDestination{}, fmt.Errorf("%w: %s", ErrDestinationMissing, destinationID)
 	}
@@ -169,9 +170,17 @@ func (r *Registry) build(ctx context.Context, destinationID string) (cachedDesti
 	if err != nil {
 		return cachedDestination{}, fmt.Errorf("поднять назначение %s (%s): %w", destinationID, pluginType, err)
 	}
+	// Скорость: обычное ограничение плюс расписание (v1.7). Расписание
+	// проверено при записи; не разобралось сейчас — громкий отказ, а не тихая
+	// заливка на полной скорости в часы, когда канал нужен людям.
+	sched, err := throttle.ParseSchedule([]byte(schedule.String))
+	if err != nil {
+		return cachedDestination{}, fmt.Errorf("назначение %s: %w", destinationID, err)
+	}
+	settings := throttle.Settings{DefaultBPS: bps.Int64, Schedule: sched}
 	built := cachedDestination{raw: plugin, limited: plugin}
-	if bps.Valid && bps.Int64 > 0 {
-		built.limited = throttle.Wrap(plugin, throttle.FromBitsPerSecond(bps.Int64))
+	if settings.Limited() {
+		built.limited = throttle.Wrap(plugin, throttle.FromSettings(settings))
 	}
 	return built, nil
 }

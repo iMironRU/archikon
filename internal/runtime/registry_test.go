@@ -291,3 +291,32 @@ func TestThrottledDestination(t *testing.T) {
 		t.Fatal("ограничение снято, а плагин по-прежнему в обёртке")
 	}
 }
+
+// Только расписание, без обычного ограничения — назначение всё равно в
+// обёртке: в окнах скорость ограничена.
+func TestScheduleOnlyDestinationIsThrottled(t *testing.T) {
+	db := openDB(t)
+	addDestination(t, db, "dst-1", "local", `{"path":`+quote(t.TempDir())+`}`)
+	if _, err := db.Exec(`UPDATE R_Destinations SET throttle_schedule = ? WHERE id = 'dst-1'`,
+		`{"timezone":"UTC","windows":[{"from":"08:00","to":"20:00","bps":10000000}]}`); err != nil {
+		t.Fatal(err)
+	}
+	reg := NewRegistry(db, stubSecrets{})
+	limited, _, err := reg.For(context.Background(), "dst-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, _, _ := reg.Unthrottled().For(context.Background(), "dst-1")
+	if limited == raw {
+		t.Fatal("расписание задано, а плагин отдан без обёртки")
+	}
+
+	// Испорченное расписание — отказ, а не заливка на полной скорости.
+	if _, err := db.Exec(`UPDATE R_Destinations SET throttle_schedule = '{"windows":[{"from":"мусор"}]}' WHERE id = 'dst-1'`); err != nil {
+		t.Fatal(err)
+	}
+	reg.Invalidate("dst-1")
+	if _, _, err := reg.For(context.Background(), "dst-1"); err == nil {
+		t.Fatal("испорченное расписание молча проигнорировано")
+	}
+}
