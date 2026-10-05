@@ -45,6 +45,13 @@ func newEnv(t *testing.T, unlocked bool) *testEnv {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// Назначение, на которое ссылаются тестовые политики: политика с
+	// несуществующим назначением отвергается при создании (v1.10).
+	if _, err := db.Exec(`INSERT INTO R_Destinations
+		(id, name, plugin_type, connection_endpoint, capabilities_json)
+		VALUES ('dst-1','Папка','local','{}','{}')`); err != nil {
+		t.Fatal(err)
+	}
 
 	instance, err := NewInstance(context.Background(), db)
 	if err != nil {
@@ -224,10 +231,14 @@ func TestCreateDestinationSeparatesCredentials(t *testing.T) {
 		t.Fatalf("креды искажены: %s", creds)
 	}
 
-	// Назначение видно через проекцию.
+	// Назначение видно через проекцию (рядом — засеянное окружением dst-1).
 	rec = env.do(t, http.MethodGet, "/api/v1/destinations", viewerToken, nil)
-	if list := decode[[]map[string]any](t, rec); len(list) != 1 {
-		t.Fatalf("назначений в списке %d", len(list))
+	found := false
+	for _, d := range decode[[]map[string]any](t, rec) {
+		found = found || d["id"] == id
+	}
+	if !found {
+		t.Fatal("назначения нет в списке")
 	}
 }
 

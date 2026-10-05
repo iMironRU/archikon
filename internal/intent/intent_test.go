@@ -311,3 +311,43 @@ func TestEventsReturnsChronology(t *testing.T) {
 		t.Fatalf("хвост журнала = %+v, ожидалось одно событие %d", tail, second)
 	}
 }
+
+// Новая версия забирает источники политики: иначе они остались бы на
+// погашенной версии, и планировщик молча перестал бы их бэкапить (мастер
+// §10.4, v1.10). Источник чужой политики не трогается.
+func TestPolicyVersionMovesItsSources(t *testing.T) {
+	s, db := openStore(t)
+	ctx := context.Background()
+
+	for _, id := range []string{"pol-1", "pol-2"} {
+		if _, err := s.Record(ctx, policyEvent(id, "Классика", ActionCreate)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := db.Exec(`INSERT INTO R_Sources
+		(native_id, name, source_type, engine, normalized_coordinate, coordinate_form, status,
+		 active_policy_id, active_policy_version)
+		VALUES ('src-1','Бухгалтерия','CLIENT_SERVER','MSSQL','srv:1433/buh','SQL','OK','pol-1',1),
+		       ('src-2','Зарплата','CLIENT_SERVER','MSSQL','srv:1433/zup','SQL','OK','pol-2',1)`); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := s.Record(ctx, policyEvent("pol-1", "Долгая", ActionUpdate)); err != nil {
+		t.Fatal(err)
+	}
+
+	version := func(source string) int {
+		t.Helper()
+		var v int
+		if err := db.QueryRow(`SELECT active_policy_version FROM R_Sources WHERE native_id = ?`, source).Scan(&v); err != nil {
+			t.Fatal(err)
+		}
+		return v
+	}
+	if got := version("src-1"); got != 2 {
+		t.Fatalf("источник политики на версии %d, ожидалась 2", got)
+	}
+	if got := version("src-2"); got != 1 {
+		t.Fatalf("источник чужой политики сдвинут на версию %d", got)
+	}
+}

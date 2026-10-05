@@ -142,6 +142,17 @@ func projectPolicy(ctx context.Context, tx *sql.Tx, e Event) error {
 	if err != nil {
 		return fmt.Errorf("создать версию %d политики %s: %w", version, e.EntityID, err)
 	}
+
+	// Источники политики переходят на новую версию: новые копии — по новой
+	// схеме (мастер §10.4), точки, снятые по прежней, доживают по своим флагам.
+	// Без этого источник остался бы на погашенной версии, и планировщик, который
+	// берёт только действующие, молча перестал бы его бэкапить (v1.10).
+	if _, err := tx.ExecContext(ctx,
+		`UPDATE R_Sources SET active_policy_version = ?
+		  WHERE active_policy_id = ? AND active_policy_version <> ?`,
+		version, e.EntityID, version); err != nil {
+		return fmt.Errorf("перевести источники на версию %d политики %s: %w", version, e.EntityID, err)
+	}
 	return nil
 }
 

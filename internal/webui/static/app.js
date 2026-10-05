@@ -846,17 +846,22 @@ async function renderPolicies() {
   try {
     const [policies, destinations] = await Promise.all([api("/policies"), api("/destinations")]);
     const view = el("div", {}, el("h1", {}, "Политики"));
-    view.append(el("button", { className: "ghost", style: "margin-bottom:12px", onclick: newPolicyForm }, "+ Новая политика"));
+    view.append(el("button", { className: "ghost", style: "margin-bottom:12px", onclick: () => policyForm() }, "+ Новая политика"));
 
     const destName = (id) => destinations.find((d) => d.id === id)?.name || id;
     const active = policies.filter((p) => p.active);
     if (!active.length) view.append(el("div", { className: "empty" }, "Активных политик нет."));
     for (const p of active) {
       const dests = (p.destinations || []).map(destName).join(", ") || "нет назначений";
+      const actions = [el("button", { className: "link", onclick: () => policyForm(p) }, "новая версия")];
+      if (p.version > 1) {
+        actions.push(el("button", { className: "link", onclick: () => renderPolicyVersions(p.id) }, `история версий (${p.version})`));
+      }
       view.append(el("div", { className: "card" },
         el("div", { className: "title" }, `${p.name} · v${p.version}`),
-        el("div", { className: "sub" }, `${methodTitle(p.method_class)} · ${p.retention_preset} · ${p.cron_schedule} (${p.timezone})`),
-        el("div", { className: "sub" }, `→ ${dests}`),
+        el("div", { className: "sub" }, `${methodTitle(p.method_class)} · ${retentionTitle(p)} · ${p.cron_schedule} (${p.timezone})`),
+        el("div", { className: "sub" }, `→ ${dests} · источников: ${p.sources_count}`),
+        el("div", { className: "row", style: "gap:10px;margin-top:8px" }, ...actions),
       ));
     }
 
@@ -881,73 +886,161 @@ async function renderPolicies() {
   }
 }
 
-async function newPolicyForm() {
+// Схемы пресетов фиксированы: для них сервер берёт пресет, а не числа (§10.3).
+const GFS_PRESETS = {
+  SIMPLE: { daily: 7, weekly: 0, monthly: 0 },
+  GFS_CLASSIC: { daily: 7, weekly: 4, monthly: 12 },
+  LONG: { daily: 14, weekly: 8, monthly: 24 },
+};
+const PRESET_NAMES = { SIMPLE: "Простая", GFS_CLASSIC: "Классика GFS", LONG: "Долгая", CUSTOM: "Своя" };
+
+function retentionTitle(p) {
+  const g = GFS_PRESETS[p.retention_preset] || p.retention_gfs || {};
+  return `${PRESET_NAMES[p.retention_preset] || p.retention_preset} ${g.daily ?? 0}-${g.weekly ?? 0}-${g.monthly ?? 0}`;
+}
+
+// policyForm — новая политика или новая версия существующей (current).
+//
+// Версия forward-only: прежняя остаётся в истории, источники политики
+// переходят на новую, а снятые точки доживают по своей схеме (мастер §10.4).
+// Последствия показываем ДО сохранения — иначе интерфейс говорит одно, а
+// поведение другое.
+async function policyForm(current) {
   let destinations = [];
   try { destinations = await api("/destinations"); } catch (e) { return handleLoadError(e); }
 
-  const name = el("input", { type: "text", value: "Классика" });
-  const cron = el("input", { type: "text", value: "0 3 * * *" });
-  const tz = el("input", { type: "text", value: "Asia/Yekaterinburg" });
+  const name = el("input", { type: "text", value: current?.name || "Классика" });
+  const cron = el("input", { type: "text", value: current?.cron_schedule || "0 3 * * *" });
+  const tz = el("input", { type: "text", value: current?.timezone || Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC" });
   const preset = el("select", {},
-    el("option", { value: "GFS_CLASSIC" }, "Классика GFS 7-4-12"),
-    el("option", { value: "SIMPLE" }, "Простая 7"),
-    el("option", { value: "LONG" }, "Долгая 14-8-24"),
+    ...["GFS_CLASSIC", "SIMPLE", "LONG"].map((k) => {
+      const g = GFS_PRESETS[k];
+      return el("option", { value: k }, `${PRESET_NAMES[k]} ${g.daily}-${g.weekly}-${g.monthly}`);
+    }),
+    el("option", { value: "CUSTOM" }, "Своя схема"),
   );
-  // Класс метода — концепция политики (инв. 16); реализацию под базу подберёт
-  // ядро. Несовместимую пару «класс × база» API отвергнет при назначении.
-  const methodClass = el("select", {},
-    el("option", { value: "SNAPSHOT" }, methodTitle("SNAPSHOT")),
-    el("option", { value: "PHYSICAL" }, methodTitle("PHYSICAL")),
-    el("option", { value: "LOGICAL" }, methodTitle("LOGICAL")),
-  );
-  const dest = el("select", {}, ...destinations.map((d) => el("option", { value: d.id }, `${d.name} (${d.plugin_type})`)));
-  const err = el("div", { className: "err" });
+  preset.value = current?.retention_preset || "GFS_CLASSIC";
 
-  const gfsByPreset = {
-    GFS_CLASSIC: { daily: 7, weekly: 4, monthly: 12 },
-    SIMPLE: { daily: 7, weekly: 0, monthly: 0 },
-    LONG: { daily: 14, weekly: 8, monthly: 24 },
-  };
+  // Своя схема: дневных / недельных / месячных копий в окне хранения.
+  const g0 = current?.retention_preset === "CUSTOM" ? current.retention_gfs : GFS_PRESETS.GFS_CLASSIC;
+  const num = (v) => el("input", { type: "number", min: "0", value: String(v ?? 0), style: "width:80px" });
+  const daily = num(g0.daily), weekly = num(g0.weekly), monthly = num(g0.monthly);
+  const custom = el("div", { className: "row", style: "gap:10px" },
+    labeled("Дневных", daily), labeled("Недельных", weekly), labeled("Месячных", monthly));
+  const syncCustom = () => { custom.hidden = preset.value !== "CUSTOM"; };
+  preset.addEventListener("change", syncCustom);
+  syncCustom();
+
+  // Класс метода — концепция политики (инв. 16); реализацию под базу подберёт
+  // ядро. Несовместимую пару «класс × база» API отвергнет — с именами баз.
+  const methodClass = el("select", {},
+    ...["SNAPSHOT", "PHYSICAL", "LOGICAL"].map((c) => el("option", { value: c }, methodTitle(c))));
+  methodClass.value = current?.method_class || "SNAPSHOT";
+  const dest = el("select", {}, ...destinations.map((d) => el("option", { value: d.id }, `${d.name} (${d.plugin_type})`)));
+  if (current?.destinations?.length) dest.value = current.destinations[0];
+  const err = el("div", { className: "err" });
 
   const save = async () => {
     err.textContent = "";
     if (!dest.value) { err.textContent = "сначала заведите назначение — копиям некуда ложиться"; return; }
+    const gfs = preset.value === "CUSTOM"
+      ? { daily: Number(daily.value), weekly: Number(weekly.value), monthly: Number(monthly.value) }
+      : GFS_PRESETS[preset.value];
+    const body = {
+      name: name.value,
+      cron_schedule: cron.value,
+      timezone: tz.value,
+      method_class: methodClass.value,
+      retention_preset: preset.value,
+      retention_gfs: gfs,
+      // Чего форма не показывает, переносится из текущей версии как было:
+      // шифрование выключается только осознанно (§12.1), не правкой расписания.
+      verification_rules: current?.verification_rules || { deep_verify_days: 7 },
+      encryption_enabled: current ? current.encryption_enabled : true,
+      naming_template: current?.naming_template || "{base}_{date}_{time}_{short}",
+      destinations: [dest.value],
+      channels: current?.channels || [],
+    };
     try {
-      await api("/policies", {
-        method: "POST",
-        body: {
-          name: name.value,
-          cron_schedule: cron.value,
-          timezone: tz.value,
-          method_class: methodClass.value,
-          retention_preset: preset.value,
-          retention_gfs: gfsByPreset[preset.value],
-          verification_rules: { deep_verify_days: 7 },
-          encryption_enabled: true,
-          naming_template: "{base}_{date}_{time}_{short}",
-          destinations: [dest.value],
-          channels: [],
-        },
-      });
-      toast("Политика создана");
+      if (!current) {
+        await api("/policies", { method: "POST", body });
+        toast("Политика создана");
+      } else {
+        const res = await api(`/policies/${current.id}/versions`, { method: "POST", body });
+        toast(`Версия v${res.version} действует · источников переведено: ${res.sources_moved}` +
+          (res.warning ? ` · ${res.warning}` : ""));
+      }
       showScreen("policies");
     } catch (e) { err.textContent = e.message; }
   };
 
+  const consequences = current ? el("div", { className: "warn-box" },
+    `Версия v${current.version + 1} заменит v${current.version}. Источников перейдёт на неё: ${current.sources_count}. ` +
+    (current.alive_points_count
+      ? `Новая схема хранения — только для будущих копий; уже снятые точки (${current.alive_points_count}) доживут по прежней.`
+      : "Снятых точек у политики пока нет.")) : "";
+
   render(el("div", { className: "stack" },
     el("button", { className: "link", onclick: () => showScreen("policies") }, "← назад"),
-    el("h1", {}, "Новая политика"),
+    el("h1", {}, current ? `Новая версия «${current.name}»` : "Новая политика"),
     labeled("Имя", name),
     labeled("Расписание (cron)", cron),
     labeled("Часовой пояс", tz),
     labeled("Метод", methodClass),
-    labeled("Retention", preset),
+    labeled("Хранение (GFS)", preset),
+    custom,
     destinations.length
       ? labeled("Назначение", dest)
       : el("div", { className: "warn-box" }, "Назначений нет: заведите папку в разделе «Назначения» ниже на экране политик."),
-    el("button", { className: "primary", onclick: save }, "Создать"),
+    consequences,
+    el("button", { className: "primary", onclick: save }, current ? `Создать версию v${current.version + 1}` : "Создать"),
     err,
   ));
+}
+
+// renderPolicyVersions — история версий: что действует, что и когда менялось.
+async function renderPolicyVersions(policyID) {
+  const back = el("button", { className: "link", onclick: () => showScreen("policies") }, "← назад");
+  render(el("div", {}, back, el("h1", {}, "История версий"), el("div", { className: "muted" }, "Загрузка…")));
+  try {
+    const [policies, destinations] = await Promise.all([api("/policies"), api("/destinations")]);
+    const versions = policies.filter((p) => p.id === policyID).sort((a, b) => b.version - a.version);
+    const destName = (id) => destinations.find((d) => d.id === id)?.name || id;
+    const view = el("div", {}, back, el("h1", {}, "История версий"),
+      el("div", { className: "sub", style: "margin-bottom:12px" },
+        "Точки, снятые по прежней версии, доживают по её схеме хранения."));
+    versions.forEach((p, i) => {
+      const prev = versions[i + 1];
+      const changed = prev ? policyChanges(prev, p) : [];
+      view.append(el("div", { className: "card" },
+        el("div", { className: "row" },
+          el("span", { className: "dot " + (p.active ? "s-green" : "s-grey") }),
+          el("div", { className: "grow" },
+            el("div", { className: "title" }, `v${p.version} · ${p.name}${p.active ? " · действует" : ""}`),
+            el("div", { className: "sub" }, `создана ${fmtWhen(p.created_at)}`),
+            el("div", { className: "sub" }, `${methodTitle(p.method_class)} · ${retentionTitle(p)} · ${p.cron_schedule} (${p.timezone})`),
+            el("div", { className: "sub" }, `→ ${(p.destinations || []).map(destName).join(", ") || "нет назначений"}`),
+            changed.length ? el("div", { className: "sub", style: "color:var(--warn)" }, `изменено: ${changed.join(", ")}`) : "",
+          ),
+        ),
+      ));
+    });
+    render(view);
+  } catch (e) {
+    handleLoadError(e);
+  }
+}
+
+// policyChanges — что поменялось между версиями, человеческими словами.
+function policyChanges(a, b) {
+  const out = [];
+  if (a.name !== b.name) out.push("имя");
+  if (a.cron_schedule !== b.cron_schedule || a.timezone !== b.timezone) out.push("расписание");
+  if (a.method_class !== b.method_class) out.push("метод");
+  if (retentionTitle(a) !== retentionTitle(b)) out.push("хранение");
+  if (JSON.stringify(a.destinations) !== JSON.stringify(b.destinations)) out.push("назначения");
+  if (a.encryption_enabled !== b.encryption_enabled) out.push("шифрование");
+  return out;
 }
 
 // newS3DestinationForm — бакет S3 (AWS и совместимые: Garage, MinIO, Яндекс).

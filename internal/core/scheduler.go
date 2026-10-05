@@ -365,6 +365,40 @@ func NextRun(src ProtectedSource) (time.Time, error) {
 	return schedule.Next(anchor.In(loc)), nil
 }
 
+// ValidateSchedule — разбирается ли расписание и известен ли пояс. Зовётся
+// при настройке политики: кривой cron иначе всплыл бы ошибкой каждого тика
+// (v1.10).
+func ValidateSchedule(cronExpr, timezone string) error {
+	if _, err := time.LoadLocation(orUTC(timezone)); err != nil {
+		return fmt.Errorf("часовой пояс %q: %w", timezone, err)
+	}
+	if _, err := cron.ParseStandard(cronExpr); err != nil {
+		return fmt.Errorf("расписание %q: %w", cronExpr, err)
+	}
+	return nil
+}
+
+// ValidateRetention — пригодна ли схема хранения (v1.10). Своя схема — без
+// отрицательных чисел и хотя бы с одним дневным слотом: иначе свежая копия
+// не попала бы ни в один слот и истекла бы на ближайшей ротации.
+//
+// Строже, чем retentionOf, нарочно: та читает уже сохранённые политики, и
+// отказ там остановил бы бэкап всех источников.
+func ValidateRetention(preset string, raw json.RawMessage) error {
+	gfs, err := retentionOf(preset, string(raw))
+	if err != nil {
+		return err
+	}
+	if gfs.Daily < 0 || gfs.Weekly < 0 || gfs.Monthly < 0 {
+		return fmt.Errorf("схема хранения %d-%d-%d: отрицательных слотов не бывает", gfs.Daily, gfs.Weekly, gfs.Monthly)
+	}
+	if gfs.Daily < 1 {
+		return fmt.Errorf("схема хранения %d-%d-%d: нужен хотя бы один дневной слот — иначе свежая копия сразу истечёт",
+			gfs.Daily, gfs.Weekly, gfs.Monthly)
+	}
+	return nil
+}
+
 // LoadProtectedSource — один источник с активной версией политики.
 func LoadProtectedSource(ctx context.Context, db *sql.DB, sourceID string) (ProtectedSource, error) {
 	sources, err := loadProtected(ctx, db, ` AND s.native_id = ?`, sourceID)
