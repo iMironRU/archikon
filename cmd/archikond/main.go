@@ -23,6 +23,12 @@ import (
 	"path/filepath"
 	"syscall"
 	"time"
+	// База часовых поясов внутри бинарника. Без неё на сервере, где нет
+	// установленного Go, time.LoadLocation("Asia/Yekaterinburg") отвечает
+	// «unknown time zone»: у каждой политики есть часовой пояс, и планировщик
+	// не запустил бы ни одной задачи. На машине разработки это не видно —
+	// Go берёт базу из своего каталога установки.
+	_ "time/tzdata"
 
 	"github.com/archikon/archikon/internal/api"
 	"github.com/archikon/archikon/internal/core"
