@@ -58,9 +58,9 @@ func (p *SrvInfoProvider) Discover(ctx context.Context) ([]Candidate, error) {
 			continue
 		}
 
-		registries, err := filepath.Glob(filepath.Join(root, "reg_*", "1CV8Clsto.lst"))
+		registries, err := clusterRegistries(root)
 		if err != nil {
-			return nil, fmt.Errorf("искать реестры кластера в %s: %w", root, err)
+			return nil, err
 		}
 		for _, path := range registries {
 			if err := ctx.Err(); err != nil {
@@ -79,6 +79,35 @@ func (p *SrvInfoProvider) Discover(ctx context.Context) ([]Candidate, error) {
 		return nil, fmt.Errorf("%w: %s", ErrRegistryUnparsed, strings.Join(problems, "; "))
 	}
 	return found, nil
+}
+
+// Имена файла реестра кластера. Основной — 1CV8Clst.lst: в него платформа
+// пишет изменения (проверено на 8.3.27 — новая база появилась там). Рядом
+// лежит 1CV8Clsto.lst — копия от одной из прошлых правок; её берём, только
+// если основного нет. Читать оба и объединять нельзя: из устаревшей копии
+// всплыли бы удалённые базы (design-doc §0.1, v1.8).
+const (
+	registryFile     = "1CV8Clst.lst"
+	registryFileCopy = "1CV8Clsto.lst"
+)
+
+// clusterRegistries — по одному файлу реестра на каталог reg_* кластера.
+func clusterRegistries(root string) ([]string, error) {
+	dirs, err := filepath.Glob(filepath.Join(root, "reg_*"))
+	if err != nil {
+		return nil, fmt.Errorf("искать реестры кластера в %s: %w", root, err)
+	}
+	var out []string
+	for _, dir := range dirs {
+		for _, name := range []string{registryFile, registryFileCopy} {
+			path := filepath.Join(dir, name)
+			if _, err := os.Stat(path); err == nil {
+				out = append(out, path)
+				break
+			}
+		}
+	}
+	return out, nil
 }
 
 func (p *SrvInfoProvider) readRegistry(path string) ([]Candidate, error) {
@@ -112,7 +141,7 @@ type ClusterBase struct {
 	DBName   string
 }
 
-// Формат `1CV8Clsto.lst` недокументирован: это вложенные списки в фигурных
+// Формат реестра кластера недокументирован: это вложенные списки в фигурных
 // скобках. Разбираем ровно те две формы, которые нужны, и не притворяемся,
 // что понимаем файл целиком.
 var (
@@ -126,7 +155,7 @@ var (
 			`,"([^"]*)","([^"]*)","([^"]*)","([^"]*)","([^"]*)"`)
 )
 
-// ParseClusterRegistry разбирает содержимое `1CV8Clsto.lst`.
+// ParseClusterRegistry разбирает содержимое реестра кластера (1CV8Clst.lst).
 func ParseClusterRegistry(text string) (Cluster, error) {
 	head := rxCluster.FindStringSubmatch(text)
 	if head == nil {

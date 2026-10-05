@@ -55,8 +55,13 @@ func resolveStaging(ctx context.Context, db *sql.DB, cfg Config) (Staging, error
 	return Staging{SQLServerPath: dir, LocalPath: dir}, nil
 }
 
-// checkStagingVisible — Архикон обязан видеть staging: иначе копия ляжет на
+// checkStagingVisible — Архикону в staging нужно и читать (готовый .bak), и
+// писать (копию для RESTORE VERIFYONLY и восстановления). Иначе копия ляжет на
 // стороне SQL Server и там и останется, а задача упадёт после долгого BACKUP.
+//
+// Одного «каталог виден» мало: право на атрибуты бывает без права читать и
+// писать — так выглядит каталог бэкапов экземпляра для процесса не под
+// LocalSystem. Поэтому пробный файл: создать, прочитать, удалить.
 func checkStagingVisible(st Staging) error {
 	info, err := os.Stat(st.LocalPath)
 	if err != nil {
@@ -64,6 +69,20 @@ func checkStagingVisible(st Staging) error {
 	}
 	if !info.IsDir() {
 		return fmt.Errorf("staging %s — не каталог", st.LocalPath)
+	}
+	probe, err := os.CreateTemp(st.LocalPath, "archikon-probe-*")
+	if err != nil {
+		return fmt.Errorf("Архикон не может писать в staging %s (служба под LocalSystem или права на каталог): %w", st.LocalPath, err)
+	}
+	name := probe.Name()
+	_, werr := probe.WriteString("archikon")
+	_ = probe.Close()
+	defer func() { _ = os.Remove(name) }()
+	if werr != nil {
+		return fmt.Errorf("Архикон не может писать в staging %s: %w", st.LocalPath, werr)
+	}
+	if _, err := os.ReadFile(name); err != nil {
+		return fmt.Errorf("Архикон не может читать из staging %s: %w", st.LocalPath, err)
 	}
 	return nil
 }

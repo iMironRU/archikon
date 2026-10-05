@@ -84,7 +84,7 @@ func TestUnparsedRegistryIsAnError(t *testing.T) {
 	if err := os.MkdirAll(regDir, 0o750); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(regDir, "1CV8Clsto.lst"), []byte("мусор"), 0o640); err != nil {
+	if err := os.WriteFile(filepath.Join(regDir, "1CV8Clst.lst"), []byte("мусор"), 0o640); err != nil {
 		t.Fatal(err)
 	}
 
@@ -112,7 +112,7 @@ func TestSrvInfoProviderReadsRegistry(t *testing.T) {
 	if err := os.MkdirAll(regDir, 0o750); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(regDir, "1CV8Clsto.lst"), []byte(clusterRegistry), 0o640); err != nil {
+	if err := os.WriteFile(filepath.Join(regDir, "1CV8Clst.lst"), []byte(clusterRegistry), 0o640); err != nil {
 		t.Fatal(err)
 	}
 
@@ -379,7 +379,7 @@ func TestScanCollectsFailuresAndResults(t *testing.T) {
 	if err := os.MkdirAll(regDir, 0o750); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(regDir, "1CV8Clsto.lst"), []byte("мусор"), 0o640); err != nil {
+	if err := os.WriteFile(filepath.Join(regDir, "1CV8Clst.lst"), []byte("мусор"), 0o640); err != nil {
 		t.Fatal(err)
 	}
 
@@ -445,5 +445,46 @@ func TestFileWalkSkipsServiceArtifacts(t *testing.T) {
 	}
 	if len(candidates) != 1 || candidates[0].Name != "Бухгалтерия" {
 		t.Fatalf("служебные кэши не отсеяны, найдено: %+v", candidates)
+	}
+}
+
+// Основной реестр — 1CV8Clst.lst; устаревшая копия 1CV8Clsto.lst рядом не
+// должна ни подменять его, ни добавлять «призраков» (найдено на живом
+// кластере 8.3.27: новая база была только в основном файле).
+func TestSrvInfoPrefersCurrentRegistry(t *testing.T) {
+	root := t.TempDir()
+	regDir := filepath.Join(root, "reg_1541")
+	if err := os.MkdirAll(regDir, 0o750); err != nil {
+		t.Fatal(err)
+	}
+	current := `{1,
+{d7a5a4b0-3f2e-4c11-9d33-11aa22bb33cc,"Локальный кластер",1541,"SRV-1C",1,1560,0,0,0},
+{b91af688-3f07-4970-92f7-99c0664b3043,"archikon_test","","MSSQLServer","localhost\SQL2022","archikon_test","onec_test","","",0}
+}`
+	stale := `{1,
+{d7a5a4b0-3f2e-4c11-9d33-11aa22bb33cc,"Локальный кластер",1541,"SRV-1C",1,1560,0,0,0},
+{4a1102cd-1111-2222-3333-444455556666,"удалённая","","MSSQLServer","SRV-SQL","old_buh","u","","",0}
+}`
+	if err := os.WriteFile(filepath.Join(regDir, "1CV8Clst.lst"), []byte(current), 0o640); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(regDir, "1CV8Clsto.lst"), []byte(stale), 0o640); err != nil {
+		t.Fatal(err)
+	}
+	found, err := (&SrvInfoProvider{Roots: []string{root}}).Discover(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(found) != 1 || found[0].DBName != "archikon_test" {
+		t.Fatalf("найдено %+v — ожидалась одна archikon_test из основного реестра", found)
+	}
+
+	// Основного нет — берём копию: лучше устаревший список, чем никакого.
+	if err := os.Remove(filepath.Join(regDir, "1CV8Clst.lst")); err != nil {
+		t.Fatal(err)
+	}
+	found, err = (&SrvInfoProvider{Roots: []string{root}}).Discover(context.Background())
+	if err != nil || len(found) != 1 || found[0].DBName != "old_buh" {
+		t.Fatalf("без основного реестра копия не прочитана: %+v %v", found, err)
 	}
 }

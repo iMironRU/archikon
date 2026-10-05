@@ -2,6 +2,8 @@ package mssql
 
 import (
 	"errors"
+	"os"
+	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
@@ -336,5 +338,22 @@ func TestVerifyErrorClassification(t *testing.T) {
 	}}
 	if call, _ := isCallError(corrupt); call {
 		t.Fatal("повреждённая копия принята за сбой вызова — её никто не понизит")
+	}
+}
+
+// Staging, который Архикон видит, но писать в него не может, — отказ на
+// probe, а не после долгого BACKUP.
+func TestStagingAccessProbe(t *testing.T) {
+	dir := t.TempDir()
+	if err := checkStagingVisible(Staging{SQLServerPath: dir, LocalPath: dir}); err != nil {
+		t.Fatalf("доступный staging отвергнут: %v", err)
+	}
+	entries, _ := os.ReadDir(dir)
+	if len(entries) != 0 {
+		t.Fatalf("пробный файл не убран: %v", entries)
+	}
+	missing := filepath.Join(dir, "нет")
+	if err := checkStagingVisible(Staging{SQLServerPath: missing, LocalPath: missing}); err == nil {
+		t.Fatal("несуществующий staging принят")
 	}
 }
