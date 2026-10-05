@@ -68,18 +68,32 @@ func New(db *sql.DB) *Store { return &Store{db: db} }
 
 // Record записывает намерение и сразу проецирует его в справочники.
 func (s *Store) Record(ctx context.Context, e Event) (int64, error) {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return 0, fmt.Errorf("начать транзакцию намерения: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	id, err := RecordTx(ctx, tx, e)
+	if err != nil {
+		return 0, err
+	}
+	if err := tx.Commit(); err != nil {
+		return 0, fmt.Errorf("зафиксировать намерение: %w", err)
+	}
+	return id, nil
+}
+
+// RecordTx — то же внутри чужой транзакции: когда намерение неотделимо от
+// другой записи (решение оператора о природе источника и назначенная при этом
+// политика) и разъехаться они не должны.
+func RecordTx(ctx context.Context, tx *sql.Tx, e Event) (int64, error) {
 	if len(e.Payload) == 0 {
 		e.Payload = json.RawMessage("{}")
 	}
 	if err := validate(e); err != nil {
 		return 0, err
 	}
-
-	tx, err := s.db.BeginTx(ctx, nil)
-	if err != nil {
-		return 0, fmt.Errorf("начать транзакцию намерения: %w", err)
-	}
-	defer func() { _ = tx.Rollback() }()
 
 	res, err := tx.ExecContext(ctx,
 		`INSERT INTO S_IntentJournal(entity_type, entity_id, action, payload) VALUES (?,?,?,?)`,
@@ -95,9 +109,6 @@ func (s *Store) Record(ctx context.Context, e Event) (int64, error) {
 
 	if err := project(ctx, tx, e); err != nil {
 		return 0, err
-	}
-	if err := tx.Commit(); err != nil {
-		return 0, fmt.Errorf("зафиксировать намерение: %w", err)
 	}
 	return id, nil
 }

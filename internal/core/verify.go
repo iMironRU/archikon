@@ -10,6 +10,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"sync"
 	"time"
 
 	"github.com/archikon/archikon/internal/crypto"
@@ -33,6 +34,11 @@ type VerifiablePoint struct {
 	Hash          string
 	TrustStatus   string
 	Encrypted     bool
+
+	// State и MetaWritten — проверять имеет смысл только живую и дописанную
+	// точку (инв. 4).
+	State       string
+	MetaWritten bool
 }
 
 // Verifier — цикл проверки: дёшево и часто shallow, дорого и выборочно deep.
@@ -43,7 +49,12 @@ type Verifier struct {
 	Methods      MethodResolver
 	Connections  ConnectionResolver
 	StagingDir   string
-	Now          func() time.Time
+
+	// Lane — полоса задач, общая с Scheduler.Lane (v1.9): deep-проверка читает
+	// артефакт целиком и делит с копиями канал и staging.
+	Lane *sync.Mutex
+
+	Now func() time.Time
 }
 
 const (
@@ -297,36 +308,74 @@ func (v *Verifier) Pass(ctx context.Context, deepAfter time.Duration, limit int)
 		return report, err
 	}
 
-	for _, point := range points {
-		report.Checked = append(report.Checked, point.ID)
+	for _, due := range points {
+		report.Checked = append(report.Checked, due.ID)
 
-		// Сначала дешёвая проверка: если файла нет, читать нечего.
-		alive, err := v.CheckIntegrity(ctx, point)
-		if err != nil {
-			report.Failures[point.ID] = err
+		point, ok, err := v.VerifyNow(ctx, due.ID)
+		if errors.Is(err, ErrPointNotVerifiable) {
+			// Пока ждали полосу, точку успели вычистить — проверять нечего.
 			continue
 		}
-		if !alive {
-			if point.TrustStatus == TrustConfirmed {
-				report.Regressed = append(report.Regressed, point.ID)
-			}
-			continue
-		}
-
-		ok, err := v.ValidateRestorability(ctx, point)
 		if err != nil {
-			report.Failures[point.ID] = err
+			report.Failures[due.ID] = err
 			continue
 		}
 		if ok {
-			report.Confirmed = append(report.Confirmed, point.ID)
+			report.Confirmed = append(report.Confirmed, due.ID)
 			continue
 		}
 		if point.TrustStatus == TrustConfirmed {
-			report.Regressed = append(report.Regressed, point.ID)
+			report.Regressed = append(report.Regressed, due.ID)
 		}
 	}
 	return report, nil
+}
+
+// ErrPointNotFound — точки нет в каталоге.
+var ErrPointNotFound = errors.New("точка не найдена")
+
+// ErrPointNotVerifiable — проверять нечего: артефакт вычищен или meta.yml
+// не дописан (такая точка и так не в каталоге, инв. 4).
+var ErrPointNotVerifiable = errors.New("точку нельзя проверить")
+
+// VerifyNow проверяет одну точку: сначала shallow, затем deep. Занимает
+// полосу задач и перечитывает точку уже в ней — пока ждали, её могли
+// проверить или вычистить. Возвращает точку такой, какой она была до
+// проверки: по её trust_status видно, была ли это регрессия.
+//
+// Это и шаг прохода по расписанию, и «проверить сейчас» оператора (v1.9).
+func (v *Verifier) VerifyNow(ctx context.Context, pointID string) (VerifiablePoint, bool, error) {
+	unlock, err := takeLane(ctx, v.Lane)
+	if err != nil {
+		return VerifiablePoint{}, false, err
+	}
+	defer unlock()
+
+	point, err := LoadPoint(ctx, v.DB, pointID)
+	if err != nil {
+		return point, false, err
+	}
+	if err := verifiable(point); err != nil {
+		return point, false, err
+	}
+
+	// Сначала дешёвая проверка: если файла нет, читать нечего.
+	alive, err := v.CheckIntegrity(ctx, point)
+	if err != nil || !alive {
+		return point, false, err
+	}
+	ok, err := v.ValidateRestorability(ctx, point)
+	return point, ok, err
+}
+
+func verifiable(point VerifiablePoint) error {
+	if point.State != "ALIVE" {
+		return fmt.Errorf("%w: артефакт %s", ErrPointNotVerifiable, point.State)
+	}
+	if !point.MetaWritten {
+		return fmt.Errorf("%w: meta.yml не дописан", ErrPointNotVerifiable)
+	}
+	return nil
 }
 
 func (v *Verifier) dueForDeepVerify(ctx context.Context, deepAfter time.Duration, limit int) ([]VerifiablePoint, error) {
@@ -372,14 +421,16 @@ func LoadPoint(ctx context.Context, db *sql.DB, pointID string) (VerifiablePoint
 	err := db.QueryRowContext(ctx,
 		`SELECT p.id, p.source_ref, s.engine, p.class_type, p.destination_ref,
 		        p.artifact_key, p.artifact_size, p.artifact_hash, p.trust_status,
-		        EXISTS(SELECT 1 FROM S_PointKeys k WHERE k.point_id = p.id)
+		        EXISTS(SELECT 1 FROM S_PointKeys k WHERE k.point_id = p.id),
+		        p.artifact_state, p.meta_yml_written
 		   FROM R_RecoveryPoints p
 		   JOIN R_Sources s ON s.native_id = p.source_ref
 		  WHERE p.id = ?`, pointID).Scan(
 		&p.ID, &p.SourceRef, &p.Engine, &p.MethodClass, &p.DestinationID,
-		&p.Key, &p.Size, &p.Hash, &p.TrustStatus, &p.Encrypted)
+		&p.Key, &p.Size, &p.Hash, &p.TrustStatus, &p.Encrypted,
+		&p.State, &p.MetaWritten)
 	if errors.Is(err, sql.ErrNoRows) {
-		return p, fmt.Errorf("точка %s не найдена", pointID)
+		return p, fmt.Errorf("%w: %s", ErrPointNotFound, pointID)
 	}
 	if err != nil {
 		return p, fmt.Errorf("прочитать точку %s: %w", pointID, err)

@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"sync"
 	"time"
 
 	"github.com/robfig/cron/v3"
@@ -63,9 +64,22 @@ type Scheduler struct {
 	// расписание, снятую политику, лежавший инстанс.
 	RPO time.Duration
 
+	// Lane — полоса задач: копии и deep-проверки, по расписанию и по
+	// требованию, идут по одной (v1.9). Общая с Verifier.Lane. Пусто — без
+	// полосы (тесты).
+	Lane *sync.Mutex
+
 	// Now подменяется в тестах; в бою — time.Now.
 	Now func() time.Time
 }
+
+// ErrNotProtected — у источника нет действующей версии политики: снимать
+// нечем и некуда.
+var ErrNotProtected = errors.New("источник не под защитой")
+
+// ErrSourceNotReady — источник не в статусе OK: пропал, вытеснен, распознан
+// как копия. Бэкапить нечего — и по требованию тоже.
+var ErrSourceNotReady = errors.New("источник не готов к копии")
 
 // TickReport — что случилось за проход.
 type TickReport struct {
@@ -115,7 +129,7 @@ func (s *Scheduler) Tick(ctx context.Context) (TickReport, error) {
 			continue
 		}
 
-		if err := s.runOne(ctx, src); err != nil {
+		if err := s.runOne(ctx, src, ""); err != nil {
 			if errors.Is(err, ErrTaskAlreadyRunning) {
 				// Предыдущая задача ещё идёт — это норма для долгой базы,
 				// а не повод для алерта.
@@ -135,7 +149,15 @@ func (s *Scheduler) Tick(ctx context.Context) (TickReport, error) {
 	}
 	report.RPOAlerts = rpoAlerts
 
+	// Ротация удаляет артефакты — тоже по полосе: иначе проверка по требованию
+	// могла бы читать точку, которую ротация в этот момент вычищает, и
+	// понизила бы её как испорченную (v1.9).
+	unlock, err := s.takeLane(ctx)
+	if err != nil {
+		return report, err
+	}
 	sweep, err := Sweep(ctx, s.DB, s.Destinations)
+	unlock()
 	if err != nil {
 		return report, err
 	}
@@ -144,7 +166,54 @@ func (s *Scheduler) Tick(ctx context.Context) (TickReport, error) {
 	return report, nil
 }
 
-func (s *Scheduler) runOne(ctx context.Context, src ProtectedSource) error {
+// RunNow снимает копию источника вне расписания — задача по требованию
+// оператора (v1.9). Ждёт полосу задач, затем перечитывает источник: пока
+// запрос стоял в очереди, политику могли сменить, а источник — потерять.
+func (s *Scheduler) RunNow(ctx context.Context, sourceID, taskID string) error {
+	unlock, err := s.takeLane(ctx)
+	if err != nil {
+		return err
+	}
+	defer unlock()
+
+	src, err := LoadProtectedSource(ctx, s.DB, sourceID)
+	if err != nil {
+		return err
+	}
+	if src.Status != "OK" {
+		return fmt.Errorf("%w: статус %s", ErrSourceNotReady, src.Status)
+	}
+	return s.runLocked(ctx, src, taskID)
+}
+
+func (s *Scheduler) runOne(ctx context.Context, src ProtectedSource, taskID string) error {
+	unlock, err := s.takeLane(ctx)
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	return s.runLocked(ctx, src, taskID)
+}
+
+// takeLane занимает полосу задач. Пока ждали, демон могли остановить — тогда
+// задачу не начинаем.
+func (s *Scheduler) takeLane(ctx context.Context) (func(), error) {
+	return takeLane(ctx, s.Lane)
+}
+
+func takeLane(ctx context.Context, lane *sync.Mutex) (func(), error) {
+	if lane == nil {
+		return func() {}, ctx.Err()
+	}
+	lane.Lock()
+	if err := ctx.Err(); err != nil {
+		lane.Unlock()
+		return nil, err
+	}
+	return lane.Unlock, nil
+}
+
+func (s *Scheduler) runLocked(ctx context.Context, src ProtectedSource, taskID string) error {
 	if len(src.Destinations) == 0 {
 		return fmt.Errorf("у политики %s нет назначений", src.PolicyID)
 	}
@@ -171,6 +240,7 @@ func (s *Scheduler) runOne(ctx context.Context, src ProtectedSource) error {
 	}
 
 	_, err = RunBackup(ctx, s.DB, s.Keyring, BackupRequest{
+		TaskID:         taskID,
 		SourceRef:      src.NativeID,
 		SourceName:     src.Name,
 		Engine:         src.Engine,
@@ -268,25 +338,51 @@ func (s *Scheduler) now() time.Time {
 // отрабатываются пачкой: копия одна, и она свежая — вчерашние слоты уже
 // бессмысленны.
 func IsDue(src ProtectedSource, now time.Time) (bool, error) {
+	next, err := NextRun(src)
+	if err != nil {
+		return false, err
+	}
+	return !next.After(now), nil
+}
+
+// NextRun — ближайший слот расписания после последней удачной копии (или
+// после взятия под защиту), в часовом поясе политики. Слот в прошлом значит
+// «копия просрочена, снимется на ближайшем тике».
+func NextRun(src ProtectedSource) (time.Time, error) {
 	loc, err := time.LoadLocation(orUTC(src.Timezone))
 	if err != nil {
-		return false, fmt.Errorf("часовой пояс политики %q: %w", src.Timezone, err)
+		return time.Time{}, fmt.Errorf("часовой пояс политики %q: %w", src.Timezone, err)
 	}
 	schedule, err := cron.ParseStandard(src.CronSchedule)
 	if err != nil {
-		return false, fmt.Errorf("расписание политики %q: %w", src.CronSchedule, err)
+		return time.Time{}, fmt.Errorf("расписание политики %q: %w", src.CronSchedule, err)
 	}
 
 	anchor := src.PolicyCreated
 	if src.LastSuccessAt.Valid {
 		anchor = src.LastSuccessAt.Time
 	}
-	next := schedule.Next(anchor.In(loc))
-	return !next.After(now.In(loc)), nil
+	return schedule.Next(anchor.In(loc)), nil
+}
+
+// LoadProtectedSource — один источник с активной версией политики.
+func LoadProtectedSource(ctx context.Context, db *sql.DB, sourceID string) (ProtectedSource, error) {
+	sources, err := loadProtected(ctx, db, ` AND s.native_id = ?`, sourceID)
+	if err != nil {
+		return ProtectedSource{}, err
+	}
+	if len(sources) == 0 {
+		return ProtectedSource{}, fmt.Errorf("%w: %s", ErrNotProtected, sourceID)
+	}
+	return sources[0], nil
 }
 
 // LoadProtectedSources собирает источники с активной версией политики.
 func LoadProtectedSources(ctx context.Context, db *sql.DB) ([]ProtectedSource, error) {
+	return loadProtected(ctx, db, "")
+}
+
+func loadProtected(ctx context.Context, db *sql.DB, filter string, args ...any) ([]ProtectedSource, error) {
 	rows, err := db.QueryContext(ctx,
 		`SELECT s.native_id, s.name, s.engine, s.status, s.normalized_coordinate,
 		        COALESCE(s.lineage_fingerprint, s.native_id), s.data_category,
@@ -298,7 +394,7 @@ func LoadProtectedSources(ctx context.Context, db *sql.DB) ([]ProtectedSource, e
 		   FROM R_Sources s
 		   JOIN R_Policies p
 		     ON p.id = s.active_policy_id AND p.version = s.active_policy_version
-		  WHERE p.is_active = 1`)
+		  WHERE p.is_active = 1`+filter, args...)
 	if err != nil {
 		return nil, fmt.Errorf("прочитать защищаемые источники: %w", err)
 	}

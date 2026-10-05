@@ -89,8 +89,13 @@ func PendingDecisions(ctx context.Context, db *sql.DB) ([]PendingDecision, error
 //
 // Правда — в документе; role/lineage_ref в справочнике источника это его кэш,
 // поэтому обновляются они здесь же и одной транзакцией.
+//
+// Политику Decide не трогает: это desired-поле, оно меняется только намерением
+// (инв. 13), иначе назначение при усыновлении не попало бы ни в журнал, ни в
+// git-экспорт. Намерение, неотделимое от решения, вызывающий пишет в withTx —
+// в той же транзакции (design-doc §0.1, v1.9).
 func Decide(
-	ctx context.Context, db *sql.DB, sourceID, decision, policyID string, policyVersion int,
+	ctx context.Context, db *sql.DB, sourceID, decision string, withTx func(*sql.Tx) error,
 ) error {
 	var (
 		role   string
@@ -142,23 +147,11 @@ func Decide(
 		return fmt.Errorf("провести решение %s: %w", recognitionID, err)
 	}
 
-	// Материализация проекции. Политику назначаем только усыновлённому:
-	// припаркованную копию мы не бэкапим по определению.
-	if decision == DecisionAdoptAsFork && policyID != "" {
-		if _, err := tx.ExecContext(ctx,
-			`UPDATE R_Sources SET role = ?, lineage_ref = ?, status = ?,
-			                      active_policy_id = ?, active_policy_version = ?
-			  WHERE native_id = ?`,
-			role, lineageRef, status, policyID, policyVersion, sourceID); err != nil {
-			return fmt.Errorf("обновить источник %s: %w", sourceID, err)
-		}
-	} else {
-		if _, err := tx.ExecContext(ctx,
-			`UPDATE R_Sources SET role = ?, lineage_ref = ?, status = ?,
-			                      active_policy_id = NULL, active_policy_version = NULL
-			  WHERE native_id = ?`, role, lineageRef, status, sourceID); err != nil {
-			return fmt.Errorf("обновить источник %s: %w", sourceID, err)
-		}
+	// Материализация observed-проекции: роль, линия, статус.
+	if _, err := tx.ExecContext(ctx,
+		`UPDATE R_Sources SET role = ?, lineage_ref = ?, status = ? WHERE native_id = ?`,
+		role, lineageRef, status, sourceID); err != nil {
+		return fmt.Errorf("обновить источник %s: %w", sourceID, err)
 	}
 
 	// Ответ запоминается: повторный скан той же координаты больше не спросит
@@ -175,6 +168,11 @@ func Decide(
 		return fmt.Errorf("запомнить привязку координаты источника %s: %w", sourceID, err)
 	}
 
+	if withTx != nil {
+		if err := withTx(tx); err != nil {
+			return err
+		}
+	}
 	return tx.Commit()
 }
 

@@ -414,6 +414,117 @@ func TestRecognitionAdoptAsFork(t *testing.T) {
 	if role != core.RoleFork || status != core.StatusOK || activePolicy != policyID {
 		t.Fatalf("усыновление: роль=%s статус=%s политика=%s", role, status, activePolicy)
 	}
+	// Назначение при усыновлении — намерение, как и «взять под защиту»
+	// (инв. 13, v1.9): иначе оно не переживёт replay и не попадёт в git-экспорт.
+	if n := journaledDesired(t, env.db, "src-копия"); n != 1 {
+		t.Fatalf("событий SourceDesired в журнале: %d, ожидалось 1", n)
+	}
+}
+
+// Несбыточная политика при усыновлении — отказ сразу (§8.5), и решение не
+// проводится наполовину: копия остаётся копией, вопрос остаётся открытым.
+func TestRecognitionAdoptRefusesImpossiblePolicy(t *testing.T) {
+	env := newEnv(t, true)
+	env.server.Methods = stubMethods
+	ctx := context.Background()
+
+	seedSource(t, env.db, "src-оригинал", "srv:1433/buh")
+	seedSource(t, env.db, "src-копия", "srv2:1433/buh")
+	if _, err := core.RegisterCopyCandidate(ctx, env.db, "src-копия", "src-оригинал", "DETECTED_BY_SCANNER"); err != nil {
+		t.Fatal(err)
+	}
+	// Логическая выгрузка для MSSQL не реализована.
+	policyID := createPolicy(t, env, sdk.ClassLogical, []string{"dst-1"})
+
+	rec := env.do(t, http.MethodPost, "/api/v1/sources/src-копия/recognition", operatorToken, map[string]any{
+		"decision":              core.DecisionAdoptAsFork,
+		"active_policy_id":      policyID,
+		"active_policy_version": 1,
+	})
+	if rec.Code != http.StatusUnprocessableEntity {
+		t.Fatalf("код %d, ожидался 422: %s", rec.Code, rec.Body)
+	}
+
+	var role string
+	if err := env.db.QueryRow(`SELECT role FROM R_Sources WHERE native_id='src-копия'`).Scan(&role); err != nil {
+		t.Fatal(err)
+	}
+	if role != core.RoleCopy {
+		t.Fatalf("после отказа роль %s, ожидалась COPY", role)
+	}
+	rec = env.do(t, http.MethodGet, "/api/v1/sources/pending-decisions", viewerToken, nil)
+	if count := decode[map[string]any](t, rec)["count"].(float64); count != 1 {
+		t.Fatalf("после отказа вопросов %v, ожидался 1", count)
+	}
+	if n := journaledDesired(t, env.db, "src-копия"); n != 0 {
+		t.Fatalf("отказ оставил в журнале событий: %d", n)
+	}
+}
+
+// Форк без политики — законное решение: база самостоятельная, под защиту её
+// берут позже обычным назначением.
+func TestRecognitionAdoptWithoutPolicy(t *testing.T) {
+	env := newEnv(t, true)
+	ctx := context.Background()
+
+	seedSource(t, env.db, "src-оригинал", "srv:1433/buh")
+	seedSource(t, env.db, "src-копия", "srv2:1433/buh")
+	if _, err := core.RegisterCopyCandidate(ctx, env.db, "src-копия", "src-оригинал", "DETECTED_BY_SCANNER"); err != nil {
+		t.Fatal(err)
+	}
+
+	rec := env.do(t, http.MethodPost, "/api/v1/sources/src-копия/recognition", operatorToken,
+		map[string]any{"decision": core.DecisionAdoptAsFork})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("код %d: %s", rec.Code, rec.Body)
+	}
+	if got := activePolicyOf(t, env.db, "src-копия"); got != "" {
+		t.Fatalf("политика %q появилась сама", got)
+	}
+	if n := journaledDesired(t, env.db, "src-копия"); n != 0 {
+		t.Fatalf("без смены политики событий в журнале: %d", n)
+	}
+}
+
+// «Оставить копией» снимает политику, если она была, — тоже намерением.
+func TestRecognitionKeepParkedDropsPolicy(t *testing.T) {
+	env := newEnv(t, true)
+	env.server.Methods = stubMethods
+	ctx := context.Background()
+
+	seedSource(t, env.db, "src-оригинал", "srv:1433/buh")
+	seedSource(t, env.db, "src-копия", "srv2:1433/buh")
+	policyID := createPolicy(t, env, sdk.ClassPhysical, []string{"dst-1"})
+	rec := env.do(t, http.MethodPut, "/api/v1/sources/src-копия/protection", operatorToken,
+		map[string]any{"policy_id": policyID, "policy_version": 1})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("защита: код %d: %s", rec.Code, rec.Body)
+	}
+	if _, err := core.RegisterCopyCandidate(ctx, env.db, "src-копия", "src-оригинал", "DETECTED_BY_SCANNER"); err != nil {
+		t.Fatal(err)
+	}
+
+	rec = env.do(t, http.MethodPost, "/api/v1/sources/src-копия/recognition", operatorToken,
+		map[string]any{"decision": core.DecisionKeepParked})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("код %d: %s", rec.Code, rec.Body)
+	}
+	if got := activePolicyOf(t, env.db, "src-копия"); got != "" {
+		t.Fatalf("у припаркованной копии осталась политика %s", got)
+	}
+	if n := journaledDesired(t, env.db, "src-копия"); n != 2 {
+		t.Fatalf("событий SourceDesired: %d, ожидалось 2 (назначение и снятие)", n)
+	}
+}
+
+func journaledDesired(t *testing.T, db *sql.DB, sourceID string) int {
+	t.Helper()
+	var n int
+	if err := db.QueryRow(`SELECT COUNT(*) FROM S_IntentJournal
+		WHERE entity_type = 'SourceDesired' AND entity_id = ?`, sourceID).Scan(&n); err != nil {
+		t.Fatal(err)
+	}
+	return n
 }
 
 // Обнаружение копии — governance-факт: данные оказались там, где их не было.

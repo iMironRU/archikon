@@ -32,6 +32,10 @@ type Keyring interface {
 
 // BackupRequest — всё, что ядро собрало для одной задачи.
 type BackupRequest struct {
+	// TaskID — номер задачи. Пусто — ядро выдаст сам; задача по требованию
+	// получает номер заранее, чтобы оператор видел её в истории (v1.9).
+	TaskID string
+
 	SourceRef     string
 	SourceName    string // настоящее имя базы, для meta.yml
 	Engine        string
@@ -92,7 +96,10 @@ func RunBackup(
 	ctx context.Context, db *sql.DB, kr Keyring, req BackupRequest,
 ) (BackupResult, error) {
 	started := time.Now()
-	res := BackupResult{TaskID: uuid.NewString()}
+	res := BackupResult{TaskID: req.TaskID}
+	if res.TaskID == "" {
+		res.TaskID = uuid.NewString()
+	}
 
 	if err := openTask(ctx, db, res.TaskID, req); err != nil {
 		return res, err

@@ -26,6 +26,9 @@ type Server struct {
 	Connections core.ConnectionResolver
 	StagingDir  string
 
+	// Jobs — задачи по требованию: «снять сейчас», «проверить сейчас» (v1.9).
+	Jobs Jobs
+
 	// Tokens — токен → роль. Заводятся снаружи (конфиг инстанса).
 	Tokens map[string]string
 
@@ -59,6 +62,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("DELETE /api/v1/sources/{id}/protection", s.handleUnprotect)
 	mux.HandleFunc("PUT /api/v1/sources/{id}/method-settings", s.handleMethodSettings)
 	mux.HandleFunc("PUT /api/v1/sources/{id}/credentials", s.handleSourceCredentials)
+	mux.HandleFunc("POST /api/v1/sources/{id}/backup", s.handleBackupNow)
 
 	mux.HandleFunc("GET /api/v1/policies", s.handlePolicies)
 	mux.HandleFunc("POST /api/v1/policies", s.handleCreatePolicy)
@@ -69,6 +73,8 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("PUT /api/v1/destinations/{id}/throttle", s.handleDestinationThrottle)
 
 	mux.HandleFunc("GET /api/v1/catalog", s.handleCatalog)
+	mux.HandleFunc("POST /api/v1/points/{id}/verify", s.handleVerifyNow)
+	mux.HandleFunc("GET /api/v1/tasks", s.handleTasks)
 	mux.HandleFunc("POST /api/v1/restores", s.handleRestore)
 	mux.HandleFunc("GET /api/v1/alerts", s.handleAlerts)
 

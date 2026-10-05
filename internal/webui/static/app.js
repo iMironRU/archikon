@@ -85,6 +85,20 @@ function setBadge() {
 function render(node) {
   const app = $("#app");
   app.replaceChildren(node);
+  App.renders = (App.renders || 0) + 1;
+}
+
+// refreshWhile перерисовывает экран, пока что-то идёт (копия в очереди или в
+// работе): ночью оператор не должен жать «обновить». Если за это время
+// открыли форму или другой экран — не трогаем: перерисовка стёрла бы ввод.
+let refreshTimer = null;
+function refreshWhile(busy, screen) {
+  clearTimeout(refreshTimer);
+  if (!busy) return;
+  const shown = App.renders;
+  refreshTimer = setTimeout(() => {
+    if (App.screen === screen && App.renders === shown && !document.hidden) showScreen(screen);
+  }, 10000);
 }
 
 $("#tabbar").addEventListener("click", (e) => {
@@ -260,10 +274,12 @@ function renderRecovery() {
 async function renderOverview() {
   render(el("div", {}, el("h1", {}, "Обзор"), el("div", { className: "muted" }, "Загрузка…")));
   try {
-    const [sources, pending, alerts] = await Promise.all([
+    const [sources, pending, alerts, tasks, policies] = await Promise.all([
       api("/sources"),
       api("/sources/pending-decisions"),
       api("/alerts"),
+      api("/tasks?limit=8"),
+      api("/policies"),
     ]);
 
     const red = sources.filter((s) => ["LOST", "DISPLACED", "DEGRADED"].includes(s.status));
@@ -283,7 +299,7 @@ async function renderOverview() {
     // Красные базы первыми — их видно сразу (§13.3).
     view.append(el("h2", {}, "Требуют внимания"));
     if (red.length) {
-      for (const s of red) view.append(sourceCard(s));
+      for (const s of red) view.append(sourceCard(s, policies));
     } else {
       view.append(el("div", { className: "card muted" }, "Красных источников нет."));
     }
@@ -295,7 +311,23 @@ async function renderOverview() {
       summaryRow("Governance-алертов", gov.length, gov.length ? "var(--gov)" : null),
     ));
 
+    // Что идёт и чем кончилось (v1.9): первое, что нужно в 2 ночи.
+    const queued = sources.filter((s) => s.queued && s.last_task?.status !== "RUNNING");
+    view.append(el("h2", {}, "Задачи"));
+    if (!tasks.length && !queued.length) {
+      view.append(el("div", { className: "card muted" }, "Задач ещё не было."));
+    }
+    for (const s of queued) {
+      view.append(el("div", { className: "card" }, el("div", { className: "row" },
+        el("span", { className: "dot s-grey" }),
+        el("div", { className: "grow" },
+          el("div", { className: "title" }, s.name),
+          el("div", { className: "sub" }, "копия по требованию ждёт своей очереди")))));
+    }
+    for (const t of tasks) view.append(taskCard(t, true));
+
     render(view);
+    refreshWhile(queued.length > 0 || tasks.some((t) => t.status === "RUNNING"), "overview");
   } catch (e) {
     handleLoadError(e);
   }
@@ -331,12 +363,13 @@ async function renderSources() {
     }
     for (const s of sources) view.append(sourceCard(s, policies));
     render(view);
+    refreshWhile(sources.some((s) => s.queued || s.last_task?.status === "RUNNING"), "sources");
   } catch (e) {
     handleLoadError(e);
   }
 }
 
-function sourceCard(s, policies) {
+function sourceCard(s, policies = []) {
   const policy = policies.find((p) => p.id === s.policy_id && p.version === s.policy_version);
   const protectedLine = s.policy_id
     ? el("div", { className: "sub" }, `под защитой: ${policy ? `${policy.name} v${policy.version}` : s.policy_id}`)
@@ -373,6 +406,17 @@ function sourceCard(s, policies) {
     );
   }
 
+  // «Снять сейчас» — у источника под защитой и в статусе OK (v1.9); пока
+  // копия в очереди или идёт, второй раз не предлагаем.
+  const busy = s.queued || s.last_task?.status === "RUNNING";
+  const runActions = [];
+  if (s.policy_id && s.status === "OK" && !busy) {
+    runActions.push(el("button", { className: "link", onclick: () => backupNow(s) }, "снять сейчас"));
+  }
+  if (s.last_task) {
+    runActions.push(el("button", { className: "link", onclick: () => renderHistory(s) }, "история задач"));
+  }
+
   return el("div", { className: "card" },
     el("div", { className: "row" },
       el("span", { className: "dot s-" + s.status }),
@@ -380,11 +424,89 @@ function sourceCard(s, policies) {
         el("div", { className: "title" }, s.name),
         el("div", { className: "sub" }, `${roleName(s.role)} · ${kindName(s)} · ${s.status} · ${s.coordinate}`),
         protectedLine,
+        ...activityLines(s),
         dbLine,
       ),
     ),
     dbActions,
+    runActions.length ? el("div", { className: "row", style: "gap:10px;margin-top:8px" }, ...runActions) : "",
     action ? el("div", { style: "margin-top:10px" }, action) : "",
+  );
+}
+
+// activityLines — что происходит с источником: идёт ли копия, когда была
+// последняя удачная, когда следующая и чем кончилась последняя задача.
+function activityLines(s) {
+  const lines = [];
+  const last = s.last_task;
+  if (last?.status === "RUNNING") {
+    lines.push(el("div", { className: "sub", style: "color:var(--warn)" },
+      `идёт копия · начата ${fmtWhen(last.started_at)}`));
+  } else if (s.queued) {
+    lines.push(el("div", { className: "sub", style: "color:var(--warn)" }, "копия по требованию ждёт своей очереди"));
+  }
+
+  const parts = [];
+  if (s.last_success_at) parts.push(`последняя копия ${fmtAgo(s.last_success_at)}`);
+  else if (s.policy_id) parts.push("копий ещё не было");
+  if (s.next_run_at) {
+    parts.push(new Date(s.next_run_at) <= new Date()
+      ? "следующая — на ближайшем тике"
+      : `следующая ${fmtWhen(s.next_run_at)}`);
+  }
+  if (parts.length) lines.push(el("div", { className: "sub" }, parts.join(" · ")));
+
+  if (last?.status === "FAILED") {
+    lines.push(el("div", { className: "sub", style: "color:var(--danger)" },
+      `последняя задача упала ${fmtAgo(last.ended_at || last.started_at)}: ${last.error || "без причины"}`));
+  }
+  return lines;
+}
+
+async function backupNow(s) {
+  try {
+    await api(`/sources/${s.native_id}/backup`, { method: "POST" });
+    toast("Копия поставлена в очередь");
+  } catch (e) {
+    toast(e.message, true);
+  }
+  showScreen(App.screen);
+}
+
+// renderHistory — история задач источника: что упало и почему, сколько шло,
+// какую точку оставило.
+async function renderHistory(s) {
+  const back = el("button", { className: "link", onclick: () => showScreen(App.screen) }, "← назад");
+  render(el("div", {}, back, el("h1", {}, "История задач"), el("div", { className: "muted" }, "Загрузка…")));
+  try {
+    const tasks = await api(`/tasks?source_id=${encodeURIComponent(s.native_id)}&limit=100`);
+    const view = el("div", {}, back, el("h1", {}, "История задач"),
+      el("div", { className: "sub", style: "margin-bottom:12px" }, `${s.name} · ${s.coordinate}`));
+    if (!tasks.length) view.append(el("div", { className: "empty" }, "Задач ещё не было."));
+    for (const t of tasks) view.append(taskCard(t, false));
+    render(view);
+  } catch (e) {
+    handleLoadError(e);
+  }
+}
+
+// taskCard — одна задача бэкапа. withSource — показывать имя базы (обзор).
+function taskCard(t, withSource) {
+  const dot = { RUNNING: "s-warn", SUCCESS: "s-green", FAILED: "s-red" }[t.status] || "s-grey";
+  const verb = { RUNNING: "идёт", SUCCESS: "снята", FAILED: "упала" }[t.status] || t.status;
+  const took = t.ended_at ? ` · ${fmtDuration(new Date(t.ended_at) - new Date(t.started_at))}` : "";
+  const what = t.status === "SUCCESS" && t.size_bytes ? ` · ${fmtBytes(t.size_bytes)}` : "";
+  return el("div", { className: "card" },
+    el("div", { className: "row" },
+      el("span", { className: "dot " + dot }),
+      el("div", { className: "grow" },
+        el("div", { className: "title" }, withSource ? (t.source_name || t.source_id) : `Копия ${verb}`),
+        el("div", { className: "sub" },
+          `${withSource ? `копия ${verb} · ` : ""}${fmtWhen(t.started_at)}${took}${what}`),
+        t.error ? el("div", { className: "sub", style: "color:var(--danger)" }, t.error) : "",
+        t.artifact_key ? el("div", { className: "sub" }, shortKey(t.artifact_key)) : "",
+      ),
+    ),
   );
 }
 
@@ -499,12 +621,7 @@ async function protectForm(s) {
     toast("Сначала заведите политику на вкладке «Политики»", true);
     return;
   }
-  // Подходящий класс — первым: файловую базу берёт снимок, MS SQL — BACKUP DATABASE.
-  const fitting = { NONE: "SNAPSHOT", MSSQL: "PHYSICAL", POSTGRESQL: "LOGICAL" }[s.engine] || "";
-  policies.sort((a, b) => (b.method_class === fitting) - (a.method_class === fitting));
-
-  const pick = el("select", {}, ...policies.map((p) =>
-    el("option", { value: `${p.id}|${p.version}` }, `${p.name} v${p.version} · ${methodTitle(p.method_class)}`)));
+  const pick = policyPicker(policies, s.engine);
   const err = el("div", { className: "err" });
 
   const save = async () => {
@@ -530,6 +647,18 @@ async function protectForm(s) {
   ));
 }
 
+// policyPicker — выбор действующей версии политики. Подходящий движку класс
+// метода — первым: файловую базу берёт снимок, MS SQL — BACKUP DATABASE,
+// PostgreSQL — pg_dump. Неподходящие видны, но назначить их не даст API (§8.5).
+function policyPicker(policies, engine, { noneLabel } = {}) {
+  const fitting = { NONE: "SNAPSHOT", MSSQL: "PHYSICAL", POSTGRESQL: "LOGICAL" }[engine] || "";
+  const sorted = [...policies].sort((a, b) => (b.method_class === fitting) - (a.method_class === fitting));
+  const options = sorted.map((p) => el("option", { value: `${p.id}|${p.version}` },
+    `${p.name} v${p.version} · ${methodTitle(p.method_class)}${p.method_class === fitting ? "" : " (не для этой базы)"}`));
+  if (noneLabel) options.push(el("option", { value: "" }, noneLabel));
+  return el("select", {}, ...options);
+}
+
 async function unprotect(s) {
   if (!confirm(`Снять «${s.name}» с защиты? Новых копий не будет; снятые точки доживут по своему расписанию.`)) return;
   try {
@@ -550,19 +679,16 @@ function recognitionCard(item, count) {
     el("div", { className: "sub" }, `координата ${item.Coordinate} · родословная как у ${item.LineageName || item.LineageID}`),
   );
 
-  const decide = async (decision, extra = {}) => {
+  const decide = async (decision) => {
     try {
-      await api(`/sources/${item.SourceID}/recognition`, {
-        method: "POST",
-        body: { decision, ...extra },
-      });
+      await api(`/sources/${item.SourceID}/recognition`, { method: "POST", body: { decision } });
       toast("Ответ запомнен");
       renderSources();
     } catch (e) { toast(e.message, true); }
   };
 
   card.append(el("div", { className: "stack", style: "margin-top:14px" },
-    el("button", { className: "primary", onclick: () => adoptFlow(item, decide) }, "Усыновить как форк"),
+    el("button", { className: "primary", onclick: () => adoptForm(item) }, "Усыновить как форк"),
     el("div", { className: "row", style: "gap:10px" },
       el("button", { className: "ghost grow", onclick: () => decide("KEEP_PARKED") }, "Оставить parked"),
       el("button", { className: "ghost grow", onclick: () => decide("REJECT_IGNORE") }, "Это копия, игнорировать"),
@@ -571,16 +697,46 @@ function recognitionCard(item, count) {
   return card;
 }
 
-// Усыновление делает копию самостоятельным источником — ей нужна политика.
-async function adoptFlow(item, decide) {
-  let policies = [];
-  try { policies = (await api("/policies")).filter((p) => p.active); } catch { /* ниже */ }
-  if (!policies.length) {
-    toast("Сначала заведите политику на вкладке «Политики»", true);
-    return;
-  }
-  const pick = policies[0];
-  decide("ADOPT_AS_FORK", { active_policy_id: pick.id, active_policy_version: pick.version });
+// adoptForm — усыновление делает копию самостоятельным источником (инв. 12).
+// Политику оператор выбирает сам: молча подставить первую попавшуюся значило
+// бы поставить базу под чужое расписание и метод. Можно и без политики —
+// тогда форк берут под защиту позже, как любой источник.
+async function adoptForm(item) {
+  let policies = [], source;
+  try {
+    const [all, sources] = await Promise.all([api("/policies"), api("/sources")]);
+    policies = all.filter((p) => p.active);
+    source = sources.find((s) => s.native_id === item.SourceID);
+  } catch (e) { return handleLoadError(e); }
+
+  const pick = policyPicker(policies, source?.engine, { noneLabel: "— не ставить под защиту сейчас —" });
+  const err = el("div", { className: "err" });
+
+  const save = async () => {
+    err.textContent = "";
+    const body = { decision: "ADOPT_AS_FORK" };
+    if (pick.value) {
+      const [id, version] = pick.value.split("|");
+      body.active_policy_id = id;
+      body.active_policy_version = Number(version);
+    }
+    try {
+      const res = await api(`/sources/${item.SourceID}/recognition`, { method: "POST", body });
+      toast(res.method ? `Усыновлена, под защитой, метод ${res.method}` : "Усыновлена без защиты");
+      showScreen("sources");
+    } catch (e) { err.textContent = e.message; }
+  };
+
+  render(el("div", { className: "stack" },
+    el("button", { className: "link", onclick: () => showScreen("sources") }, "← назад"),
+    el("h1", {}, "Усыновить как форк"),
+    el("div", { className: "sub" }, `${item.SourceName} · ${item.Coordinate}`),
+    el("div", { className: "sub" },
+      "База станет самостоятельной линией: её копии больше не считаются копиями оригинала. Решение запоминается."),
+    labeled("Политика", pick),
+    el("button", { className: "primary", onclick: save }, "Усыновить"),
+    err,
+  ));
 }
 
 // ── Каталог + restore (§13.3): зелёные restorable, красное предупреждение ──
@@ -602,6 +758,11 @@ async function renderCatalog() {
 
 function pointCard(p) {
   const restorable = p.restorable;
+  // «Проверить сейчас» (v1.9) — у живой точки: подтвердить свежую, не дожидаясь
+  // прохода по расписанию, или перепроверить перед восстановлением.
+  const verify = p.artifact_state === "ALIVE"
+    ? el("button", { className: "link", onclick: (e) => { e.stopPropagation(); verifyNow(p); } }, "проверить сейчас")
+    : "";
   return el("div", { className: "card" + (restorable ? " tap" : ""), onclick: restorable ? () => restoreDialog(p) : null },
     el("div", { className: "row" },
       el("span", { className: "dot " + (restorable ? "s-green" : "s-grey") }),
@@ -609,10 +770,22 @@ function pointCard(p) {
         el("div", { className: "title" }, shortKey(p.artifact_key)),
         el("div", { className: "sub" },
           `${p.class} · ${fmtBytes(p.size_bytes)} · ${p.trust_status}${restorable ? "" : " · не восстановима"}`),
+        el("div", { className: "sub" },
+          p.last_deep_verify_at ? `проверена восстановлением ${fmtAgo(p.last_deep_verify_at)}` : "восстановлением не проверялась"),
+        verify ? el("div", { style: "margin-top:6px" }, verify) : "",
       ),
       restorable ? el("span", { className: "sub" }, "restore →") : "",
     ),
   );
+}
+
+async function verifyNow(p) {
+  try {
+    await api(`/points/${p.id}/verify`, { method: "POST" });
+    toast("Проверка поставлена в очередь — итог появится в каталоге");
+  } catch (e) {
+    toast(e.message, true);
+  }
 }
 
 function restoreDialog(p) {
@@ -1037,7 +1210,8 @@ function handleLoadError(e) {
 }
 
 const roleName = (r) => ({ ORIGINAL: "оригинал", COPY: "копия", FORK: "форк" }[r] || r);
-const kindName = (s) => (s.type === "FILE" ? "файловая" : s.engine === "NONE" ? "клиент-серверная" : s.engine);
+const kindName = (s) => (s.type === "FILE" ? "файловая"
+  : ({ MSSQL: "MS SQL", POSTGRESQL: "PostgreSQL" }[s.engine] || "клиент-серверная"));
 const methodTitle = (c) => ({
   SNAPSHOT: "Снимок тома (файловые базы, VSS)",
   PHYSICAL: "BACKUP DATABASE (MS SQL)",
@@ -1063,6 +1237,40 @@ function fmtBytes(n) {
   return `${(n / 1024 ** i).toFixed(i ? 1 : 0)} ${u[i]}`;
 }
 const shortKey = (k) => k.split("/").pop();
+
+// Время — в поясе браузера оператора: ночью ему важно «во сколько по-моему».
+function fmtAgo(iso) {
+  const min = Math.round((Date.now() - new Date(iso)) / 60000);
+  if (min < 1) return "только что";
+  if (min < 60) return `${min} мин назад`;
+  const h = Math.round(min / 60);
+  if (h < 48) return `${h} ч назад`;
+  return `${Math.round(h / 24)} дн назад`;
+}
+
+function fmtWhen(iso) {
+  const d = new Date(iso);
+  const time = d.toLocaleTimeString("ru-RU", { hour: "2-digit", minute: "2-digit" });
+  const day = (offset) => {
+    const x = new Date();
+    x.setDate(x.getDate() + offset);
+    return x.toDateString();
+  };
+  if (d.toDateString() === day(0)) return `сегодня в ${time}`;
+  if (d.toDateString() === day(1)) return `завтра в ${time}`;
+  if (d.toDateString() === day(-1)) return `вчера в ${time}`;
+  return `${d.toLocaleDateString("ru-RU", { day: "2-digit", month: "2-digit" })} в ${time}`;
+}
+
+function fmtDuration(ms) {
+  const s = Math.round(ms / 1000);
+  // Время задачи хранится с точностью до секунды.
+  if (s < 1) return "меньше секунды";
+  if (s < 60) return `${s} с`;
+  const m = Math.round(s / 60);
+  if (m < 60) return `${m} мин`;
+  return `${Math.floor(m / 60)} ч ${m % 60} мин`;
+}
 const uuid = () => (crypto.randomUUID ? crypto.randomUUID()
   : "xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx".replace(/[xy]/g, (c) => {
       const r = (Math.random() * 16) | 0;

@@ -21,6 +21,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"sync"
 	"syscall"
 	"time"
 	// База часовых поясов внутри бинарника. Без неё на сервере, где нет
@@ -114,6 +115,18 @@ func run(dataDir string, interval, rpo, verifyAfter time.Duration, verifyBatch i
 		log.Printf("archikon: убраны снимки тома, оставшиеся от прерванных задач: %d", len(removed))
 	}
 
+	// Задачи, оборванные падением демона, держат семафор источника (инв. 22):
+	// закрываем их до первого тика, пока ни одна задача не идёт (v1.9).
+	if interrupted, err := core.SweepInterrupted(ctx, db); err != nil {
+		return err
+	} else if len(interrupted.Backups) > 0 || interrupted.Restores > 0 {
+		log.Printf("archikon: закрыты задачи, оборванные остановкой: копий %d, восстановлений %d",
+			len(interrupted.Backups), interrupted.Restores)
+	}
+
+	// Полоса задач (v1.9): копии и deep-проверки, по расписанию и по
+	// требованию, идут по одной.
+	lane := &sync.Mutex{}
 	verifier := &core.Verifier{
 		DB:           db,
 		Destinations: registry,
@@ -121,6 +134,7 @@ func run(dataDir string, interval, rpo, verifyAfter time.Duration, verifyBatch i
 		Methods:      methods.For,
 		Connections:  connections,
 		StagingDir:   stagingDir,
+		Lane:         lane,
 	}
 	scheduler := &core.Scheduler{
 		DB:           db,
@@ -130,9 +144,15 @@ func run(dataDir string, interval, rpo, verifyAfter time.Duration, verifyBatch i
 		Connections:  connections,
 		StagingDir:   stagingDir,
 		RPO:          rpo,
+		Lane:         lane,
 	}
+	jobs := core.NewOnDemand(ctx, scheduler, verifier)
+	jobs.Logf = log.Printf
+	// Задачи по требованию закрывают свои строки до закрытия базы; ждём их
+	// после остановки API, чтобы новых запросов уже не было.
+	defer jobs.Wait()
 
-	server, err := startAPI(ctx, db, keyring, registry, methods, connections, stagingDir, restoredPath, listen)
+	server, err := startAPI(ctx, db, keyring, registry, methods, connections, jobs, stagingDir, restoredPath, listen)
 	if err != nil {
 		return err
 	}
@@ -310,7 +330,7 @@ func verifyPass(ctx context.Context, verifier *core.Verifier, after time.Duratio
 // и записать его в лог.
 func startAPI(
 	ctx context.Context, db *sql.DB, keyring *crypto.Keyring, registry *runtime.Registry, methods runtime.Methods,
-	connections core.ConnectionResolver, stagingDir, restoredPath, listen string,
+	connections core.ConnectionResolver, jobs api.Jobs, stagingDir, restoredPath, listen string,
 ) (*http.Server, error) {
 	instance, err := api.NewInstance(ctx, db)
 	if err != nil {
@@ -339,6 +359,7 @@ func startAPI(
 			Registry:    registry,
 			Methods:     methods.For,
 			Connections: connections,
+			Jobs:        jobs,
 			StagingDir:  stagingDir,
 			Tokens:      tokens,
 			WebUI:       webui.Handler(),

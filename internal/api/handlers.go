@@ -51,6 +51,14 @@ func (s *Server) handleUnlock(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleSources(w http.ResponseWriter, r *http.Request) {
+	// Активность — до основного запроса: соединение с базой одно
+	// (store.Open), и вложенный запрос при открытом курсоре встал бы навсегда.
+	act, err := s.loadActivity(r.Context())
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+
 	query := `SELECT native_id, name, source_type, engine, role, status,
 	                 normalized_coordinate, data_category,
 	                 COALESCE(active_policy_id, ''), COALESCE(active_policy_version, 0),
@@ -87,6 +95,13 @@ func (s *Server) handleSources(w http.ResponseWriter, r *http.Request) {
 		// саму учётку API не отдаёт никогда.
 		MethodSettings json.RawMessage `json:"method_settings,omitempty"`
 		HasCredentials bool            `json:"has_credentials"`
+
+		// Что происходит с источником (v1.9): ночью это первое, что нужно
+		// оператору, — когда была последняя копия и когда следующая.
+		LastSuccessAt *time.Time `json:"last_success_at,omitempty"`
+		NextRunAt     *time.Time `json:"next_run_at,omitempty"`
+		LastTask      *taskView  `json:"last_task,omitempty"`
+		Queued        bool       `json:"queued"`
 	}
 
 	out := []source{}
@@ -104,6 +119,16 @@ func (s *Server) handleSources(w http.ResponseWriter, r *http.Request) {
 		if settings != "" {
 			item.MethodSettings = json.RawMessage(settings)
 		}
+		if at, ok := act.LastSuccessAt[item.NativeID]; ok {
+			item.LastSuccessAt = &at
+		}
+		if at, ok := act.NextRunAt[item.NativeID]; ok {
+			item.NextRunAt = &at
+		}
+		if task, ok := act.LastTask[item.NativeID]; ok {
+			item.LastTask = &task
+		}
+		_, item.Queued = act.Queued[item.NativeID]
 		out = append(out, item)
 	}
 	writeJSON(w, http.StatusOK, out)
@@ -135,11 +160,68 @@ func (s *Server) handleRecognition(w http.ResponseWriter, r *http.Request) {
 	}
 
 	sourceID := r.PathValue("id")
-	err := core.Decide(r.Context(), s.DB, sourceID, body.Decision, body.PolicyID, body.PolicyVersion)
+	source, err := s.loadSource(r.Context(), sourceID)
+	if errors.Is(err, errSourceNotFound) {
+		writeError(w, http.StatusNotFound, err.Error())
+		return
+	}
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+
+	// Политика — desired-поле: меняется намерением в той же транзакции, что и
+	// решение (v1.9). Настройки метода переносятся как были: событие несёт
+	// desired-состояние целиком (v1.3).
+	desired := source.Desired
+	method := ""
+	switch body.Decision {
+	case core.DecisionAdoptAsFork:
+		// Политика при усыновлении необязательна: форк — самостоятельная база,
+		// и взять её под защиту можно и позже. Но если названа — проверяется
+		// так же, как при «взять под защиту» (§8.5).
+		if body.PolicyID != "" || body.PolicyVersion != 0 {
+			var status int
+			method, status, err = s.assignablePolicy(r.Context(), source.Engine, body.PolicyID, body.PolicyVersion)
+			if err != nil {
+				writeError(w, status, err.Error())
+				return
+			}
+			policyID, policyVersion := body.PolicyID, body.PolicyVersion
+			desired.ActivePolicyID, desired.ActivePolicyVersion = &policyID, &policyVersion
+		}
+	case core.DecisionReject, core.DecisionKeepParked:
+		// Копию не бэкапим по определению: была политика — снимается.
+		desired.ActivePolicyID, desired.ActivePolicyVersion = nil, nil
+	}
+
+	var withTx func(*sql.Tx) error
+	if !samePolicy(source.Desired, desired) {
+		withTx = func(tx *sql.Tx) error {
+			raw, err := json.Marshal(desired)
+			if err != nil {
+				return fmt.Errorf("сериализовать намерение: %w", err)
+			}
+			_, err = intent.RecordTx(r.Context(), tx, intent.Event{
+				EntityType: intent.EntitySourceDesired,
+				EntityID:   sourceID,
+				Action:     intent.ActionUpdate,
+				Payload:    raw,
+			})
+			return err
+		}
+	}
+
+	err = core.Decide(r.Context(), s.DB, sourceID, body.Decision, withTx)
 	switch {
 	case err == nil:
 		s.logf("роль %s: источник %s → %s", roleOf(r.Context()), sourceID, body.Decision)
-		writeJSON(w, http.StatusOK, map[string]string{"decision": body.Decision})
+		out := map[string]any{"decision": body.Decision}
+		if desired.ActivePolicyID != nil && body.Decision == core.DecisionAdoptAsFork {
+			out["policy_id"], out["policy_version"], out["method"] =
+				*desired.ActivePolicyID, *desired.ActivePolicyVersion, method
+		}
+		writeJSON(w, http.StatusOK, out)
 	case errors.Is(err, core.ErrUnknownDecision):
 		writeError(w, http.StatusBadRequest, err.Error())
 	case errors.Is(err, core.ErrNoPendingCase):
@@ -147,6 +229,18 @@ func (s *Server) handleRecognition(w http.ResponseWriter, r *http.Request) {
 	default:
 		writeError(w, http.StatusInternalServerError, err.Error())
 	}
+}
+
+// samePolicy — совпадает ли назначенная версия политики.
+func samePolicy(a, b intent.SourceDesired) bool {
+	if (a.ActivePolicyID == nil) != (b.ActivePolicyID == nil) {
+		return false
+	}
+	if a.ActivePolicyID == nil {
+		return true
+	}
+	return *a.ActivePolicyID == *b.ActivePolicyID &&
+		*a.ActivePolicyVersion == *b.ActivePolicyVersion
 }
 
 func (s *Server) handlePolicies(w http.ResponseWriter, r *http.Request) {
@@ -370,7 +464,7 @@ func (s *Server) handleCreateDestination(w http.ResponseWriter, r *http.Request)
 // handleCatalog отдаёт витрину: что можно восстановить прямо сейчас (§10.1).
 func (s *Server) handleCatalog(w http.ResponseWriter, r *http.Request) {
 	query := `SELECT id, source_ref, class_type, artifact_key, artifact_size,
-	                 trust_status, artifact_state, restorable, created_at
+	                 trust_status, artifact_state, restorable, created_at, last_deep_verify_at
 	            FROM V_Catalog`
 	if r.URL.Query().Get("restorable") == "true" {
 		query += ` WHERE restorable = 1`
@@ -394,6 +488,8 @@ func (s *Server) handleCatalog(w http.ResponseWriter, r *http.Request) {
 		State       string `json:"artifact_state"`
 		Restorable  bool   `json:"restorable"`
 		CreatedAt   string `json:"created_at"`
+		// LastDeepVerifyAt — когда точку последний раз проверяли восстановлением.
+		LastDeepVerifyAt *time.Time `json:"last_deep_verify_at,omitempty"`
 	}
 
 	out := []point{}
@@ -401,11 +497,16 @@ func (s *Server) handleCatalog(w http.ResponseWriter, r *http.Request) {
 		var (
 			item       point
 			restorable int
+			verified   sql.NullTime
 		)
 		if err := rows.Scan(&item.ID, &item.SourceRef, &item.Class, &item.Key, &item.Size,
-			&item.TrustStatus, &item.State, &restorable, &item.CreatedAt); err != nil {
+			&item.TrustStatus, &item.State, &restorable, &item.CreatedAt, &verified); err != nil {
 			writeError(w, http.StatusInternalServerError, err.Error())
 			return
+		}
+		if verified.Valid {
+			at := verified.Time.UTC()
+			item.LastDeepVerifyAt = &at
 		}
 		item.Restorable = restorable == 1
 		out = append(out, item)

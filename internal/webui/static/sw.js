@@ -3,7 +3,7 @@
 // Кэшируем только статику оболочки. Данные (/api/*) НЕ кэшируем: показывать
 // вчерашний каталог как сегодняшний опаснее, чем честно не открыться — это
 // решения о восстановлении, а не лента новостей.
-const SHELL = "archikon-shell-v1";
+const SHELL = "archikon-shell-v2";
 const ASSETS = ["/", "/index.html", "/app.js", "/styles.css", "/icon.svg", "/manifest.webmanifest"];
 
 self.addEventListener("install", (e) => {

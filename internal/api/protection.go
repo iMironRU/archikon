@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"database/sql"
 	"encoding/json"
 	"errors"
@@ -51,39 +52,9 @@ func (s *Server) handleProtect(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	var (
-		methodClass string
-		active      int
-		rawDests    string
-	)
-	err = s.DB.QueryRowContext(r.Context(),
-		`SELECT method_class, is_active, destinations_json FROM R_Policies WHERE id = ? AND version = ?`,
-		body.PolicyID, body.PolicyVersion).Scan(&methodClass, &active, &rawDests)
-	if errors.Is(err, sql.ErrNoRows) {
-		writeError(w, http.StatusNotFound, "версия политики не найдена")
-		return
-	}
+	method, status, err := s.assignablePolicy(r.Context(), engine, body.PolicyID, body.PolicyVersion)
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, err.Error())
-		return
-	}
-	if active != 1 {
-		writeError(w, http.StatusConflict, "версия политики не активна: назначать можно только действующую")
-		return
-	}
-
-	var dests []string
-	if err := json.Unmarshal([]byte(rawDests), &dests); err != nil {
-		writeError(w, http.StatusInternalServerError, fmt.Sprintf("разобрать назначения политики: %v", err))
-		return
-	}
-	if len(dests) == 0 {
-		writeError(w, http.StatusUnprocessableEntity, "у политики нет назначений: копии некуда класть")
-		return
-	}
-	_, method, err := s.Methods(engine, methodClass)
-	if err != nil {
-		writeError(w, http.StatusUnprocessableEntity, err.Error())
+		writeError(w, status, err.Error())
 		return
 	}
 
@@ -103,6 +74,46 @@ func (s *Server) handleProtect(w http.ResponseWriter, r *http.Request) {
 		"policy_version": policyVersion,
 		"method":         method,
 	})
+}
+
+// assignablePolicy — можно ли назначить версию политики источнику с этим
+// движком. Несбыточная комбинация отсекается при назначении, а не в ночной
+// задаче (§8.5): версия не действует, у политики нет назначений, у класса
+// метода нет реализации под движок. Возвращает имя подобранной реализации, а
+// при отказе — код ответа и причину.
+func (s *Server) assignablePolicy(
+	ctx context.Context, engine, policyID string, policyVersion int,
+) (string, int, error) {
+	var (
+		methodClass string
+		active      int
+		rawDests    string
+	)
+	err := s.DB.QueryRowContext(ctx,
+		`SELECT method_class, is_active, destinations_json FROM R_Policies WHERE id = ? AND version = ?`,
+		policyID, policyVersion).Scan(&methodClass, &active, &rawDests)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", http.StatusNotFound, errors.New("версия политики не найдена")
+	}
+	if err != nil {
+		return "", http.StatusInternalServerError, err
+	}
+	if active != 1 {
+		return "", http.StatusConflict, errors.New("версия политики не активна: назначать можно только действующую")
+	}
+
+	var dests []string
+	if err := json.Unmarshal([]byte(rawDests), &dests); err != nil {
+		return "", http.StatusInternalServerError, fmt.Errorf("разобрать назначения политики: %w", err)
+	}
+	if len(dests) == 0 {
+		return "", http.StatusUnprocessableEntity, errors.New("у политики нет назначений: копии некуда класть")
+	}
+	_, method, err := s.Methods(engine, methodClass)
+	if err != nil {
+		return "", http.StatusUnprocessableEntity, err
+	}
+	return method, http.StatusOK, nil
 }
 
 // handleUnprotect снимает источник с защиты. Точки остаются и доживают по
