@@ -92,6 +92,8 @@ h2 { font-size: 15px; margin: 24px 0 10px; color: var(--muted); font-weight: 600
 
 /* Статус — цветом (§13.1). */
 .dot { width: 10px; height: 10px; border-radius: 50%; flex: none; }
+/* Точка — у заголовка, а не посередине многострочной карточки. */
+.card > .row > .dot:first-child { align-self: flex-start; margin-top: 6px; }
 .s-OK, .s-CONFIRMED, .s-green { background: var(--ok); }
 .s-DEGRADED, .s-PARKED, .s-UNCONFIRMED, .s-warn { background: var(--warn); }
 .s-LOST, .s-DISPLACED, .s-red { background: var(--danger); }
@@ -178,3 +180,69 @@ textarea { min-height: 84px; resize: vertical; }
 }
 #toast.show { opacity: 1; }
 #toast.bad { border-color: var(--danger); }
+
+/* ── Плитки обзора и списки карточек ───────────────────────────────────── */
+.tiles { display: grid; grid-template-columns: repeat(2, 1fr); gap: 10px; margin-bottom: 12px; }
+.tiles .card { margin-bottom: 0; }
+.tile .count { font-size: 26px; line-height: 1.2; }
+.tile.attention { border-color: var(--warn); }
+
+/* Мышь: подсветка того, что нажимается. На тач-экранах :hover залипает. */
+@media (hover: hover) {
+  .card.tap:hover { background: var(--surface-2); }
+  button.ghost:hover { border-color: var(--muted); }
+  button.link:hover { text-decoration: underline; }
+  #tabbar button:hover { color: var(--text); }
+}
+
+/* ── Десктоп ─────────────────────────────────────────────────────────────
+   Телефон остаётся главным сценарием (§13.1) — всё ниже лишь раскладывает
+   те же экраны шире: меню слева, карточки сеткой, формы узкой колонкой. */
+@media (min-width: 900px) {
+  :root { --topbar-h: 52px; --sidebar-w: 220px; }
+
+  #topbar { height: var(--topbar-h); padding: 0 24px; }
+
+  #tabbar {
+    top: var(--topbar-h); bottom: 0; left: 0; right: auto;
+    width: var(--sidebar-w);
+    flex-direction: column;
+    gap: 2px;
+    padding: 16px 10px;
+    border-top: none;
+    border-right: 1px solid var(--line);
+  }
+  #tabbar button {
+    flex: none;
+    text-align: left;
+    padding: 10px 14px;
+    font-size: 14px;
+    border-radius: 8px;
+  }
+  #tabbar button.active { background: var(--surface-2); }
+
+  /* width: auto — иначе 100 % плюс отступ под меню дают горизонтальную прокрутку. */
+  main { width: auto; max-width: 1240px; margin: 0; padding: 28px 40px 48px; }
+  /* Меню видно только в рабочей оболочке: экраны входа и DR — по центру. */
+  body:has(#tabbar:not([hidden])) main { margin-left: var(--sidebar-w); }
+  body:not(:has(#tabbar:not([hidden]))) main { margin: 0 auto; max-width: 760px; width: 100%; }
+
+  h1 { font-size: 22px; margin-bottom: 20px; }
+
+  /* Формы не растягиваются на всю ширину: поле в 1200 px не читается. */
+  main > .stack { max-width: 640px; }
+
+  .grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(420px, 1fr));
+    gap: 14px;
+    align-items: start;
+  }
+  .grid > .card { margin-bottom: 0; }
+  .list { max-width: 920px; }
+
+  .tiles { grid-template-columns: repeat(4, 1fr); gap: 14px; margin-bottom: 8px; }
+  .columns { display: grid; grid-template-columns: 1fr 1fr; gap: 28px; align-items: start; }
+
+  #toast { bottom: 24px; left: calc(50% + var(--sidebar-w) / 2); }
+}

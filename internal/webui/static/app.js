@@ -18,6 +18,9 @@ const el = (tag, props = {}, ...kids) => {
   return node;
 };
 
+// grid — список карточек: на телефоне столбиком, на десктопе сеткой (styles.css).
+const grid = (...kids) => el("div", { className: "grid" }, ...kids);
+
 function toast(text, bad = false) {
   const t = $("#toast");
   t.textContent = text;
@@ -292,48 +295,46 @@ async function renderOverview() {
 
     const red = sources.filter((s) => ["LOST", "DISPLACED", "DEGRADED"].includes(s.status));
     const gov = alerts.filter((a) => a.class === "GOVERNANCE");
+    const queued = sources.filter((s) => s.queued && s.last_task?.status !== "RUNNING");
 
     const view = el("div", {}, el("h1", {}, "Обзор"));
 
-    if (pending.count > 0) {
-      view.append(el("div", { className: "card tap", onclick: () => showScreen("sources") },
-        el("div", { className: "row" },
-          el("span", { className: "count", style: "color:var(--warn)" }, String(pending.count)),
-          el("span", { className: "grow" }, "ожидают решения о природе"),
-          el("span", { className: "sub" }, "ответить →"),
-        )));
-    }
-
-    // Красные базы первыми — их видно сразу (§13.3).
-    view.append(el("h2", {}, "Требуют внимания"));
-    if (red.length) {
-      for (const s of red) view.append(sourceCard(s, policies));
-    } else {
-      view.append(el("div", { className: "card muted" }, "Красных источников нет."));
-    }
-
-    view.append(el("h2", {}, "Сводка"));
-    view.append(el("div", { className: "card" },
-      summaryRow("Источников", sources.length),
-      summaryRow("Под защитой", sources.filter((s) => s.policy_id).length),
-      summaryRow("Governance-алертов", gov.length, gov.length ? "var(--gov)" : null),
+    // Сводка — плитками: на телефоне 2×2, на десктопе строкой. Вопросы о
+    // природе и governance подсвечены — их надо разобрать, а не просто знать.
+    view.append(el("div", { className: "tiles" },
+      tile(sources.length, "источников", { onclick: () => showScreen("sources") }),
+      tile(sources.filter((s) => s.policy_id).length, "под защитой", { onclick: () => showScreen("sources") }),
+      tile(pending.count, pending.count ? "ждут решения о природе — ответить →" : "вопросов о природе нет", {
+        color: pending.count ? "var(--warn)" : null, attention: pending.count > 0, onclick: () => showScreen("sources"),
+      }),
+      tile(gov.length, "governance-алертов", {
+        color: gov.length ? "var(--gov)" : null, onclick: () => showScreen("alerts"),
+      }),
     ));
 
+    // Красные базы первыми — их видно сразу (§13.3).
+    const attention = el("section", {}, el("h2", {}, "Требуют внимания"));
+    if (red.length) {
+      for (const s of red) attention.append(sourceCard(s, policies));
+    } else {
+      attention.append(el("div", { className: "card muted" }, "Красных источников нет."));
+    }
+
     // Что идёт и чем кончилось (v1.9): первое, что нужно в 2 ночи.
-    const queued = sources.filter((s) => s.queued && s.last_task?.status !== "RUNNING");
-    view.append(el("h2", {}, "Задачи"));
+    const work = el("section", {}, el("h2", {}, "Задачи"));
     if (!tasks.length && !queued.length) {
-      view.append(el("div", { className: "card muted" }, "Задач ещё не было."));
+      work.append(el("div", { className: "card muted" }, "Задач ещё не было."));
     }
     for (const s of queued) {
-      view.append(el("div", { className: "card" }, el("div", { className: "row" },
+      work.append(el("div", { className: "card" }, el("div", { className: "row" },
         el("span", { className: "dot s-grey" }),
         el("div", { className: "grow" },
           el("div", { className: "title" }, s.name),
           el("div", { className: "sub" }, "копия по требованию ждёт своей очереди")))));
     }
-    for (const t of tasks) view.append(taskCard(t, true));
+    for (const t of tasks) work.append(taskCard(t, true));
 
+    view.append(el("div", { className: "columns" }, attention, work));
     render(view);
     refreshWhile(queued.length > 0 || tasks.some((t) => t.status === "RUNNING"), "overview");
   } catch (e) {
@@ -341,10 +342,11 @@ async function renderOverview() {
   }
 }
 
-function summaryRow(label, value, color) {
-  return el("div", { className: "row", style: "padding:4px 0" },
-    el("span", { className: "grow muted" }, label),
-    el("span", { className: "count", style: color ? `color:${color}` : "" }, String(value)),
+// tile — плитка сводки: число крупно, подпись мелко.
+function tile(value, label, { color, attention, onclick } = {}) {
+  return el("div", { className: "card tile" + (onclick ? " tap" : "") + (attention ? " attention" : ""), onclick },
+    el("div", { className: "count", style: color ? `color:${color}` : "" }, String(value)),
+    el("div", { className: "sub" }, label),
   );
 }
 
@@ -369,7 +371,7 @@ async function renderSources() {
     if (!sources.length) {
       view.append(el("div", { className: "empty" }, "Источников пока нет. Их находит сканер."));
     }
-    for (const s of sources) view.append(sourceCard(s, policies));
+    view.append(grid(...sources.map((s) => sourceCard(s, policies))));
     render(view);
     refreshWhile(sources.some((s) => s.queued || s.last_task?.status === "RUNNING"), "sources");
   } catch (e) {
@@ -491,7 +493,7 @@ async function renderHistory(s) {
     const view = el("div", {}, back, el("h1", {}, "История задач"),
       el("div", { className: "sub", style: "margin-bottom:12px" }, `${s.name} · ${s.coordinate}`));
     if (!tasks.length) view.append(el("div", { className: "empty" }, "Задач ещё не было."));
-    for (const t of tasks) view.append(taskCard(t, false));
+    view.append(el("div", { className: "list" }, ...tasks.map((t) => taskCard(t, false))));
     render(view);
   } catch (e) {
     handleLoadError(e);
@@ -757,7 +759,7 @@ async function renderCatalog() {
     if (!points.length) {
       view.append(el("div", { className: "empty" }, "Точек восстановления пока нет."));
     }
-    for (const p of points) view.append(pointCard(p));
+    view.append(grid(...points.map(pointCard)));
     render(view);
   } catch (e) {
     handleLoadError(e);
@@ -859,19 +861,22 @@ async function renderPolicies() {
     const destName = (id) => destinations.find((d) => d.id === id)?.name || id;
     const active = policies.filter((p) => p.active);
     if (!active.length) view.append(el("div", { className: "empty" }, "Активных политик нет."));
+    const policyCards = grid();
     for (const p of active) {
       const dests = (p.destinations || []).map(destName).join(", ") || "нет назначений";
       const actions = [el("button", { className: "link", onclick: () => policyForm(p) }, "новая версия")];
       if (p.version > 1) {
         actions.push(el("button", { className: "link", onclick: () => renderPolicyVersions(p.id) }, `история версий (${p.version})`));
       }
-      view.append(el("div", { className: "card" },
+      policyCards.append(el("div", { className: "card" },
         el("div", { className: "title" }, `${p.name} · v${p.version}`),
         el("div", { className: "sub" }, `${methodTitle(p.method_class)} · ${retentionTitle(p)} · ${p.cron_schedule} (${p.timezone})`),
         el("div", { className: "sub" }, `→ ${dests} · источников: ${p.sources_count}`),
         el("div", { className: "row", style: "gap:10px;margin-top:8px" }, ...actions),
       ));
     }
+
+    view.append(policyCards);
 
     // Назначения — куда класть копии. Политика на них ссылается, не владеет.
     view.append(el("h1", { style: "margin-top:24px" }, "Назначения"));
@@ -880,14 +885,16 @@ async function renderPolicies() {
       el("button", { className: "ghost", onclick: newS3DestinationForm }, "+ S3"),
     ));
     if (!destinations.length) view.append(el("div", { className: "empty" }, "Назначений нет — копиям некуда ложиться."));
+    const destCards = grid();
     for (const d of destinations) {
-      view.append(el("div", { className: "card" },
+      destCards.append(el("div", { className: "card" },
         el("div", { className: "title" }, d.name),
         el("div", { className: "sub" }, `${d.plugin_type} · ${d.endpoint?.path || (d.endpoint?.bucket ? `${d.endpoint.endpoint} · бакет ${d.endpoint.bucket}${d.endpoint.prefix ? "/" + d.endpoint.prefix : ""}` : JSON.stringify(d.endpoint))}`),
         speedSummary(d),
         el("button", { className: "link", style: "margin-top:6px", onclick: () => throttleForm(d) }, "скорость"),
       ));
     }
+    view.append(destCards);
     render(view);
   } catch (e) {
     handleLoadError(e);
@@ -1017,10 +1024,12 @@ async function renderPolicyVersions(policyID) {
     const view = el("div", {}, back, el("h1", {}, "История версий"),
       el("div", { className: "sub", style: "margin-bottom:12px" },
         "Точки, снятые по прежней версии, доживают по её схеме хранения."));
+    const list = el("div", { className: "list" });
+    view.append(list);
     versions.forEach((p, i) => {
       const prev = versions[i + 1];
       const changed = prev ? policyChanges(prev, p) : [];
-      view.append(el("div", { className: "card" },
+      list.append(el("div", { className: "card" },
         el("div", { className: "row" },
           el("span", { className: "dot " + (p.active ? "s-green" : "s-grey") }),
           el("div", { className: "grow" },
@@ -1271,11 +1280,11 @@ async function renderAlerts() {
 
     if (gov.length) {
       view.append(el("h2", { style: "color:var(--gov)" }, "Governance"));
-      for (const a of gov) view.append(alertCard(a, true));
+      view.append(grid(...gov.map((a) => alertCard(a, true))));
     }
     if (rest.length) {
       view.append(el("h2", {}, "Операционные и инфо"));
-      for (const a of rest) view.append(alertCard(a, false));
+      view.append(grid(...rest.map((a) => alertCard(a, false))));
     }
     render(view);
   } catch (e) {
@@ -1309,9 +1318,7 @@ async function renderSettings() {
     try { tokens = await api("/tokens"); } catch (e) { if (e.status !== 403) throw e; }
 
     const view = el("div", {}, el("h1", {}, "Настройки"));
-    view.append(selfBackupSection(status, destinations));
-    view.append(passphraseSection());
-    view.append(tokensSection(tokens));
+    view.append(grid(selfBackupSection(status, destinations), passphraseSection(), tokensSection(tokens)));
     render(view);
     refreshWhile(status.running, "settings");
   } catch (e) {
