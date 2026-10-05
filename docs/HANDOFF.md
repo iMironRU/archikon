@@ -2,7 +2,7 @@
 
 > Этот файл — для продолжения работы на другой машине или в новой сессии.
 > Прочитай его первым после `CLAUDE.md` и трёх документов-источников правды.
-> Дата снимка: 2026-10-04 (вечер).
+> Дата снимка: 2026-10-05.
 
 ## Где правда
 
@@ -49,46 +49,46 @@ Windows, и под Linux одинаково (Windows-код — за build-те�
 |---|---|---|
 | Файловая база → папка (`vss`) | ✅ | ✅ 2026-10-04, повышенный процесс, вся цепочка через PWA, побайтное совпадение |
 | PostgreSQL → S3 (`pg_dump` + `s3`) | ✅ | ✅ 2026-10-04: фикстура реестра кластера → сканер → PWA → копия в Garage → verify из S3 → restore рядом; данные и владельцы совпали, FORK + governance |
-| MS SQL (`mssql_native`) | ✅ | ⏳ **ждёт SQL Server** (см. ниже) |
+| MS SQL → S3 (`mssql_native` + `s3`) | ✅ | ✅ 2026-10-05: **настоящая база 1С на SQL Server 2022** из **настоящего реестра кластера** → учётка, явный staging → BACKUP → поток в Garage → RESTORE VERIFYONLY → restore рядом (раскладка файлов), FORK + governance; family_guid в отпечатке и meta.yml; ротация вычистила точку из S3 |
 | Самобэкап / DR | ✅ | ✅ ранее (папка) |
 
-Баги, найденные живыми и сквозными прогонами в эту сессию (все исправлены, с
-регрессионными тестами): DEK писался раньше точки (каждая шифрованная задача
-падала); потоковый verify не сверял хеш; restore PG не мог назначить владельцев
-(PG15+, схема public); координата PG считалась с портом MSSQL; родословная MSSQL
-никогда не записывалась; verify MSSQL путал «нет прав / не виден файл» с порчей.
+Баги, найденные живыми и сквозными прогонами (все исправлены, с регрессионными
+тестами): DEK писался раньше точки (каждая шифрованная задача падала);
+потоковый verify не сверял хеш; restore PG не мог назначить владельцев (PG15+,
+схема public); координата PG считалась с портом MSSQL; родословная MSSQL никогда
+не записывалась; verify MSSQL путал «нет прав / не виден файл» с порчей;
+**сканер читал устаревшую копию реестра кластера** (`1CV8Clsto.lst` вместо
+`1CV8Clst.lst`) и не видел новых баз; **в бинарнике не было базы часовых
+поясов** — на сервере без Go планировщик не запустил бы ни одной задачи.
 
 `go build ./... && go vet ./... && go test ./...` — зелёное; `GOOS=linux go build ./...` — тоже.
 
-## MS SQL — что осталось сделать (код готов, нужен живой прогон)
+## MS SQL — стенд и что не проверено
 
-SQL Server на машине не установлен (системная служба → нужен UAC пользователя;
-обойти нельзя). Всё подготовлено:
+Стенд (2026-10-05, пользователь подтвердил UAC): **SQL Server 2022 Developer**,
+экземпляр `localhost\SQL2022` (системная служба, смешанная аутентификация, TCP,
+Browser; OLE DB Driver и ODBC 17 поставились сами). Логины: `onec_test`
+(dbcreator — под ним работает 1С; не sa, потому что 1С хранит пароль СУБД в
+реестре кластера), `archikon_backup` (dbcreator + db_backupoperator в базе).
+База 1С `archikon_test` в кластере `malmala:1541`, копия `archikon_test_copy`.
+Пароли — `var/live-sql.local.yml`. Установщик и утилита `sqladmin` (`info`,
+`login`, `onec`, `dbuser`, `files`, `dbs`) — `C:\.dev\.sandbox\sql2022\`.
+Явный staging — `C:\.dev\.sandbox\sql2022\staging` (служба SQL — Modify).
 
-- `C:\.dev\.sandbox\sql2022\` — официальный ISO SQL Server 2022 Developer
-  (1 163 053 056 байт, с download.microsoft.com), `install-sql.ps1` (тихая
-  установка: экземпляр `SQL2022`, смешанная аутентификация, TCP, Browser,
-  память 2 ГБ; проверяет подпись `setup.exe`), `sqladmin/` (утилита: `info`,
-  `login`, `dbuser`, `dbs`).
-- Пароли — `C:\.dev\archikon\var\live-sql.local.yml` (в git не попадает).
-
-Порядок, когда пользователь подтвердит UAC:
-1. `Start-Process powershell -Verb RunAs -ArgumentList '-NoProfile','-ExecutionPolicy','Bypass','-File','C:\.dev\.sandbox\sql2022\install-sql.ps1'`
-   → статус в `install-status.txt` рядом. Проверить, что поставился OLE DB
-   Driver для 1С (сейчас в системе только старый ODBC «SQL Server»).
-2. `sqladmin info`, `sqladmin login` (логин `archikon_backup`, `dbcreator`).
-3. База 1С: `1cv8.exe CREATEINFOBASE Srvr="localhost";Ref="archikon_test";DBMS="MSSQLServer";DBSrvr="localhost\SQL2022";DB="archikon_test";DBUID="sa";DBPwd="…";CrSQLDB="Y"`
-   (лицензия не нужна; путь `C:\Program Files\1cv8\8.3.27.2325\bin`).
-4. `sqladmin dbuser` (`db_backupoperator` в базе).
-5. Демон с `ARCHIKON_SCAN_SRVINFO=1` → PWA: учётка бэкапа, политика PHYSICAL,
-   «Взять под защиту» → копия → verify → restore рядом (`archikon_test_copy`).
-   Staging задавать не нужно: SQL на этой машине → каталог бэкапов экземпляра.
+Не проверено вживую:
+- **staging по умолчанию** (каталог бэкапов экземпляра): нужен Архикон под
+  LocalSystem или повышенный — из обычной сессии каталог закрыт, probe честно
+  отказывает с причиной (это проверено);
+- restore MSSQL **поверх** существующей базы (DESTRUCTIVE_OVERWRITE);
+- распознавание копии MSSQL **при обнаружении** — сканер не читает family_guid
+  (кред на скане нет, TODO в `scan/cycle.go`); родословная появляется с первой
+  задачи.
 
 ## Что осталось против границы MVP (мастер §2)
 
 | Что в §2 | Есть | Нет |
 |---|---|---|
-| Методы | `vss`, `pg_dump`, `mssql_native` (не живой) | `fs_snapshot` (Linux) |
+| Методы | `vss`, `pg_dump`, `mssql_native` | `fs_snapshot` (Linux) |
 | Назначения | папка, **S3** | SFTP, FTP, Яндекс Диск |
 | Уведомления | контракт в SDK | почта, Telegram, MAX — **по решению пользователя в самом конце** |
 | Контроль места | pre-flight | фоновый `check_quota` с порогом |
@@ -112,7 +112,7 @@ SQL Server на машине не установлен (системная сл�
   Живой тест стратегии сам поднимает временный кластер:
   `ARCHIKON_PG_BIN=C:\.dev\.tools\postgres\bin go test ./internal/methods/pgdump/ -run Live`.
 - **VSS**: `ARCHIKON_VSS_LIVE=1 go test ./internal/methods/vss/ -run Live -v` — в повышенной консоли.
-- **Реестр кластера 1С без 1С**: фикстура `reg_1541/1CV8Clsto.lst` и
+- **Реестр кластера 1С без 1С**: фикстура `reg_1541/1CV8Clst.lst` и
   `ARCHIKON_SCAN_SRVINFO=<каталог>` — сканер находит базу как боевую.
 
 ## Грабли и неочевидные решения (чтобы не переоткрывать)
