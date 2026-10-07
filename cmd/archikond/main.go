@@ -141,6 +141,8 @@ func run(dataDir string, interval, rpo, verifyAfter time.Duration, verifyBatch i
 	// Полоса задач (v1.9): копии и deep-проверки, по расписанию и по
 	// требованию, идут по одной.
 	lane := &sync.Mutex{}
+	// Ход идущих копий и восстановлений (v1.12): пишут задачи, читает API.
+	progress := core.NewProgress()
 	verifier := &core.Verifier{
 		DB:           db,
 		Destinations: registry,
@@ -159,6 +161,7 @@ func run(dataDir string, interval, rpo, verifyAfter time.Duration, verifyBatch i
 		StagingDir:   stagingDir,
 		RPO:          rpo,
 		Lane:         lane,
+		Progress:     progress,
 	}
 	jobs := core.NewOnDemand(ctx, scheduler, verifier)
 	jobs.Logf = log.Printf
@@ -181,7 +184,7 @@ func run(dataDir string, interval, rpo, verifyAfter time.Duration, verifyBatch i
 		<-selfDone
 	}()
 
-	server, err := startAPI(ctx, db, keyring, registry, methods, connections, jobs, selfBackup, stagingDir, restoredPath, listen)
+	server, err := startAPI(ctx, db, keyring, registry, methods, connections, jobs, selfBackup, progress, stagingDir, restoredPath, listen)
 	if err != nil {
 		return err
 	}
@@ -358,6 +361,7 @@ func verifyPass(ctx context.Context, verifier *core.Verifier, after time.Duratio
 func startAPI(
 	ctx context.Context, db *sql.DB, keyring *crypto.Keyring, registry *runtime.Registry, methods runtime.Methods,
 	connections core.ConnectionResolver, jobs api.Jobs, selfBackup api.SelfBackup,
+	progress *core.Progress,
 	stagingDir, restoredPath, listen string,
 ) (*http.Server, error) {
 	instance, err := api.NewInstance(ctx, db)
@@ -381,6 +385,7 @@ func startAPI(
 		Connections: connections,
 		Jobs:        jobs,
 		SelfBackup:  selfBackup,
+		Progress:    progress,
 		StagingDir:  stagingDir,
 		Tokens:      tokens,
 		WebUI:       webui.Handler(),

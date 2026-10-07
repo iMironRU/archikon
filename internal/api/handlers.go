@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"database/sql"
 	"encoding/json"
 	"errors"
@@ -471,6 +472,13 @@ func (s *Server) handleRestore(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// Без исполнителя фоновых задач документ завёлся бы и навсегда остался
+	// «идёт»: отказ до проверок (v1.12).
+	if s.Jobs == nil {
+		writeError(w, http.StatusServiceUnavailable, errNoJobs.Error())
+		return
+	}
+
 	restorer := &core.Restorer{
 		DB: s.DB,
 		// Восстановление — без ограничения скорости назначения (v1.6): при
@@ -480,12 +488,17 @@ func (s *Server) handleRestore(w http.ResponseWriter, r *http.Request) {
 		Methods:      s.Methods,
 		Connections:  s.Connections,
 		StagingDir:   s.StagingDir,
+		Progress:     s.Progress,
 	}
 
 	s.logf("роль %s: восстановление точки %s в %s (%s)",
 		roleOf(r.Context()), body.PointID, body.TargetCoordinate, body.ReplacementMode)
 
-	res, err := restorer.Run(r.Context(), core.RestoreRequest{
+	// Проверки и документ — синхронно: отказ (точка не проверена, затирание не
+	// заявлено) оператор должен увидеть сразу. Само восстановление — в фоне,
+	// на жизни демона, а не запроса: многочасовую базу HTTP-запрос не дождётся
+	// (v1.12).
+	prepared, err := restorer.Prepare(r.Context(), core.RestoreRequest{
 		PointID:          body.PointID,
 		Initiator:        roleOf(r.Context()),
 		TargetCoordinate: body.TargetCoordinate,
@@ -497,9 +510,18 @@ func (s *Server) handleRestore(w http.ResponseWriter, r *http.Request) {
 	})
 	switch {
 	case err == nil:
-		writeJSON(w, http.StatusCreated, map[string]string{
-			"restore_id":      res.RestoreID,
-			"recognized_type": res.RecognizedType,
+		initiator := roleOf(r.Context())
+		s.Jobs.Background(func(ctx context.Context) {
+			res, err := restorer.Execute(ctx, prepared)
+			if err != nil {
+				s.logf("восстановление %s (%s): %v", prepared.ID, initiator, err)
+				return
+			}
+			s.logf("восстановление %s завершено: %s", prepared.ID, res.RecognizedType)
+		})
+		writeJSON(w, http.StatusAccepted, map[string]string{
+			"restore_id": prepared.ID,
+			"status":     "RUNNING",
 		})
 	case errors.Is(err, core.ErrNotRestorable):
 		// 412: точка есть, но обещать восстановление из неё нельзя.

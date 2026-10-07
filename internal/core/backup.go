@@ -67,6 +67,9 @@ type BackupRequest struct {
 	// только осознанно, для назначений с собственным шифрованием под контролем
 	// оператора.
 	Encrypt bool
+
+	// Meter — ход задачи для оператора (v1.12). Пусто — не ведётся.
+	Meter *Meter
 }
 
 // BackupResult — что осталось после задачи.
@@ -173,6 +176,11 @@ func RunBackup(
 		}
 	}()
 
+	// Ход: потоком — к оценке стратегии; через staging фазы выставляет
+	// stageToDestination (файл пишет СУБД, байты видны только при заливке).
+	if pre.Transport == TransportStream {
+		req.Meter.Phase(PhaseCopy, pre.Estimate.FinalBytes)
+	}
 	size, sum, err := produceAndStore(ctx, req, pre.Transport, key, tempPath, dek)
 	if err != nil {
 		// Недописанный артефакт под настоящим ключом опаснее его отсутствия:
@@ -323,7 +331,7 @@ func streamToDestination(ctx context.Context, req BackupRequest, key string, dek
 
 	hasher := sha256.New()
 	writeErr := func() error {
-		sink, closeSink, err := encryptingSink(io.MultiWriter(pw, hasher), dek)
+		sink, closeSink, err := encryptingSink(req.Meter.Writer(io.MultiWriter(pw, hasher)), dek)
 		if err != nil {
 			return err
 		}
@@ -355,6 +363,7 @@ func stageToDestination(
 	if err := os.MkdirAll(filepath.Dir(tempPath), 0o750); err != nil {
 		return 0, "", fmt.Errorf("создать каталог staging: %w", err)
 	}
+	req.Meter.Phase(PhaseProduce, 0)
 	if _, err := req.Method.Produce(ctx, req.Conn, sdk.ProduceTarget{LocalPath: tempPath}); err != nil {
 		return 0, "", fmt.Errorf("снять копию: %w", err)
 	}
@@ -364,6 +373,9 @@ func stageToDestination(
 		return 0, "", fmt.Errorf("прочитать снятую копию: %w", err)
 	}
 	defer func() { _ = staged.Close() }()
+	if info, err := staged.Stat(); err == nil {
+		req.Meter.Phase(PhaseUpload, info.Size())
+	}
 
 	// Шифруем и хешируем на лету по дороге в назначение: второй прогон по
 	// терабайту ради хеша никому не нужен.
@@ -375,7 +387,7 @@ func stageToDestination(
 			_ = pw.CloseWithError(err)
 			return
 		}
-		if _, err := io.Copy(sink, staged); err != nil {
+		if _, err := io.Copy(sink, req.Meter.Reader(staged)); err != nil {
 			_ = pw.CloseWithError(err)
 			return
 		}

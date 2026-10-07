@@ -17,6 +17,8 @@ type Jobs interface {
 	StartBackup(ctx context.Context, sourceID string) (string, error)
 	StartVerify(ctx context.Context, pointID string) error
 	QueuedBackups() map[string]string
+	// Background — работа вне полосы задач на жизни демона (восстановление, v1.12).
+	Background(fn func(ctx context.Context))
 }
 
 // handleBackupNow — «снять сейчас» (v1.9). Ответ 202: копия идёт часами, а
@@ -90,6 +92,9 @@ type taskView struct {
 	PointID     string `json:"point_id,omitempty"`
 	ArtifactKey string `json:"artifact_key,omitempty"`
 	SizeBytes   int64  `json:"size_bytes,omitempty"`
+
+	// Progress — ход, пока задача идёт (v1.12).
+	Progress *progressView `json:"progress,omitempty"`
 }
 
 const (
@@ -151,6 +156,9 @@ func (s *Server) queryTasks(ctx context.Context, tail string, args ...any) ([]ta
 		if ended.Valid {
 			at := ended.Time.UTC()
 			task.EndedAt = &at
+		}
+		if task.Status == "RUNNING" {
+			task.Progress = s.progressOf(task.ID)
 		}
 		out = append(out, task)
 	}

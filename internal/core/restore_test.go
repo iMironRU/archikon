@@ -80,12 +80,17 @@ type restoringMethod struct {
 	sawDatabase string
 	restoreErr  error
 	lineage     string
+	// onRestore — подсмотреть, что видно снаружи, пока стратегия работает.
+	onRestore func()
 }
 
 func (m *restoringMethod) Restore(
 	_ context.Context, _ sdk.ConnectionInfo, artifact sdk.ArtifactSource, target, mode string,
 ) (sdk.RestoreEvidence, error) {
 	m.sawMode = mode
+	if m.onRestore != nil {
+		m.onRestore()
+	}
 	m.sawDatabase = target
 	m.sawPath = artifact.LocalPath != ""
 	m.sawReader = artifact.Reader != nil

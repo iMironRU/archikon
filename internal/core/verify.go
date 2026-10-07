@@ -124,7 +124,7 @@ func (v *Verifier) ValidateRestorability(ctx context.Context, point VerifiablePo
 		// это сбой вызова, а не приговор копии.
 		return false, fmt.Errorf("проверить восстановимость точки %s: %w", point.ID, err)
 	}
-	artifact, finish, cleanup, err := v.materialize(ctx, point, method.Manifest().VerifyRequiresFile, dir)
+	artifact, finish, cleanup, err := v.materialize(ctx, point, method.Manifest().VerifyRequiresFile, dir, nil)
 	if cleanup != nil {
 		defer cleanup()
 	}
@@ -184,7 +184,7 @@ var ErrArtifactCorrupted = errors.New("артефакт испорчен")
 // Тогда возвращается finish: после стратегии ядро зовёт его, он дочитывает
 // остаток и сверяет хеш. В файловом режиме finish == nil — хеш уже сверен.
 func (v *Verifier) materialize(
-	ctx context.Context, point VerifiablePoint, needFile bool, dir string,
+	ctx context.Context, point VerifiablePoint, needFile bool, dir string, meter *Meter,
 ) (artifact sdk.ArtifactSource, finish func() error, cleanup func(), err error) {
 	storage, creds, err := v.Destinations.For(ctx, point.DestinationID)
 	if err != nil {
@@ -199,7 +199,8 @@ func (v *Verifier) materialize(
 	cleanup = closeBody
 
 	hasher := sha256.New()
-	var plain io.Reader = io.TeeReader(body, hasher)
+	// Счётчик — на сырых байтах из хранилища: сравнивается с размером точки.
+	var plain io.Reader = io.TeeReader(meter.Reader(body), hasher)
 	if point.Encrypted {
 		dek, err := v.Keys.PointDEK(ctx, point.ID)
 		if err != nil {

@@ -110,47 +110,80 @@ type Restorer struct {
 	Connections  ConnectionResolver
 	StagingDir   string
 	Now          func() time.Time
+
+	// Progress — ход идущих восстановлений (v1.12). Пусто — не ведётся.
+	Progress *Progress
 }
 
-// Run восстанавливает точку.
+// PreparedRestore — восстановление, прошедшее проверки: документ заведён,
+// работа ещё не начата.
+type PreparedRestore struct {
+	ID    string
+	point VerifiablePoint
+	req   RestoreRequest
+}
+
+// Run восстанавливает точку целиком: Prepare, затем Execute.
+func (r *Restorer) Run(ctx context.Context, req RestoreRequest) (RestoreResult, error) {
+	prepared, err := r.Prepare(ctx, req)
+	if err != nil {
+		return RestoreResult{}, err
+	}
+	return r.Execute(ctx, prepared)
+}
+
+// Prepare — быстрая часть восстановления: проверки и документ RUNNING.
 //
 // Restore одношаговый и локальный (инв. 3, 30). Пред-проверки идут до всякой
 // работы: неподтверждённая точка и незаявленное затирание — это отказ, а не
-// половина восстановленной базы.
-func (r *Restorer) Run(ctx context.Context, req RestoreRequest) (RestoreResult, error) {
-	var res RestoreResult
-
+// половина восстановленной базы. Поэтому они синхронны, а долгая часть
+// (Execute) может идти в фоне (v1.12).
+func (r *Restorer) Prepare(ctx context.Context, req RestoreRequest) (PreparedRestore, error) {
 	point, err := LoadPoint(ctx, r.DB, req.PointID)
 	if err != nil {
-		return res, err
+		return PreparedRestore{}, err
 	}
 	if err := r.assertRestorable(ctx, point); err != nil {
-		return res, err
+		return PreparedRestore{}, err
 	}
 
 	// Затирание чужой линии — законный DevOps-кейс, но молча его делать нельзя:
 	// у вытесненного источника осиротеют точки (§7).
 	foreignLineage := req.LineageBefore != "" && req.LineageBefore != point.SourceRef
 	if foreignLineage && req.ReplacementMode != sdk.ModeDestructiveOverwrite {
-		return res, fmt.Errorf("%w (на координате %s линия %s)",
+		return PreparedRestore{}, fmt.Errorf("%w (на координате %s линия %s)",
 			ErrOverwriteNotAllowed, req.TargetCoordinate, req.LineageBefore)
 	}
 
 	restoreID, err := r.openDocument(ctx, req)
 	if err != nil {
-		return res, err
+		return PreparedRestore{}, err
 	}
-	res.RestoreID = restoreID
+	return PreparedRestore{ID: restoreID, point: point, req: req}, nil
+}
 
-	evidence, err := r.perform(ctx, point, req)
+// Execute — долгая часть: восстановление, распознавание события, закрытие
+// документа и алерты. Отказ записывается в документ с причиной: в фоне её
+// больше некому вернуть (v1.12).
+func (r *Restorer) Execute(ctx context.Context, prepared PreparedRestore) (RestoreResult, error) {
+	point, req, restoreID := prepared.point, prepared.req, prepared.ID
+	res := RestoreResult{RestoreID: restoreID}
+
+	meter := r.Progress.Start(restoreID)
+	defer r.Progress.Finish(restoreID)
+
+	evidence, err := r.perform(ctx, point, req, meter)
 	if err != nil {
-		_ = r.closeDocument(ctx, restoreID, "FAILED", "")
+		_ = r.closeDocument(ctx, restoreID, "FAILED", "", err.Error())
 		return res, err
 	}
 	res.Evidence = evidence
 
 	sourceCoordinate, err := r.coordinateOf(ctx, point.SourceRef)
 	if err != nil {
+		// База восстановлена, не распознано лишь событие: документ не должен
+		// остаться «идёт» навсегда.
+		_ = r.closeDocument(ctx, restoreID, "SUCCESS", "", "восстановлено, но событие не распознано: "+err.Error())
 		return res, err
 	}
 
@@ -163,7 +196,7 @@ func (r *Restorer) Run(ctx context.Context, req RestoreRequest) (RestoreResult, 
 		SourceStillAlive: req.SourceStillAlive,
 	})
 
-	if err := r.closeDocument(ctx, restoreID, "SUCCESS", res.RecognizedType); err != nil {
+	if err := r.closeDocument(ctx, restoreID, "SUCCESS", res.RecognizedType, ""); err != nil {
 		return res, err
 	}
 	if err := r.announce(ctx, point, req, res); err != nil {
@@ -201,7 +234,7 @@ func (r *Restorer) assertRestorable(ctx context.Context, point VerifiablePoint) 
 }
 
 func (r *Restorer) perform(
-	ctx context.Context, point VerifiablePoint, req RestoreRequest,
+	ctx context.Context, point VerifiablePoint, req RestoreRequest, meter *Meter,
 ) (sdk.RestoreEvidence, error) {
 	method, _, err := r.Methods(point.Engine, point.MethodClass)
 	if err != nil {
@@ -227,7 +260,15 @@ func (r *Restorer) perform(
 	if err != nil {
 		return sdk.RestoreEvidence{}, fmt.Errorf("восстановить точку %s: %w", point.ID, err)
 	}
-	artifact, finish, cleanup, err := verifier.materialize(ctx, point, method.Manifest().RestoreRequiresFile, dir)
+	// Ход: файл сначала читается целиком, потом его применяет СУБД; поток
+	// читается и применяется разом (v1.12).
+	needFile := method.Manifest().RestoreRequiresFile
+	if needFile {
+		meter.Phase(PhaseFetch, point.Size)
+	} else {
+		meter.Phase(PhaseRestore, point.Size)
+	}
+	artifact, finish, cleanup, err := verifier.materialize(ctx, point, needFile, dir, meter)
 	if cleanup != nil {
 		defer cleanup()
 	}
@@ -235,6 +276,9 @@ func (r *Restorer) perform(
 		return sdk.RestoreEvidence{}, err
 	}
 
+	if needFile {
+		meter.Phase(PhaseApply, 0)
+	}
 	evidence, err := method.Restore(ctx, conn, artifact, req.TargetDatabase, req.ReplacementMode)
 	// Потоковый restore: хеш сходится только после того, как стратегия всё
 	// прочитала. Разошёлся — восстановление признаётся проваленным, даже если
@@ -275,14 +319,11 @@ func (r *Restorer) openDocument(ctx context.Context, req RestoreRequest) (string
 	return id, nil
 }
 
-func (r *Restorer) closeDocument(ctx context.Context, restoreID, status, recognized string) error {
-	var recognizedValue any
-	if recognized != "" {
-		recognizedValue = recognized
-	}
+func (r *Restorer) closeDocument(ctx context.Context, restoreID, status, recognized, errText string) error {
 	if _, err := r.DB.ExecContext(context.WithoutCancel(ctx),
-		`UPDATE D_Restores SET status = ?, recognized_type = ? WHERE id = ?`,
-		status, recognizedValue, restoreID); err != nil {
+		`UPDATE D_Restores SET status = ?, recognized_type = ?, error = ?, finished_at = CURRENT_TIMESTAMP
+		  WHERE id = ?`,
+		status, nullIfEmpty(recognized), nullIfEmpty(errText), restoreID); err != nil {
 		return fmt.Errorf("закрыть восстановление %s: %w", restoreID, err)
 	}
 	return nil

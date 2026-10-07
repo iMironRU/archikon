@@ -31,6 +31,9 @@ func (f *fakeJobs) StartVerify(context.Context, string) error { return f.verifyE
 
 func (f *fakeJobs) QueuedBackups() map[string]string { return f.queued }
 
+// Background выполняет работу сразу: тесту нужен итог, а не очередь.
+func (f *fakeJobs) Background(fn func(ctx context.Context)) { fn(context.Background()) }
+
 func TestBackupNowAccepted(t *testing.T) {
 	env := newEnv(t, true)
 	jobs := &fakeJobs{}

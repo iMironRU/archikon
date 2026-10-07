@@ -451,7 +451,7 @@ function activityLines(s) {
   const last = s.last_task;
   if (last?.status === "RUNNING") {
     lines.push(el("div", { className: "sub", style: "color:var(--warn)" },
-      `идёт копия · начата ${fmtWhen(last.started_at)}`));
+      `идёт копия · ${progressText(last.progress) || "начата " + fmtWhen(last.started_at)}`));
   } else if (s.queued) {
     lines.push(el("div", { className: "sub", style: "color:var(--warn)" }, "копия по требованию ждёт своей очереди"));
   }
@@ -505,7 +505,8 @@ function taskCard(t, withSource) {
   const dot = { RUNNING: "s-warn", SUCCESS: "s-green", FAILED: "s-red" }[t.status] || "s-grey";
   const verb = { RUNNING: "идёт", SUCCESS: "снята", FAILED: "упала" }[t.status] || t.status;
   const took = t.ended_at ? ` · ${fmtDuration(new Date(t.ended_at) - new Date(t.started_at))}` : "";
-  const what = t.status === "SUCCESS" && t.size_bytes ? ` · ${fmtBytes(t.size_bytes)}` : "";
+  const what = t.status === "SUCCESS" && t.size_bytes ? ` · ${fmtBytes(t.size_bytes)}`
+    : t.status === "RUNNING" && t.progress ? ` · ${progressText(t.progress)}` : "";
   return el("div", { className: "card" },
     el("div", { className: "row" },
       el("span", { className: "dot " + dot }),
@@ -830,8 +831,8 @@ function restoreDialog(p) {
           idempotency_key: uuid(),
         },
       });
-      toast(`Восстановление запущено: ${res.recognized_type}`);
-      showScreen("catalog");
+      // Восстановление идёт в фоне (v1.12): показываем ход, пока не закончится.
+      restoreProgress(res.restore_id, p);
     } catch (e) {
       err.textContent = e.status === 412 ? "точка не восстановима (verify не пройден)" : e.message;
     }
@@ -847,6 +848,59 @@ function restoreDialog(p) {
     el("button", { className: "primary", onclick: run }, "Восстановить"),
     err,
   ));
+}
+
+// restoreProgress — ход фонового восстановления и итог (v1.12). Опрашивает
+// документ, пока он «идёт»; уйти с экрана можно — восстановление не прервётся.
+const RESTORE_TYPES = {
+  ROLLBACK: "откат базы к копии", RENAME: "новая база рядом", FORK: "самостоятельная копия",
+  OVERWRITE: "перезапись чужой базы",
+};
+function restoreProgress(id, p) {
+  const status = el("div", { className: "sub" }, "запускается…");
+  render(el("div", { className: "stack" },
+    el("button", { className: "link", onclick: () => showScreen("catalog") }, "← к каталогу"),
+    el("h1", {}, "Восстановление"),
+    el("div", { className: "sub" }, shortKey(p.artifact_key)),
+    status,
+    el("div", { className: "sub" }, "Можно уйти с экрана — восстановление идёт на сервере."),
+  ));
+  const shown = App.renders;
+  const tick = async () => {
+    if (App.renders !== shown) return; // ушли на другой экран
+    try {
+      const r = await api(`/restores/${id}`);
+      if (r.status === "RUNNING") {
+        status.textContent = `идёт · ${progressText(r.progress) || "запускается"}`;
+        setTimeout(tick, 2000);
+      } else if (r.status === "SUCCESS") {
+        status.style.color = "var(--ok)";
+        status.textContent = `готово: ${RESTORE_TYPES[r.recognized_type] || r.recognized_type || "восстановлено"}` +
+          (r.error ? ` (${r.error})` : "");
+      } else {
+        status.style.color = "var(--danger)";
+        status.textContent = `не удалось: ${r.error || "без причины"}`;
+      }
+    } catch (e) {
+      status.textContent = `не узнать ход: ${e.message} — повторю`;
+      setTimeout(tick, 4000);
+    }
+  };
+  tick();
+}
+
+// progressText — ход задачи словами: фаза, процент, сколько примерно осталось.
+const PHASES = {
+  copy: "копирование", produce: "СУБД снимает копию", upload: "заливка в хранилище",
+  fetch: "чтение копии", apply: "СУБД применяет копию", restore: "восстановление",
+};
+function progressText(pr) {
+  if (!pr) return "";
+  const parts = [PHASES[pr.phase] || pr.phase];
+  if (pr.percent != null) parts.push(`${pr.percent}%`);
+  else if (pr.done_bytes) parts.push(fmtBytes(pr.done_bytes));
+  if (pr.eta_seconds != null) parts.push(`осталось ~${fmtDuration(pr.eta_seconds * 1000)}`);
+  return parts.join(" · ");
 }
 
 // ── Политики: правим намерение (§13.1) ────────────────────────────────────

@@ -9,6 +9,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/robfig/cron/v3"
 
 	"github.com/archikon/archikon/internal/fsutil"
@@ -63,6 +64,9 @@ type Scheduler struct {
 	// по состоянию, а не по событию (§11.5): она ловит и тишину — сломанное
 	// расписание, снятую политику, лежавший инстанс.
 	RPO time.Duration
+
+	// Progress — ход идущих копий для оператора (v1.12). Пусто — не ведётся.
+	Progress *Progress
 
 	// Lane — полоса задач: копии и deep-проверки, по расписанию и по
 	// требованию, идут по одной (v1.9). Общая с Verifier.Lane. Пусто — без
@@ -214,6 +218,13 @@ func takeLane(ctx context.Context, lane *sync.Mutex) (func(), error) {
 }
 
 func (s *Scheduler) runLocked(ctx context.Context, src ProtectedSource, taskID string) error {
+	// Номер задачи — заранее: под ним оператор видит ход (v1.12).
+	if taskID == "" {
+		taskID = uuid.NewString()
+	}
+	meter := s.Progress.Start(taskID)
+	defer s.Progress.Finish(taskID)
+
 	if len(src.Destinations) == 0 {
 		return fmt.Errorf("у политики %s нет назначений", src.PolicyID)
 	}
@@ -241,6 +252,7 @@ func (s *Scheduler) runLocked(ctx context.Context, src ProtectedSource, taskID s
 
 	_, err = RunBackup(ctx, s.DB, s.Keyring, BackupRequest{
 		TaskID:         taskID,
+		Meter:          meter,
 		SourceRef:      src.NativeID,
 		SourceName:     src.Name,
 		Engine:         src.Engine,

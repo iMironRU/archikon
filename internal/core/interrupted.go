@@ -71,7 +71,9 @@ func SweepInterrupted(ctx context.Context, db *sql.DB) (InterruptedReport, error
 	// Оборванное восстановление: цель могла остаться недовосстановленной —
 	// безопасный режим держит её во временной базе, но документ должен
 	// говорить правду, а не «идёт» вечно.
-	res, err := db.ExecContext(ctx, `UPDATE D_Restores SET status = 'FAILED' WHERE status = 'RUNNING'`)
+	res, err := db.ExecContext(ctx,
+		`UPDATE D_Restores SET status = 'FAILED', error = ?, finished_at = CURRENT_TIMESTAMP
+		  WHERE status = 'RUNNING'`, "восстановление прервано: демон остановился посреди него")
 	if err != nil {
 		return report, fmt.Errorf("закрыть прерванные восстановления: %w", err)
 	}

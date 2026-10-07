@@ -32,6 +32,9 @@ type Server struct {
 	// Jobs — задачи по требованию: «снять сейчас», «проверить сейчас» (v1.9).
 	Jobs Jobs
 
+	// Progress — ход идущих копий и восстановлений (v1.12). Общий с ядром.
+	Progress *core.Progress
+
 	// SelfBackup — исполнитель самобэкапа: статус и «сделать сейчас» (v1.11).
 	SelfBackup SelfBackup
 
@@ -90,6 +93,8 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/v1/points/{id}/verify", s.handleVerifyNow)
 	mux.HandleFunc("GET /api/v1/tasks", s.handleTasks)
 	mux.HandleFunc("POST /api/v1/restores", s.handleRestore)
+	mux.HandleFunc("GET /api/v1/restores", s.handleRestores)
+	mux.HandleFunc("GET /api/v1/restores/{id}", s.handleRestoreStatus)
 	mux.HandleFunc("GET /api/v1/alerts", s.handleAlerts)
 
 	mux.HandleFunc("GET /api/v1/settings/selfbackup", s.handleSelfBackupStatus)

@@ -131,6 +131,17 @@ func (o *OnDemand) StartVerify(ctx context.Context, pointID string) error {
 	return nil
 }
 
+// Background запускает работу по требованию вне полосы задач — восстановление
+// (v1.12): авария не ждёт ночной копии. Работа живёт столько же, сколько
+// демон, и дожидается при остановке (Wait).
+func (o *OnDemand) Background(fn func(ctx context.Context)) {
+	o.wg.Add(1)
+	go func() {
+		defer o.wg.Done()
+		fn(o.ctx)
+	}()
+}
+
 // QueuedBackups — источники, чья копия по требованию ждёт полосы или идёт.
 func (o *OnDemand) QueuedBackups() map[string]string {
 	o.mu.Lock()

@@ -319,6 +319,7 @@ func TestUnknownFieldsRejected(t *testing.T) {
 // восстановление из неё нельзя.
 func TestRestoreRefusesUnverifiedPoint(t *testing.T) {
 	env := newEnv(t, true)
+	env.server.Jobs = &fakeJobs{}
 	pointID := seedPointUnderPolicy(t, env.db, "pol-1")
 
 	rec := env.do(t, http.MethodPost, "/api/v1/restores", operatorToken, map[string]any{
