@@ -28,13 +28,16 @@ func TestServesShell(t *testing.T) {
 	}
 }
 
+// Всё, что service worker кладёт в кэш оболочки, сервер действительно отдаёт.
 func TestServesAssets(t *testing.T) {
-	for _, path := range []string{
-		"/app.js", "/styles.css", "/tokens.css", "/manifest.webmanifest", "/sw.js", "/icon.svg",
-		"/js/core.js", "/js/shell.js", "/js/overview.js", "/js/bases.js", "/js/base.js",
-	} {
-		if rec := get(t, path); rec.Code != http.StatusOK {
-			t.Fatalf("%s: код %d", path, rec.Code)
+	sw, _ := files.ReadFile("static/sw.js")
+	assets := regexp.MustCompile(`"(/[^"]*)"`).FindAllStringSubmatch(string(sw), -1)
+	if len(assets) < 5 {
+		t.Fatalf("в sw.js не нашлось списка статики: %d", len(assets))
+	}
+	for _, m := range append(assets, []string{"", "/sw.js"}) {
+		if rec := get(t, m[1]); rec.Code != http.StatusOK {
+			t.Fatalf("%s: код %d", m[1], rec.Code)
 		}
 	}
 }

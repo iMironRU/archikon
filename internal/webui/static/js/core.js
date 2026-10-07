@@ -471,7 +471,7 @@ function progressText(pr) {
   const parts = [PHASES[pr.phase] || pr.phase];
   if (pr.percent != null) parts.push(`${pr.percent}%`);
   else if (pr.done_bytes) parts.push(fmtBytes(pr.done_bytes));
-  if (pr.eta_seconds != null) parts.push(`~${fmtDuration(pr.eta_seconds * 1000)}`);
+  if (pr.eta_seconds >= 1) parts.push(`~${fmtDuration(pr.eta_seconds * 1000)}`);
   return parts.join(" · ");
 }
 

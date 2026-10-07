@@ -7,11 +7,12 @@ async function renderOverview({ soft = false } = {}) {
   if (!soft) render(loading());
   let d;
   try {
-    const [sources, pending, unacked, tasks, policies, destinations, selfbackup, points] = await Promise.all([
+    const [sources, pending, unacked, tasks, policies, destinations, selfbackup, points, restores] = await Promise.all([
       api("/sources"), api("/sources/pending-decisions"), api("/alerts?acked=false"), api("/tasks?limit=8"),
       api("/policies"), api("/destinations"), api("/settings/selfbackup"), api("/catalog?restorable=true"),
+      api("/restores?limit=10"),
     ]);
-    d = { sources, pending, unacked, tasks, policies, destinations, selfbackup, points };
+    d = { sources, pending, unacked, tasks, policies, destinations, selfbackup, points, restores };
   } catch (e) {
     return handleLoadError(e);
   }
@@ -31,7 +32,8 @@ async function renderOverview({ soft = false } = {}) {
     ...storageAttention(d.destinations),
   ];
 
-  const busy = d.tasks.some((t) => t.status === "RUNNING") || d.sources.some((s) => s.queued);
+  const busy = d.tasks.some((t) => t.status === "RUNNING") || d.sources.some((s) => s.queued)
+    || d.restores.some((r) => r.status === "RUNNING");
   render(el("div", { className: "screen overview" },
     el("header", { className: "screen-head desk-only" },
       el("h1", {}, "Обзор"),
@@ -44,7 +46,7 @@ async function renderOverview({ soft = false } = {}) {
         attention.length ? attention : allGood(d.sources),
       ),
       el("div", { className: "section-stack" },
-        el("section", { className: "section" }, overline("Задачи"), tasksPanel(d.tasks, d.sources)),
+        el("section", { className: "section" }, overline("Задачи"), tasksPanel(d.tasks, d.sources, d.restores)),
         el("section", { className: "section" }, overline("Хранилища и самобэкап"),
           storagePanel(d.destinations, d.selfbackup)),
       ),
@@ -153,7 +155,7 @@ function baseAttention(s, st, point) {
 
   const actions = [];
   if (canOperate() && st.tone === "danger" && point) {
-    actions.push(button("Восстановить", { kind: "primary", onclick: () => restoreDialog(point) }));
+    actions.push(button("Восстановить", { kind: "primary", onclick: () => restoreDialog(point, s) }));
   } else if (canOperate() && st.tone !== "danger" && needsCredentials(s)) {
     actions.push(button("Задать учётку", { onclick: () => credentialsForm(s) }));
   }
@@ -236,17 +238,27 @@ function allGood(sources) {
 // ── Задачи ────────────────────────────────────────────────────────────────
 
 // tasksPanel — что идёт, что ждёт очереди, чем кончились последние.
-function tasksPanel(tasks, sources) {
+function tasksPanel(tasks, sources, restores = []) {
   const nameOf = (id) => sources.find((s) => s.native_id === id)?.name || id;
   const running = tasks.filter((t) => t.status === "RUNNING");
   const queued = sources.filter((s) => s.queued && s.last_task?.status !== "RUNNING");
   const done = tasks.filter((t) => t.status !== "RUNNING").slice(0, Math.max(2, 6 - running.length - queued.length));
 
   const rows = [];
+  // Идущие восстановления — первыми: при аварии это главное, что идёт.
+  for (const r of restores.filter((x) => x.status === "RUNNING")) {
+    const pr = r.progress;
+    rows.push(el("a", { className: "item task running", href: routeHash("restore", r.id) },
+      el("div", { className: "task-line" }, icon("restore", 14, "warn"),
+        el("span", { className: "task-name" }, `${r.source_name || "база"} → ${r.target_database || r.target_coordinate}`),
+        el("span", { className: "task-right" }, ["восстановление", pr?.percent != null ? `${pr.percent}%` : ""].filter(Boolean).join(" · "))),
+      progressBar(pr?.percent ?? 0, "warn"),
+      el("div", { className: "task-sub" }, progressText(pr) || "запускается")));
+  }
   for (const t of running) {
     const pr = t.progress;
     const right = ["идёт", pr?.percent != null ? `${pr.percent}%` : "",
-      pr?.eta_seconds != null ? `~${fmtDuration(pr.eta_seconds * 1000)}` : ""].filter(Boolean).join(" · ");
+      pr?.eta_seconds >= 1 ? `~${fmtDuration(pr.eta_seconds * 1000)}` : ""].filter(Boolean).join(" · ");
     const sub = [PHASES[pr?.phase] || "запускается",
       pr?.total_bytes ? `${fmtBytes(pr.done_bytes)} из ${fmtBytes(pr.total_bytes)}` : pr?.done_bytes ? fmtBytes(pr.done_bytes) : "",
       t.started_by === "operator" ? "по требованию" : ""].filter(Boolean).join(" · ");

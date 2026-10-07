@@ -91,9 +91,10 @@ body.shell #tabbar {
 .badge.warn { background: var(--warn); color: var(--on-accent); }
 .badge.gov { background: var(--governance); color: #15102B; }
 
-/* Страница базы на телефоне — экран-деталь без нижнего меню (M-Base). */
-body.shell[data-route="base"] #tabbar { display: none; }
-body.shell[data-route="base"] main { padding-bottom: calc(32px + env(safe-area-inset-bottom)); }
+/* Страница базы и ход восстановления на телефоне — экраны-детали без
+   нижнего меню (M-Base, M-RestoreResult). */
+body.shell[data-route="base"] #tabbar, body.shell[data-route="restore"] #tabbar { display: none; }
+body.shell[data-route="base"] main, body.shell[data-route="restore"] main { padding-bottom: calc(32px + env(safe-area-inset-bottom)); }
 body.shell[data-route="base"] main:has(.has-sticky) { padding-bottom: calc(100px + env(safe-area-inset-bottom)); }
 
 /* ── Экран и заголовки ───────────────────────────────────────────────────── */
@@ -180,6 +181,9 @@ body.shell[data-route="base"] main:has(.has-sticky) { padding-bottom: calc(100px
 .btn.danger-outline { background: transparent; border-color: var(--danger-line); color: var(--danger-text); }
 .btn.gov-outline { background: transparent; border-color: var(--governance-line); color: var(--text); }
 .btn.gov-soft { background: var(--governance-soft); color: var(--governance-text); }
+.btn.danger { background: var(--danger); color: var(--on-danger); font-weight: 700; }
+.btn.danger:disabled { background: var(--surface-2); color: var(--text-disabled); opacity: 1; }
+.btn.ghost-plain { background: transparent; color: var(--text-muted); }
 .btn.md { height: 40px; padding: 0 14px; border-radius: var(--r-m); font-size: 14px; }
 .btn.sm { height: 32px; padding: 0 12px; border-radius: 8px; font-size: 13px; }
 .btn.big { height: var(--tap-primary); border-radius: var(--r-l); font-size: 16px; width: 100%; }
@@ -421,6 +425,65 @@ body.shell[data-route="base"] main:has(.has-sticky) { padding-bottom: calc(100px
 .dialog-text { font-size: 14px; line-height: 20px; color: var(--text-2); }
 .dialog-actions { display: flex; gap: 10px; justify-content: flex-end; padding-top: 4px; }
 
+/* Шторка восстановления (M-Restore): шапка, прокручиваемый выбор, кнопка внизу. */
+.dialog.sheet-dialog { padding: 0; display: flex; flex-direction: column; border-radius: 22px 22px 0 0; }
+.sheet { display: flex; flex-direction: column; min-height: 0; max-height: 90dvh; }
+.sheet-grip { align-self: center; width: 40px; height: 4px; border-radius: 2px; background: var(--line-strong); margin-top: 10px; }
+.sheet-head { display: flex; flex-direction: column; gap: 4px; padding: 12px 20px 14px; border-bottom: 1px solid var(--line); }
+.sheet-title-row { display: flex; align-items: center; }
+.sheet-title { font: var(--h2); flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.icon-btn { width: var(--tap); height: var(--tap); margin-right: -12px; display: flex; align-items: center; justify-content: center; border: 0; background: none; color: var(--text-muted); }
+.sheet-sub { display: flex; align-items: center; gap: 6px; font-size: 14px; color: var(--text-2); }
+.sheet-scroll { flex: 1 1 auto; min-height: 0; overflow: auto; padding: 16px 20px 0; display: flex; flex-direction: column; gap: 14px; }
+.sheet-foot { display: flex; flex-direction: column; gap: 6px; padding: 14px 20px calc(16px + env(safe-area-inset-bottom)); }
+
+.choice { display: flex; gap: 12px; margin: 0; padding: 14px; border-radius: var(--r-l); background: var(--bg-nav); border: 1px solid var(--line); cursor: pointer; color: var(--text); }
+.choice.on { background: var(--accent-soft); border: 2px solid var(--accent); padding: 13px; }
+.choice.danger { background: var(--danger-card); border-color: var(--danger-line); }
+.choice.danger.on { border: 2px solid var(--danger); }
+.choice input[type="radio"] { width: 18px; height: 18px; min-height: 0; margin: 3px 0 0; flex: none; accent-color: var(--accent); }
+.choice.danger input[type="radio"] { accent-color: var(--danger); }
+.choice-body { display: flex; flex-direction: column; gap: 8px; flex: 1; min-width: 0; }
+.choice-title { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; font-size: 16px; font-weight: 700; }
+.choice.danger .choice-title { color: var(--danger-text); }
+.choice-text { font-size: 14px; line-height: 20px; color: var(--neutral-text); }
+.choice.danger .choice-text { color: var(--text-2); }
+.choice-field { display: flex; flex-direction: column; gap: 6px; }
+.choice-label { font-size: 12px; color: var(--text-muted); }
+.choice.danger .choice-label { color: #C9A7A5; }
+.choice.danger input[type="text"] { border-color: var(--danger-line); }
+.note { display: flex; gap: 10px; align-items: flex-start; padding: 12px 14px; border-radius: 12px; background: var(--bg-nav); border: 1px solid var(--line); font-size: 13px; line-height: 18px; color: var(--neutral-text); }
+
+/* Ход и итог восстановления (M-RestoreResult). */
+.result { display: flex; flex-direction: column; gap: 14px; padding: 20px 18px; border-radius: var(--r-xl); background: var(--surface); border: 1px solid var(--line); }
+.result.ok { background: var(--ok-soft); border-color: var(--ok-line); }
+.result.danger { background: var(--danger-card); border-color: var(--danger-line); }
+.result-head { display: flex; align-items: center; gap: 12px; }
+.result-head h1 { font: var(--h2); }
+.result-badge { width: 44px; height: 44px; border-radius: 22px; flex: none; display: flex; align-items: center; justify-content: center; }
+.result-badge.warn { background: var(--warn-soft); color: var(--warn); }
+.result-badge.ok { background: var(--ok); color: var(--on-ok); }
+.result-badge.danger { background: var(--danger-soft); color: var(--danger); }
+.result-sub { font-size: 13px; color: var(--text-muted); }
+.result.ok .result-sub { color: #CFE9DA; }
+.result-progress { display: flex; flex-direction: column; gap: 8px; }
+.result-line { display: flex; justify-content: space-between; gap: 12px; font-size: 13px; color: var(--text-2); overflow-wrap: anywhere; }
+.bar.tall { height: 8px; border-radius: 4px; }
+.result-pct { flex: none; white-space: nowrap; font-weight: 600; color: var(--text); }
+.steps { margin: 0; padding: 0; list-style: none; display: flex; flex-direction: column; gap: 8px; font-size: 14px; color: var(--text-disabled); }
+.steps li { display: flex; align-items: center; gap: 10px; }
+.steps li.done, .steps li.now { color: var(--text); }
+.step-ring { width: 16px; height: 16px; border-radius: 8px; border: 2px solid var(--line-strong); flex: none; }
+.steps li.now .step-ring { border-color: var(--warn); }
+.result-note { font-size: 13px; line-height: 18px; color: var(--text-muted); }
+.result-text { font-size: 14px; line-height: 20px; color: var(--text); overflow-wrap: anywhere; }
+.result .kv { padding: 0; grid-template-columns: 100px minmax(0, 1fr); }
+.result-actions { display: flex; flex-direction: column; gap: 8px; }
+.q-text.small { font-size: 14px; line-height: 20px; color: var(--text-2); }
+.panel.pad { padding: 14px; gap: 8px; }
+.panel-title { font: var(--h3); }
+.panel-text.flush { padding: 0; }
+
 /* ── Поля ввода ──────────────────────────────────────────────────────────── */
 
 .field label, label { display: block; margin: 12px 0 6px; font-size: 13px; color: var(--text-muted); }
@@ -596,6 +659,12 @@ button.link { background: none; border: 0; padding: 4px 0; color: var(--link); f
 
   .overlay { align-items: center; padding: 24px; }
   .dialog { width: min(480px, 100%); border-radius: var(--r-xl); padding: 20px; }
+  .dialog.sheet-dialog { width: min(560px, 100%); padding: 0; border-radius: var(--r-xl); }
+  .sheet-foot { flex-direction: row-reverse; justify-content: flex-start; align-items: center; }
+  .sheet-foot .btn.big { width: auto; padding: 0 20px; height: var(--tap); font-size: 15px; }
+  .restore-page { max-width: 640px; }
+  .result-actions { flex-direction: row; }
+  .result-actions .btn.big { width: auto; padding: 0 20px; height: var(--tap); font-size: 15px; }
 
   #toast { bottom: 24px; left: calc(50% + var(--sidebar-w) / 2); }
   body:not(.shell) #toast { left: 50%; }

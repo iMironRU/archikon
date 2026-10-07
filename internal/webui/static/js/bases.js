@@ -215,7 +215,7 @@ function baseAction(s, st, point, size = "") {
   if (!canOperate()) return null;
   // Пропавшую базу не чинят учёткой и не снимают: из неё только восстанавливаются.
   if (st.tone === "danger") {
-    return point ? button("Восстановить", { kind: "primary", size, onclick: () => restoreDialog(point) }) : null;
+    return point ? button("Восстановить", { kind: "primary", size, onclick: () => restoreDialog(point, s) }) : null;
   }
   if (needsCredentials(s) && (s.policy_id || s.status === "DEGRADED")) {
     return button("Задать учётку", { size, onclick: () => credentialsForm(s) });

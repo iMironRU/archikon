@@ -3,7 +3,7 @@
 // маршруты, самообновление экрана и запуск. Подключается последним.
 //
 // Маршрут — в адресе после #: #/overview, #/bases, #/base/<id>, #/copies,
-// #/policies, #/alerts, #/settings, #/more. Хэш, а не путь: оболочка одна,
+// #/restore/<id>, #/policies, #/alerts, #/settings, #/more. Хэш, а не путь: оболочка одна,
 // service worker держит её офлайн, сервер про маршруты ничего не знает.
 
 // Меню: на телефоне пять пунктов (README дизайна), остальное — в «Ещё».
@@ -21,6 +21,7 @@ const ROUTES = {
   overview: (arg, opts) => renderOverview(opts),
   bases: (arg, opts) => renderBases(opts),
   base: (arg, opts) => renderBase(arg, opts),
+  restore: (arg, opts) => renderRestore(arg, opts),
   copies: () => renderCatalog(),
   policies: () => renderPolicies(),
   alerts: () => renderAlerts(),
@@ -30,8 +31,8 @@ const ROUTES = {
 
 // Какой пункт меню подсвечен на маршруте. На телефоне политики и настройки
 // живут в «Ещё».
-const NAV_OF = { base: "bases" };
-const PHONE_NAV_OF = { base: "bases", policies: "more", settings: "more" };
+const NAV_OF = { base: "bases", restore: "bases" };
+const PHONE_NAV_OF = { base: "bases", restore: "bases", policies: "more", settings: "more" };
 
 function parseRoute() {
   const [name, ...rest] = location.hash.replace(/^#\/?/, "").split("/");
@@ -78,16 +79,17 @@ window.addEventListener("hashchange", () => {
 // иначе раз в минуту; ночью оператор не должен жать «обновить». Не трогаем,
 // пока открыт диалог, человек печатает или вкладка скрыта: перерисовка
 // стёрла бы ввод. Форма поверх экрана — тоже render, и таймер это видит.
+// delay — свой период (ход восстановления — раз в 2 с).
 let refreshTimer = null;
-function scheduleRefresh(busy) {
+function scheduleRefresh(busy, delay) {
   clearTimeout(refreshTimer);
   const shown = App.renders, hash = location.hash;
   refreshTimer = setTimeout(() => {
     if (location.hash !== hash || App.renders !== shown) return;
     const typing = document.activeElement?.matches?.("input, textarea, select");
-    if (document.hidden || $(".overlay") || typing) return scheduleRefresh(busy);
+    if (document.hidden || $(".overlay") || typing) return scheduleRefresh(busy, delay);
     reroute({ soft: true });
-  }, busy ? 10000 : 60000);
+  }, delay || (busy ? 10000 : 60000));
 }
 // refreshWhile — прежнее имя для старых экранов.
 const refreshWhile = (busy) => { if (busy) scheduleRefresh(true); };

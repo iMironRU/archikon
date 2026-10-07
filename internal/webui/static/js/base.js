@@ -51,7 +51,7 @@ async function renderBase(id, { soft = false } = {}) {
   if (st.tone === "danger" && newest && canOperate()) {
     view.append(el("div", { className: "sticky-action phone-only" },
       button(`Восстановить из копии ${hhmm(new Date(newest.created_at))}`, {
-        kind: "primary", size: "big", onclick: () => restoreDialog(newest),
+        kind: "primary", size: "big", onclick: () => restoreDialog(newest, s),
       })));
     view.classList.add("has-sticky");
   }
@@ -80,7 +80,7 @@ function baseHeader(s, st, policy, newest) {
     if (newest) {
       actions.push(el("button", {
         type: "button", className: `btn ${st.tone === "danger" ? "primary" : "soft"}`,
-        onclick: () => restoreDialog(newest),
+        onclick: () => restoreDialog(newest, s),
       }, icon("restore", 18), "Восстановить"));
     }
   }
@@ -265,9 +265,9 @@ async function unprotect(s, points = []) {
 const KEEP_WORDS = (p) => [p.keep?.monthly && "месячная", p.keep?.weekly && "недельная",
   p.pinned && "закреплена", p.retention_frozen && "хранение заморожено"].filter(Boolean);
 
-function pointAction(p, size) {
+function pointAction(p, size, s) {
   if (!canOperate()) return "";
-  if (p.restorable) return button("Восстановить", { kind: "soft", size, onclick: () => restoreDialog(p) });
+  if (p.restorable) return button("Восстановить", { kind: "soft", size, onclick: () => restoreDialog(p, s) });
   if (p.artifact_state === "ALIVE") {
     return button("Проверить сейчас", { kind: "outline", size, onclick: () => verifyNow(p) });
   }
@@ -297,7 +297,7 @@ function copiesSection(s, points) {
         el("span", { className: "grow" },
           el("span", { className: "item-title" }, `${fmtShort(p.created_at)} · ${fmtBytes(p.size_bytes)}`),
           el("span", { className: `item-sub ${ps.tone}-text` }, ps.long + (keep.length ? ` · ${keep.join(", ")}` : ""))),
-        pointAction(p, "sm"));
+        pointAction(p, "sm", s));
     }));
     tbody.replaceChildren(...shown.map((p) => {
       const ps = pointState(p);
@@ -307,7 +307,7 @@ function copiesSection(s, points) {
         el("td", { className: "num" }, fmtBytes(p.size_bytes)),
         el("td", {}, statusText(ps.word, ps.tone)),
         el("td", { className: "muted" }, [p.keep_until ? `до ${fmtDate(p.keep_until)}` : "", ...KEEP_WORDS(p)].filter(Boolean).join(" · ") || "—"),
-        el("td", { className: "act" }, pointAction(p, "sm")));
+        el("td", { className: "act" }, pointAction(p, "sm", s)));
     }));
     more.hidden = expanded;
     more.textContent = `Показать все ${points.length}`;
