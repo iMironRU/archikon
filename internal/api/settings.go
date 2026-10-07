@@ -182,3 +182,52 @@ func (s *Server) handlePassphrase(w http.ResponseWriter, r *http.Request) {
 		"reminder":   "смените ARCHIKON_PASSPHRASE у службы — иначе после перезапуска инстанс встанет в LOCKED и попросит фразу",
 	})
 }
+
+// Scanner — сканер баз глазами оператора (v1.13). Пусто — не запущен.
+type Scanner interface {
+	Status() ScanStatus
+}
+
+// ScanStatus — что сканер ищет и чем кончился последний проход. Настройка —
+// переменные окружения службы, экран показывает её только для чтения.
+type ScanStatus struct {
+	Enabled   bool           `json:"enabled"`
+	Every     string         `json:"every,omitempty"`
+	Source    string         `json:"source"` // env
+	Providers []ScanProvider `json:"providers"`
+
+	LastRunAt *time.Time   `json:"last_run_at,omitempty"`
+	LastError string       `json:"last_error,omitempty"`
+	LastFound *ScanSummary `json:"last_found,omitempty"`
+	// Failures — поставщики, которые не отработали: слепое пятно, а не пустота.
+	Failures map[string]string `json:"failures,omitempty"`
+}
+
+// ScanProvider — один источник обнаружения.
+type ScanProvider struct {
+	// Kind — dirs (обход каталогов за *.1CD), srvinfo (реестр кластера 1С),
+	// v8i (клиентские списки баз).
+	Kind  string   `json:"kind"`
+	Paths []string `json:"paths,omitempty"`
+	// Default — пути не заданы, берутся стандартные места.
+	Default bool `json:"default,omitempty"`
+}
+
+// ScanSummary — итог прохода сканера.
+type ScanSummary struct {
+	Seen       int `json:"seen"`
+	New        int `json:"new"`
+	Copies     int `json:"copies"`
+	Moves      int `json:"moves"`
+	Overwrites int `json:"overwrites"`
+	Questions  int `json:"questions"`
+	Missing    int `json:"missing"`
+}
+
+func (s *Server) handleScanStatus(w http.ResponseWriter, r *http.Request) {
+	if s.Scanner == nil {
+		writeError(w, http.StatusServiceUnavailable, "сканер не запущен")
+		return
+	}
+	writeJSON(w, http.StatusOK, s.Scanner.Status())
+}

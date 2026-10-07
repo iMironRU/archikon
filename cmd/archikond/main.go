@@ -184,7 +184,12 @@ func run(dataDir string, interval, rpo, verifyAfter time.Duration, verifyBatch i
 		<-selfDone
 	}()
 
-	server, err := startAPI(ctx, db, keyring, registry, methods, connections, jobs, selfBackup, progress, stagingDir, restoredPath, listen)
+	scanner := newScanRunner(db)
+	if scanner.enabled() {
+		log.Printf("archikon: скан включён, период %s, поставщиков %d", scanner.every, len(scanner.providers))
+	}
+
+	server, err := startAPI(ctx, db, keyring, registry, methods, connections, jobs, selfBackup, progress, scanner, stagingDir, restoredPath, listen)
 	if err != nil {
 		return err
 	}
@@ -195,11 +200,6 @@ func run(dataDir string, interval, rpo, verifyAfter time.Duration, verifyBatch i
 		defer cancel()
 		_ = server.Shutdown(shutdownCtx)
 	}()
-
-	scanner := newScanRunner(db)
-	if scanner.enabled() {
-		log.Printf("archikon: скан включён, период %s, поставщиков %d", scanner.every, len(scanner.providers))
-	}
 
 	log.Printf("archikon: режим NORMAL, тик %s, API на %s", interval, listen)
 	ticker := time.NewTicker(interval)
@@ -361,7 +361,7 @@ func verifyPass(ctx context.Context, verifier *core.Verifier, after time.Duratio
 func startAPI(
 	ctx context.Context, db *sql.DB, keyring *crypto.Keyring, registry *runtime.Registry, methods runtime.Methods,
 	connections core.ConnectionResolver, jobs api.Jobs, selfBackup api.SelfBackup,
-	progress *core.Progress,
+	progress *core.Progress, scanner api.Scanner,
 	stagingDir, restoredPath, listen string,
 ) (*http.Server, error) {
 	instance, err := api.NewInstance(ctx, db)
@@ -386,6 +386,7 @@ func startAPI(
 		Jobs:        jobs,
 		SelfBackup:  selfBackup,
 		Progress:    progress,
+		Scanner:     scanner,
 		StagingDir:  stagingDir,
 		Tokens:      tokens,
 		WebUI:       webui.Handler(),

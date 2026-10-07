@@ -142,3 +142,30 @@ func TestPresetByName(t *testing.T) {
 		t.Fatal("неизвестный пресет принят")
 	}
 }
+
+// «Хранится до» — оценка по самому долгому флагу от начала слота (v1.13).
+func TestEstimateKeepUntil(t *testing.T) {
+	loc := time.FixedZone("MSK", 3*3600)
+	created := time.Date(2026, 10, 7, 3, 2, 0, 0, loc) // среда
+	gfs := GFS{Daily: 7, Weekly: 4, Monthly: 12}
+
+	cases := []struct {
+		name string
+		keep Keep
+		want time.Time
+		ok   bool
+	}{
+		{"дневная", Keep{Daily: true}, time.Date(2026, 10, 14, 0, 0, 0, 0, loc), true},
+		{"недельная — от понедельника", Keep{Daily: true, Weekly: true}, time.Date(2026, 11, 2, 0, 0, 0, 0, loc), true},
+		{"месячная — от первого числа", Keep{Weekly: true, Monthly: true}, time.Date(2027, 10, 1, 0, 0, 0, 0, loc), true},
+		{"без флагов — уйдёт на ротации", Keep{}, time.Time{}, false},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			got, ok := EstimateKeepUntil(created, c.keep, gfs, loc)
+			if ok != c.ok || !got.Equal(c.want) {
+				t.Fatalf("оценка %s (%v), ожидалось %s (%v)", got, ok, c.want, c.ok)
+			}
+		})
+	}
+}

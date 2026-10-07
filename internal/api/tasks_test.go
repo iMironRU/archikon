@@ -245,3 +245,35 @@ func TestCatalogShowsLastDeepVerify(t *testing.T) {
 		})
 	}
 }
+
+// Каталог отдаёт флаги хранения и оценку «хранится до» по схеме версии
+// политики, снявшей точку (v1.13).
+func TestCatalogShowsRetention(t *testing.T) {
+	env := newEnv(t, true)
+	rec := env.do(t, http.MethodPost, "/api/v1/policies", operatorToken, policyBody("Классика", "0 3 * * *"))
+	policyID := decode[map[string]any](t, rec)["id"].(string)
+	seedPointUnderPolicy(t, env.db, policyID)
+	mustExecAPI(t, env, `UPDATE R_RecoveryPoints SET created_at = '2026-10-07 03:02:00',
+	                      is_daily_keep = 1, is_weekly_keep = 1, is_monthly_keep = 0 WHERE id = 'pt-1'`)
+
+	rec = env.do(t, http.MethodGet, "/api/v1/catalog?source_id=src-1", viewerToken, nil)
+	points := decode[[]catalogPoint](t, rec)
+	if len(points) != 1 {
+		t.Fatalf("каталог: %s", rec.Body)
+	}
+	p := points[0]
+	// Классика 7-4-12, пояс UTC: недельный слот с понедельника 5 октября + 4 недели.
+	want := time.Date(2026, 11, 2, 0, 0, 0, 0, time.UTC)
+	if !p.Keep.Daily || !p.Keep.Weekly || p.Keep.Monthly || p.KeepUntil == nil || !p.KeepUntil.Equal(want) {
+		t.Fatalf("хранение: %+v, keep_until %v, ожидалось %s", p.Keep, p.KeepUntil, want)
+	}
+	if p.SourceName != "Бухгалтерия" {
+		t.Fatalf("имя базы %q", p.SourceName)
+	}
+
+	mustExecAPI(t, env, `UPDATE R_RecoveryPoints SET pinned = 1 WHERE id = 'pt-1'`)
+	rec = env.do(t, http.MethodGet, "/api/v1/catalog", viewerToken, nil)
+	if pinned := decode[[]catalogPoint](t, rec)[0]; !pinned.Pinned || pinned.KeepUntil != nil {
+		t.Fatalf("закреплённая точка: %+v", pinned)
+	}
+}

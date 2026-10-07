@@ -361,20 +361,26 @@ func IsDue(src ProtectedSource, now time.Time) (bool, error) {
 // после взятия под защиту), в часовом поясе политики. Слот в прошлом значит
 // «копия просрочена, снимется на ближайшем тике».
 func NextRun(src ProtectedSource) (time.Time, error) {
-	loc, err := time.LoadLocation(orUTC(src.Timezone))
-	if err != nil {
-		return time.Time{}, fmt.Errorf("часовой пояс политики %q: %w", src.Timezone, err)
-	}
-	schedule, err := cron.ParseStandard(src.CronSchedule)
-	if err != nil {
-		return time.Time{}, fmt.Errorf("расписание политики %q: %w", src.CronSchedule, err)
-	}
-
 	anchor := src.PolicyCreated
 	if src.LastSuccessAt.Valid {
 		anchor = src.LastSuccessAt.Time
 	}
-	return schedule.Next(anchor.In(loc)), nil
+	return NextSlot(src.CronSchedule, src.Timezone, anchor)
+}
+
+// NextSlot — первый слот расписания после after, в поясе политики. Им же
+// API показывает «ближайшая копия» у политики (v1.13): разбор cron один на
+// планировщик и экран.
+func NextSlot(cronExpr, timezone string, after time.Time) (time.Time, error) {
+	loc, err := time.LoadLocation(orUTC(timezone))
+	if err != nil {
+		return time.Time{}, fmt.Errorf("часовой пояс политики %q: %w", timezone, err)
+	}
+	schedule, err := cron.ParseStandard(cronExpr)
+	if err != nil {
+		return time.Time{}, fmt.Errorf("расписание политики %q: %w", cronExpr, err)
+	}
+	return schedule.Next(after.In(loc)), nil
 }
 
 // ValidateSchedule — разбирается ли расписание и известен ли пояс. Зовётся
@@ -518,3 +524,7 @@ func retentionOf(preset, rawGFS string) (GFS, error) {
 	}
 	return gfs, nil
 }
+
+// RetentionOf — схема хранения версии политики: пресет или своя (для API:
+// оценка «хранится до» в каталоге, v1.13).
+func RetentionOf(preset, rawGFS string) (GFS, error) { return retentionOf(preset, rawGFS) }

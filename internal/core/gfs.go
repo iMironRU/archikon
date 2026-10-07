@@ -133,3 +133,38 @@ func weekSlot(t time.Time, loc *time.Location) string {
 func monthSlot(t time.Time, loc *time.Location) string {
 	return t.In(loc).Format("2006-01")
 }
+
+// EstimateKeepUntil — до какого момента точка, скорее всего, проживёт (v1.13).
+//
+// Это оценка, а не обещание: окно хранения — N последних слотов, в которых
+// есть копии, а не N дней от сегодня. При регулярных копиях слот точки
+// выпадет из окна через N дней / недель / месяцев от своего начала. Берётся
+// самый долгий из флагов точки. Флагов нет — точка уйдёт на ближайшей
+// ротации, оценки нет.
+func EstimateKeepUntil(created time.Time, keep Keep, gfs GFS, loc *time.Location) (time.Time, bool) {
+	if loc == nil {
+		loc = time.UTC
+	}
+	t := created.In(loc)
+	day := time.Date(t.Year(), t.Month(), t.Day(), 0, 0, 0, 0, loc)
+
+	var until time.Time
+	later := func(c time.Time) {
+		if c.After(until) {
+			until = c
+		}
+	}
+	if keep.Daily && gfs.Daily > 0 {
+		later(day.AddDate(0, 0, gfs.Daily))
+	}
+	if keep.Weekly && gfs.Weekly > 0 {
+		// Слот недели — ISO-неделя, с понедельника.
+		monday := day.AddDate(0, 0, -((int(day.Weekday()) + 6) % 7))
+		later(monday.AddDate(0, 0, 7*gfs.Weekly))
+	}
+	if keep.Monthly && gfs.Monthly > 0 {
+		first := time.Date(t.Year(), t.Month(), 1, 0, 0, 0, 0, loc)
+		later(first.AddDate(0, gfs.Monthly, 0))
+	}
+	return until, !until.IsZero()
+}

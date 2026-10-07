@@ -38,6 +38,9 @@ type Server struct {
 	// SelfBackup — исполнитель самобэкапа: статус и «сделать сейчас» (v1.11).
 	SelfBackup SelfBackup
 
+	// Scanner — сканер баз: настройка и последний проход (v1.13).
+	Scanner Scanner
+
 	// KDF — параметры вывода KEK при смене passphrase. Пусто — боевые
 	// (crypto.DefaultKDF); тесты ставят дешёвые.
 	KDF crypto.KDFParams
@@ -100,6 +103,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/v1/settings/selfbackup", s.handleSelfBackupStatus)
 	mux.HandleFunc("PUT /api/v1/settings/selfbackup", s.handleSelfBackupSettings)
 	mux.HandleFunc("POST /api/v1/settings/selfbackup/run", s.handleSelfBackupRun)
+	mux.HandleFunc("GET /api/v1/settings/scan", s.handleScanStatus)
 	mux.HandleFunc("PUT /api/v1/instance/passphrase", s.handlePassphrase)
 	mux.HandleFunc("GET /api/v1/tokens", s.handleTokens)
 	mux.HandleFunc("POST /api/v1/tokens", s.handleCreateToken)

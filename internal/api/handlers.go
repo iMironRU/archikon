@@ -344,57 +344,6 @@ func (s *Server) handleCreateDestination(w http.ResponseWriter, r *http.Request)
 }
 
 // handleCatalog отдаёт витрину: что можно восстановить прямо сейчас (§10.1).
-func (s *Server) handleCatalog(w http.ResponseWriter, r *http.Request) {
-	query := `SELECT id, source_ref, class_type, artifact_key, artifact_size,
-	                 trust_status, artifact_state, restorable, created_at, last_deep_verify_at
-	            FROM V_Catalog`
-	if r.URL.Query().Get("restorable") == "true" {
-		query += ` WHERE restorable = 1`
-	}
-	query += ` ORDER BY created_at DESC LIMIT 200`
-
-	rows, err := s.DB.QueryContext(r.Context(), query)
-	if err != nil {
-		writeError(w, http.StatusInternalServerError, err.Error())
-		return
-	}
-	defer rows.Close()
-
-	type point struct {
-		ID          string `json:"id"`
-		SourceRef   string `json:"source_ref"`
-		Class       string `json:"class"`
-		Key         string `json:"artifact_key"`
-		Size        int64  `json:"size_bytes"`
-		TrustStatus string `json:"trust_status"`
-		State       string `json:"artifact_state"`
-		Restorable  bool   `json:"restorable"`
-		CreatedAt   string `json:"created_at"`
-		// LastDeepVerifyAt — когда точку последний раз проверяли восстановлением.
-		LastDeepVerifyAt *time.Time `json:"last_deep_verify_at,omitempty"`
-	}
-
-	out := []point{}
-	for rows.Next() {
-		var (
-			item       point
-			restorable int
-			verified   sql.NullTime
-		)
-		if err := rows.Scan(&item.ID, &item.SourceRef, &item.Class, &item.Key, &item.Size,
-			&item.TrustStatus, &item.State, &restorable, &item.CreatedAt, &verified); err != nil {
-			writeError(w, http.StatusInternalServerError, err.Error())
-			return
-		}
-		if verified.Valid {
-			at := verified.Time.UTC()
-			item.LastDeepVerifyAt = &at
-		}
-		item.Restorable = restorable == 1
-		out = append(out, item)
-	}
-	writeJSON(w, http.StatusOK, out)
-}
 
 func (s *Server) handleRestore(w http.ResponseWriter, r *http.Request) {
 	var body struct {

@@ -155,3 +155,22 @@ func TestPoliciesListShowsConsequences(t *testing.T) {
 		t.Fatalf("версия не целиком: %+v", p)
 	}
 }
+
+// У действующей версии — ближайший слот расписания (v1.13): «первая копия
+// сегодня в 03:00» при выборе политики.
+func TestPoliciesShowNextRun(t *testing.T) {
+	env := newEnv(t, true)
+	createPolicy(t, env, sdk.ClassPhysical, []string{"dst-1"})
+
+	rec := env.do(t, http.MethodGet, "/api/v1/policies", viewerToken, nil)
+	policies := decode[[]struct {
+		NextRunAt *time.Time `json:"next_run_at"`
+	}](t, rec)
+	if len(policies) != 1 || policies[0].NextRunAt == nil {
+		t.Fatalf("политики: %s", rec.Body)
+	}
+	next := policies[0].NextRunAt.UTC()
+	if !next.After(time.Now()) || next.Hour() != 3 || next.Minute() != 0 {
+		t.Fatalf("ближайший слот %s, ожидалось ближайшее 03:00 UTC", next)
+	}
+}

@@ -40,6 +40,10 @@ type policyView struct {
 	// доживут по прежней схеме. Считаются по политике, а не по версии.
 	SourcesCount     int `json:"sources_count"`
 	AlivePointsCount int `json:"alive_points_count"`
+
+	// NextRunAt — ближайший слот расписания от «сейчас», у действующей версии
+	// (v1.13): «ближайшая копия — завтра в 03:00».
+	NextRunAt *time.Time `json:"next_run_at,omitempty"`
 }
 
 func (s *Server) handlePolicies(w http.ResponseWriter, r *http.Request) {
@@ -79,6 +83,12 @@ func (s *Server) handlePolicies(w http.ResponseWriter, r *http.Request) {
 		item.Destinations = json.RawMessage(dests)
 		item.Channels = json.RawMessage(channels)
 		item.CreatedAt = item.CreatedAt.UTC()
+		if item.Active {
+			if next, err := core.NextSlot(item.Cron, item.Timezone, time.Now()); err == nil {
+				at := next.UTC()
+				item.NextRunAt = &at
+			}
+		}
 		out = append(out, item)
 	}
 	writeJSON(w, http.StatusOK, out)
