@@ -1,0 +1,300 @@
+"use strict";
+// Экраны до входа (макеты M-Login, M-Unlock, Recovery): вход по токену,
+// разблокировка после перезапуска (LOCKED, §13.3) и мастер восстановления
+// чистого экземпляра из самобэкапа (RECOVERY, §12.3, §13.4) — папка или S3.
+// Меню на них нет: setChrome(false).
+
+const host = () => location.host;
+
+// passwordField — поле с кнопкой «показать».
+function passwordField(input, label) {
+  const eye = el("button", { type: "button", className: "eye", ariaLabel: `Показать ${label}` }, icon("eye", 20));
+  eye.onclick = () => { input.type = input.type === "password" ? "text" : "password"; input.focus(); };
+  return el("span", { className: "pw-field" }, input, eye);
+}
+
+function gateField(label, control, hint) {
+  return el("label", { className: "gate-field" }, el("span", { className: "gate-label" }, label), control,
+    hint ? el("span", { className: "gate-hint" }, hint) : "");
+}
+
+function gateHero({ tone = "", iconName = "shield", title, text, status }) {
+  return el("div", { className: "gate-hero" },
+    el("span", { className: `gate-mark ${tone}`.trim() }, icon(iconName, 36)),
+    el("div", { className: "gate-titles" }, el("h1", {}, title), text ? el("p", {}, text) : ""),
+    status || "");
+}
+
+const lostServerNote = () => el("div", { className: "gate-foot" },
+  el("span", {}, "Сервер потерян? Поставьте Архикон на новую машину: чистый экземпляр сам откроет мастер восстановления из самобэкапа."));
+
+// renderGate — что показать без входа: разблокировку или вход по токену.
+function renderGate() {
+  setChrome(false);
+  if (App.mode === "NORMAL") return renderTokenGate();
+  return renderUnlock();
+}
+
+// renderTokenGate — вход в работающий инстанс: только токен доступа.
+function renderTokenGate() {
+  const token = el("input", { type: "password", placeholder: "выдаёт оператор Архикона", autocomplete: "off", autofocus: true });
+  const err = el("div", { className: "gate-error", hidden: true });
+  const submit = button("Войти", { kind: "primary", size: "big" });
+  const go_ = async (e) => {
+    e?.preventDefault();
+    err.hidden = true;
+    const value = token.value.trim();
+    if (!value) { err.hidden = false; err.textContent = "Введите токен."; return; }
+    submit.disabled = true;
+    App.token = value;
+    try {
+      // Проверяем токен сразу: неверный не должен запоминаться в браузере.
+      await api("/me");
+      localStorage.setItem("archikon_token", value);
+      boot();
+    } catch (ex) {
+      App.token = "";
+      submit.disabled = false;
+      if (ex.status === 0) return renderOffline();
+      err.hidden = false;
+      err.textContent = ex.status === 401
+        ? "Токен не подошёл. Проверьте, не отозван ли он, и попросите новый у оператора."
+        : ex.message;
+    }
+  };
+  submit.onclick = go_;
+  const form = el("form", { className: "gate-form", onsubmit: go_ },
+    gateField("Токен доступа", passwordField(token, "токен"), "Запомнится в этом браузере, второй раз спрашивать не будем."),
+    err, submit);
+  render(el("div", { className: "gate" },
+    gateHero({ title: "Архикон", text: `${host()} · копии баз 1С`,
+      status: el("span", { className: "summary ok" }, dot("ok"), "Сервер работает") }),
+    form,
+    el("div", { className: "gate-foot" }, el("span", {}, "Токен даёт роль «оператор» или «наблюдатель». Пароля у Архикона нет.")),
+    lostServerNote()));
+}
+
+// renderOffline — сервер не отвечает: что проверить, и кнопка повторить.
+function renderOffline() {
+  setChrome(false);
+  render(el("div", { className: "gate" },
+    gateHero({ title: "Архикон", text: `${host()} · копии баз 1С`,
+      status: el("span", { className: "summary danger" }, dot("danger"), "Сервер не отвечает") }),
+    el("section", { className: "gate-card" },
+      el("div", { className: "gate-card-title" }, "Не удалось связаться с Архиконом"),
+      el("div", { className: "gate-card-text" }, `Адрес ${host()} не отвечает. Возможно, сервер перезагружается или вы вне локальной сети. Копии по расписанию это не останавливает.`),
+      el("ul", { className: "gate-list" },
+        el("li", {}, "Проверьте VPN или Wi-Fi офиса."),
+        el("li", {}, "Если сервер только что перезапустили, подождите минуту."),
+        el("li", {}, "Если сервер потерян, Архикон поднимается из самобэкапа на новой машине.")),
+      button("Повторить", { kind: "primary", size: "big", onclick: boot }))));
+}
+
+// gateError — прежнее имя: инстанс недоступен.
+const gateError = () => (renderOffline(), el("div"));
+
+// renderUnlock — LOCKED: служба перезапустилась, ключи закрыты (§13.3).
+function renderUnlock() {
+  const pass = el("input", { type: "password", autocomplete: "current-password", autofocus: true });
+  const token = el("input", { type: "password", value: App.token, autocomplete: "off", placeholder: "выдаёт оператор Архикона" });
+  const err = el("div", { className: "gate-error", hidden: true });
+  const submit = button("Разблокировать", { kind: "primary", size: "big" });
+  const go_ = async (e) => {
+    e?.preventDefault();
+    err.hidden = true;
+    if (!pass.value) { err.hidden = false; err.textContent = "Введите фразу."; return; }
+    // Разблокировка меняет состояние инстанса — сервер пускает к ней только
+    // с токеном оператора (§12.4).
+    if (!token.value.trim()) { err.hidden = false; err.textContent = "Введите токен оператора: разблокирует только оператор."; return; }
+    submit.disabled = true;
+    App.token = token.value.trim();
+    localStorage.setItem("archikon_token", App.token);
+    try {
+      await api("/auth/unlock", { method: "POST", body: { passphrase: pass.value } });
+      boot();
+    } catch (ex) {
+      submit.disabled = false;
+      if (ex.status === 0) return renderOffline();
+      err.hidden = false;
+      // На неверную фразу — один текст, как и на сервере, чтобы не помогать
+      // подбору; отказ по токену сервер называет отдельно.
+      err.textContent = ex.status === 403 ? "Разблокировать может только оператор: этот токен — наблюдателя."
+        : ex.status === 401 && /токен/.test(ex.message) ? "Токен не подошёл: нужен действующий токен оператора."
+        : ex.status === 401 ? "Не удалось разблокировать. Проверьте фразу." : ex.message;
+    }
+  };
+  submit.onclick = go_;
+  render(el("div", { className: "gate" },
+    gateHero({ tone: "warn", iconName: "lock", title: "Архикон заблокирован",
+      text: ["Служба перезапустилась, и ключи шифрования закрыты. Это обычный режим, не авария. Пока вы не введёте фразу, копии ", el("b", {}, "не снимаются"), "."],
+      status: el("span", { className: "summary warn" }, dot("warn"), `Защита на паузе · ${host()}`) }),
+    el("form", { className: "gate-form", onsubmit: go_ },
+      gateField("Passphrase", passwordField(pass, "фразу"), "Фраза, которой открываются ключи шифрования копий."),
+      gateField("Токен оператора", passwordField(token, "токен"), App.token ? "запомнен в этом браузере" : "разблокирует только оператор; токен запомнится в этом браузере"),
+      err, submit),
+    el("div", { className: "gate-foot" }, el("span", {}, "Забыли фразу? Её нельзя восстановить — можно только сменить, если вы вошли раньше.")),
+    lostServerNote()));
+}
+
+// ── RECOVERY: мастер восстановления экземпляра (§12.3, §13.4) ─────────────
+
+const RECOVERY_STEPS = ["Хранилище", "Самобэкап", "Passphrase", "Перезапуск"];
+
+function renderRecovery() {
+  setChrome(false);
+  const st = { step: 1, kind: "s3", backups: [], pick: null };
+  // Поля живут между шагами: «Назад» не должен стирать введённое.
+  const f = {
+    path: el("input", { type: "text", placeholder: "E:\\ArchikonBackups" }),
+    endpoint: el("input", { type: "text", placeholder: "https://s3.example.ru" }),
+    bucket: el("input", { type: "text", placeholder: "backups" }),
+    prefix: el("input", { type: "text", value: "archikon" }),
+    region: el("input", { type: "text", placeholder: "пусто — спросить у хранилища" }),
+    keyId: el("input", { type: "text", autocomplete: "off", placeholder: "ключ доступа" }),
+    secret: el("input", { type: "password", autocomplete: "off", placeholder: "секретный ключ" }),
+    pass: el("input", { type: "password", autocomplete: "off", placeholder: "фраза с прежнего сервера" }),
+  };
+
+  const draw = () => {
+    const bar = el("ol", { className: "wizard-steps" }, ...RECOVERY_STEPS.map((name, i) =>
+      el("li", { className: i + 1 < st.step ? "done" : i + 1 === st.step ? "now" : "" },
+        i + 1 < st.step ? icon("check", 14) : el("span", { className: "step-n" }, String(i + 1)), name)));
+    const body = [null, step1, step2, step3, step4][st.step]();
+    render(el("div", { className: "wizard" },
+      el("header", { className: "wizard-head" },
+        el("h1", {}, "Восстановление Архикона"),
+        el("p", {}, "Это чистый экземпляр: политик, ключей и списка копий в нём нет. Поднимем их из самобэкапа в хранилище. Четыре шага, каждый объяснён.")),
+      bar, body,
+      el("div", { className: "wizard-foot" }, "Чистый экземпляр · режим RECOVERY · API отвечает только на запросы восстановления")));
+  };
+
+  const step1 = () => {
+    const err = el("div", { className: "gate-error", hidden: true });
+    const kind = (k, title, sub) => {
+      const r = el("input", { type: "radio", name: "dr-kind", checked: st.kind === k });
+      r.onchange = () => { st.kind = k; draw(); };
+      return el("label", { className: "rcard" }, r, el("span", { className: "rcard-body" },
+        el("span", { className: "rcard-title" }, title), el("span", { className: "rcard-sub" }, sub)));
+    };
+    const fields = st.kind === "local"
+      ? [gateField("Путь", f.path, "Как его видит эта машина: диск или сетевая папка.")]
+      : [el("div", { className: "two" }, gateField("Адрес", f.endpoint), gateField("Бакет", f.bucket)),
+        el("div", { className: "two" }, gateField("Префикс", f.prefix), gateField("Регион", f.region)),
+        el("div", { className: "two" }, gateField("Ключ доступа", f.keyId), gateField("Секретный ключ", passwordField(f.secret, "ключ")))];
+    const find = button("Найти самобэкапы", { kind: "primary" });
+    find.onclick = async () => {
+      err.hidden = true;
+      const body = st.kind === "local"
+        ? { plugin_type: "local", endpoint: { path: f.path.value.trim() }, credentials: {} }
+        : {
+            plugin_type: "s3",
+            endpoint: Object.fromEntries(Object.entries({
+              endpoint: f.endpoint.value.trim(), bucket: f.bucket.value.trim(), prefix: f.prefix.value.trim(), region: f.region.value.trim(),
+            }).filter(([, v]) => v)),
+            credentials: { access_key_id: f.keyId.value.trim(), secret_access_key: f.secret.value },
+          };
+      if (st.kind === "local" ? !body.endpoint.path : !body.endpoint.endpoint || !body.endpoint.bucket) {
+        err.hidden = false; err.textContent = st.kind === "local" ? "Укажите путь." : "Нужны адрес и бакет."; return;
+      }
+      find.disabled = true;
+      try {
+        const res = await api("/recovery/bootstrap", { method: "POST", body });
+        st.backups = (res.backups || []).sort((a, b) => new Date(b.CreatedAt) - new Date(a.CreatedAt));
+        st.pick = st.backups[0]?.Key || null;
+        st.step = 2;
+        draw();
+      } catch (e) {
+        find.disabled = false;
+        err.hidden = false;
+        err.textContent = `${e.message}. Проверьте данные и повторите.`;
+      }
+    };
+    return el("section", { className: "wizard-card" },
+      el("h2", {}, "Где лежит самобэкап"),
+      el("p", { className: "muted-2" }, "Доступ вводится вручную: сохранённых настроек у чистого экземпляра нет, и расшифровать их пока нечем."),
+      el("div", { className: "rcards two-col" }, kind("local", "Папка", "локальный диск или сетевая папка"), kind("s3", "Хранилище S3", "адрес, бакет и ключи доступа")),
+      ...fields,
+      st.kind === "s3" ? el("div", { className: "hint" }, "Ключи нужны только чтобы прочитать самобэкап. После восстановления Архикон возьмёт сохранённые настройки хранилища из него.") : "",
+      err,
+      el("div", { className: "side-actions" }, find));
+  };
+
+  const shortFP = (fp) => (fp && fp.length > 10 ? `${fp.slice(0, 4)}…${fp.slice(-4)}` : fp || "—");
+
+  const step2 = () => {
+    if (!st.backups.length) {
+      return el("section", { className: "wizard-card" },
+        el("h2", {}, "Самобэкапов не нашлось"),
+        el("p", { className: "muted-2" }, "В этом хранилище нет самобэкапов Архикона. Проверьте путь или префикс — возможно, самобэкап лежит в другом месте."),
+        el("div", { className: "side-actions" }, button("Назад", { onclick: () => { st.step = 1; draw(); } })));
+    }
+    const newestFP = st.backups[0].MasterFP;
+    const shown = st.backups.slice(0, 8);
+    const rows = shown.map((b, i) => {
+      const r = el("input", { type: "radio", name: "dr-backup", checked: st.pick === b.Key });
+      r.onchange = () => { st.pick = b.Key; };
+      const other = b.MasterFP && newestFP && b.MasterFP !== newestFP;
+      return el("label", { className: "rcard" }, r, el("span", { className: "rcard-body" },
+        el("span", { className: "rcard-title" }, fmtShort(b.CreatedAt), i === 0 ? pill("рекомендуем", "ok") : ""),
+        el("span", { className: "rcard-sub" }, [fmtBytes(b.SizeBytes), `ключ ${shortFP(b.MasterFP)}`, i === 0 ? "самый свежий" : "",
+          other ? "другой мастер-ключ, чем у самого свежего" : ""].filter(Boolean).join(" · "))));
+    });
+    return el("section", { className: "wizard-card" },
+      el("h2", {}, `Найдено ${st.backups.length} ${plural(st.backups.length, ["самобэкап", "самобэкапа", "самобэкапов"])}`),
+      el("p", { className: "muted-2" }, "Обычно нужен самый свежий. Старый пригодится, если фраза с тех пор менялась."),
+      el("div", { className: "rcards" }, ...rows),
+      st.backups.length > shown.length ? el("div", { className: "hint" }, `… и ещё ${st.backups.length - shown.length}, с ${fmtDay(st.backups[st.backups.length - 1].CreatedAt)}`) : "",
+      el("div", { className: "side-actions" },
+        button("Дальше", { kind: "primary", onclick: () => { if (st.pick) { st.step = 3; draw(); } } }),
+        button("Назад", { kind: "ghost-plain", onclick: () => { st.step = 1; draw(); } })));
+  };
+
+  const step3 = () => {
+    const b = st.backups.find((x) => x.Key === st.pick);
+    const err = el("div", { className: "gate-error", hidden: true });
+    const restore = button("Восстановить состояние", { kind: "primary" });
+    restore.onclick = async () => {
+      err.hidden = true;
+      if (!f.pass.value) { err.hidden = false; err.textContent = "Введите фразу."; return; }
+      restore.disabled = true;
+      try {
+        await api("/recovery/restore", { method: "POST", body: { key: st.pick, passphrase: f.pass.value } });
+        f.pass.value = "";
+        st.step = 4;
+        draw();
+      } catch (e) {
+        restore.disabled = false;
+        err.hidden = false;
+        err.textContent = e.status === 401
+          ? "Не удалось расшифровать. Если фразу меняли после этого самобэкапа, вернитесь и выберите более ранний."
+          : e.message;
+      }
+    };
+    return el("section", { className: "wizard-card" },
+      el("h2", {}, "Passphrase"),
+      el("p", { className: "muted-2" }, `Фраза, которой открывались ключи на прежнем сервере. Самобэкап от ${b ? fmtShort(b.CreatedAt) : "—"} зашифрован ключом ${shortFP(b?.MasterFP)}.`),
+      gateField("Passphrase", passwordField(f.pass, "фразу"), "На любую неудачу ответ один: «не удалось расшифровать»."),
+      err,
+      el("div", { className: "side-actions" }, restore,
+        button("Назад", { kind: "ghost-plain", onclick: () => { st.step = 2; draw(); } })));
+  };
+
+  const step4 = () => {
+    const b = st.backups.find((x) => x.Key === st.pick);
+    return el("section", { className: "wizard-card" },
+      el("div", { className: "result-head" }, el("span", { className: "result-badge ok" }, icon("check", 22)),
+        el("div", {}, el("h2", {}, "Состояние восстановлено"), el("div", { className: "result-sub" }, b ? `из самобэкапа от ${fmtShort(b.CreatedAt)}` : ""))),
+      el("div", { className: "form-label" }, "Что сделать на сервере"),
+      el("ol", { className: "numbered" },
+        el("li", {}, "Задайте службе ", el("code", {}, "ARCHIKON_PASSPHRASE"), " и источники сканера ", el("code", {}, "ARCHIKON_SCAN_*"), ", как было на прежнем сервере."),
+        el("li", {}, "Перезапустите службу archikond."),
+        el("li", {}, "После перезапуска откроется экран разблокировки или входа: копии продолжат сниматься по расписанию.")),
+      el("div", { className: "note" }, icon("info", 16, "muted"),
+        "Базы 1С на новом сервере могут лежать по другим адресам. После первого скана Архикон спросит про каждую, которая не нашлась на прежнем месте."),
+      el("div", { className: "side-actions" },
+        button("Проверить, перезапущен ли сервер", { kind: "primary", onclick: boot }),
+        button("Начать заново", { kind: "ghost-plain", onclick: () => { st.step = 1; draw(); } })));
+  };
+
+  draw();
+}

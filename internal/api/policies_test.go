@@ -174,3 +174,27 @@ func TestPoliciesShowNextRun(t *testing.T) {
 		t.Fatalf("ближайший слот %s, ожидалось ближайшее 03:00 UTC", next)
 	}
 }
+
+// История версий видит, сколько точек доживает по каждой версии (v1.15):
+// точка, снятая первой версией, после второй остаётся за первой.
+func TestPolicyVersionPointsCount(t *testing.T) {
+	env := newEnv(t, true)
+	rec := env.do(t, http.MethodPost, "/api/v1/policies", operatorToken, policyBody("Классика", "0 3 * * *"))
+	policyID := decode[map[string]any](t, rec)["id"].(string)
+	seedPointUnderPolicy(t, env.db, policyID)
+	if rec := env.do(t, http.MethodPost, "/api/v1/policies/"+policyID+"/versions", operatorToken,
+		policyBody("Классика", "0 4 * * *")); rec.Code != http.StatusCreated {
+		t.Fatalf("новая версия: код %d: %s", rec.Code, rec.Body)
+	}
+
+	rec = env.do(t, http.MethodGet, "/api/v1/policies", viewerToken, nil)
+	got := map[int][2]int{}
+	for _, p := range decode[[]policyView](t, rec) {
+		if p.ID == policyID {
+			got[p.Version] = [2]int{p.AlivePointsCount, p.VersionPointsCount}
+		}
+	}
+	if got[1] != [2]int{1, 1} || got[2] != [2]int{1, 0} {
+		t.Fatalf("точки по версиям (всего, своих): %v", got)
+	}
+}

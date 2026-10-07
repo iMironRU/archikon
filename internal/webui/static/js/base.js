@@ -227,10 +227,8 @@ function accessPanel(s) {
 
   const actions = [];
   if (canOperate()) {
-    actions.push(button(s.has_credentials ? "Сменить учётку" : "Задать учётку",
-      { kind: s.has_credentials ? "secondary" : "primary", size: "md", onclick: () => credentialsForm(s) }));
-    if (s.engine === "MSSQL") actions.push(button("Папка и сжатие", { size: "md", onclick: () => stagingForm(s) }));
-    if (s.engine === "POSTGRESQL") actions.push(button("Утилиты", { size: "md", onclick: () => pgToolsForm(s) }));
+    actions.push(button(s.has_credentials ? "Изменить" : "Задать учётку",
+      { kind: s.has_credentials ? "secondary" : "primary", size: "md", onclick: () => accessForm(s) }));
     const checkBtn = button("Проверить подключение", { kind: "outline", size: "md" });
     checkBtn.onclick = () => check(checkBtn);
     actions.push(checkBtn);
@@ -269,7 +267,7 @@ function pointAction(p, size, s) {
   if (!canOperate()) return "";
   if (p.restorable) return button("Восстановить", { kind: "soft", size, onclick: () => restoreDialog(p, s) });
   if (p.artifact_state === "ALIVE") {
-    return button("Проверить сейчас", { kind: "outline", size, onclick: () => verifyNow(p) });
+    return button(pointState(p).failed ? "Проверить снова" : "Проверить сейчас", { kind: "outline", size, onclick: () => verifyNow(p) });
   }
   return "";
 }

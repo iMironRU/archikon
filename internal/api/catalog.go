@@ -38,6 +38,10 @@ type catalogPoint struct {
 	// KeepUntil — оценка, а не обещание: при регулярных копиях слот точки
 	// выпадет из окна хранения к этому моменту (core.EstimateKeepUntil).
 	KeepUntil *time.Time `json:"keep_until,omitempty"`
+	// Хранилище точки (v1.15): откуда пойдёт восстановление.
+	DestinationID   string `json:"destination_id"`
+	DestinationName string `json:"destination_name,omitempty"`
+	PluginType      string `json:"plugin_type"`
 }
 
 func (s *Server) handleCatalog(w http.ResponseWriter, r *http.Request) {
@@ -46,9 +50,11 @@ func (s *Server) handleCatalog(w http.ResponseWriter, r *http.Request) {
 	                 c.last_deep_verify_at, c.is_daily_keep, c.is_weekly_keep, c.is_monthly_keep,
 	                 c.pinned, c.retention_frozen,
 	                 COALESCE(pol.retention_preset, ''), COALESCE(pol.retention_gfs, ''),
-	                 COALESCE(pol.timezone, '')
+	                 COALESCE(pol.timezone, ''),
+	                 c.destination_ref, COALESCE(dst.name, ''), c.plugin_type
 	            FROM V_Catalog c
 	            LEFT JOIN R_Sources src ON src.native_id = c.source_ref
+	            LEFT JOIN R_Destinations dst ON dst.id = c.destination_ref
 	            LEFT JOIN D_BackupTasks t ON t.id = c.task_ref
 	            LEFT JOIN R_Policies pol ON pol.id = t.policy_id AND pol.version = t.policy_version`
 	var (
@@ -61,6 +67,10 @@ func (s *Server) handleCatalog(w http.ResponseWriter, r *http.Request) {
 	if source := r.URL.Query().Get("source_id"); source != "" {
 		where = append(where, `c.source_ref = ?`)
 		args = append(args, source)
+	}
+	if dest := r.URL.Query().Get("destination_id"); dest != "" {
+		where = append(where, `c.destination_ref = ?`)
+		args = append(args, dest)
 	}
 	if len(where) > 0 {
 		query += ` WHERE ` + strings.Join(where, ` AND `)
@@ -86,7 +96,8 @@ func (s *Server) handleCatalog(w http.ResponseWriter, r *http.Request) {
 		if err := rows.Scan(&item.ID, &item.SourceRef, &item.SourceName, &item.Class, &item.Key,
 			&item.Size, &item.TrustStatus, &item.State, &restorable, &item.CreatedAt,
 			&verified, &daily, &weekly, &monthly, &pinned, &frozen,
-			&preset, &rawGFS, &timezone); err != nil {
+			&preset, &rawGFS, &timezone,
+			&item.DestinationID, &item.DestinationName, &item.PluginType); err != nil {
 			writeError(w, http.StatusInternalServerError, err.Error())
 			return
 		}

@@ -40,6 +40,9 @@ type policyView struct {
 	// доживут по прежней схеме. Считаются по политике, а не по версии.
 	SourcesCount     int `json:"sources_count"`
 	AlivePointsCount int `json:"alive_points_count"`
+	// VersionPointsCount — живые точки, снятые именно этой версией (v1.15):
+	// по её схеме хранения они и доживают.
+	VersionPointsCount int `json:"version_points_count"`
 
 	// NextRunAt — ближайший слот расписания от «сейчас», у действующей версии
 	// (v1.13): «ближайшая копия — завтра в 03:00».
@@ -54,7 +57,10 @@ func (s *Server) handlePolicies(w http.ResponseWriter, r *http.Request) {
 		        (SELECT COUNT(*) FROM R_Sources s WHERE s.active_policy_id = p.id),
 		        (SELECT COUNT(*) FROM R_RecoveryPoints rp
 		           JOIN D_BackupTasks t ON t.id = rp.task_ref
-		          WHERE t.policy_id = p.id AND rp.artifact_state = 'ALIVE')
+		          WHERE t.policy_id = p.id AND rp.artifact_state = 'ALIVE'),
+		        (SELECT COUNT(*) FROM R_RecoveryPoints rp
+		           JOIN D_BackupTasks t ON t.id = rp.task_ref
+		          WHERE t.policy_id = p.id AND t.policy_version = p.version AND rp.artifact_state = 'ALIVE')
 		   FROM R_Policies p ORDER BY p.id, p.version`)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
@@ -72,7 +78,7 @@ func (s *Server) handlePolicies(w http.ResponseWriter, r *http.Request) {
 		if err := rows.Scan(&item.ID, &item.Version, &item.Name, &active, &item.Cron,
 			&item.Timezone, &item.MethodClass, &item.Retention, &gfs, &rules, &encrypted,
 			&item.NamingTemplate, &dests, &channels, &item.CreatedAt,
-			&item.SourcesCount, &item.AlivePointsCount); err != nil {
+			&item.SourcesCount, &item.AlivePointsCount, &item.VersionPointsCount); err != nil {
 			writeError(w, http.StatusInternalServerError, err.Error())
 			return
 		}

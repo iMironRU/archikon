@@ -34,8 +34,6 @@ const el = (tag, props = {}, ...kids) => {
   return node;
 };
 
-// grid — список карточек: на телефоне столбиком, на десктопе сеткой.
-const grid = (...kids) => el("div", { className: "grid" }, ...kids);
 
 // ── Иконки: набор из docs/design/screens/Icons.dc.html, контур 2 px ──────
 
@@ -317,8 +315,19 @@ function pointState(p) {
     return { tone: "ok", word: when ? `проверена · ${when}` : "проверена", long: `проверена${when ? " " + when : ""} — можно восстанавливать` };
   }
   if (p.trust_status === "CONFIRMED") return { tone: "warn", word: "недоступна", long: "проверена, но сейчас недоступна" };
+  // Проверка была, а доверия нет — копия её не прошла (verify отмечает время
+  // любой законченной проверки, удачной или нет).
+  if (p.last_deep_verify_at) {
+    return { tone: "warn", word: `не прошла проверку · ${fmtDay(p.last_deep_verify_at)}`, long: "не прошла проверку — восстанавливать нельзя", failed: true };
+  }
   return { tone: "warn", word: "ещё не проверена", long: "ещё не проверена — восстанавливать нельзя" };
 }
+
+// keepKind — тип точки по флагам хранения: месячная важнее недельной.
+const keepKind = (p) => (p.keep?.monthly ? "месячная" : p.keep?.weekly ? "недельная" : p.keep?.daily ? "дневная" : "");
+// whereStored — хранилище точки коротко: «S3 backups-1c», «папка Архив».
+const whereStored = (p) => (p.destination_name
+  ? `${p.plugin_type === "local" ? "папка" : "S3"} ${p.destination_name}` : p.plugin_type === "local" ? "папка" : "S3");
 
 // ── Расписание и хранение словами ─────────────────────────────────────────
 
@@ -435,6 +444,14 @@ function fmtShort(iso) {
   const opts = { day: "numeric", month: "short" };
   if (d.getFullYear() !== new Date().getFullYear()) opts.year = "numeric";
   return `${d.toLocaleDateString("ru-RU", opts).replace(".", "")}, ${hhmm(d)}`;
+}
+
+// fmtDay — «5 окт» (год — только если не текущий).
+function fmtDay(iso) {
+  const d = new Date(iso);
+  const opts = { day: "numeric", month: "short" };
+  if (d.getFullYear() !== new Date().getFullYear()) opts.year = "numeric";
+  return d.toLocaleDateString("ru-RU", opts).replace(".", "").replace(/\s*г\.?$/, "");
 }
 
 // fmtWhen — «сегодня в 03:02»: для фраз «последний … / следующий …».

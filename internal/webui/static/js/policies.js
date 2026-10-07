@@ -1,0 +1,657 @@
+"use strict";
+// Политики и хранилища (макеты D-Policies, D-Storage, M-Policies, M-Storage):
+// один раздел с переключателем. Слева — карточки, справа (на телефоне —
+// вместо списка) — форма: новая версия политики с последствиями до
+// сохранения, скорость хранилища с окнами и схемой недели, новое хранилище.
+//
+// Правим намерение (§13.1): версия политики forward-only, прежняя остаётся в
+// истории, снятые точки доживают по своей схеме (мастер §10.4).
+
+// Что открыто справа: { kind: "policy"|"versions"|"throttle"|"folder"|"s3", id }.
+const PolicyUI = { panel: null };
+
+async function renderPolicies(tab = "policies", { soft = false } = {}) {
+  if (!soft) render(loading(tab === "storage" ? "Хранилища" : "Политики"));
+  let d;
+  try {
+    const [policies, destinations, sources, selfbackup, points] = await Promise.all([
+      api("/policies"), api("/destinations"), api("/sources"), api("/settings/selfbackup"), api("/catalog"),
+    ]);
+    d = { policies, destinations, sources, selfbackup, points };
+  } catch (e) {
+    return handleLoadError(e);
+  }
+  const active = d.policies.filter((p) => p.active);
+  if (PolicyUI.panel && PolicyUI.panel.tab !== tab) PolicyUI.panel = null;
+
+  const switcher = el("nav", { className: "segmented" },
+    el("a", { href: "#/policies", ariaCurrent: tab === "policies" ? "page" : null }, `Политики · ${active.length}`),
+    el("a", { href: "#/storage", ariaCurrent: tab === "storage" ? "page" : null }, `Хранилища · ${d.destinations.length}`));
+  for (const a of switcher.children) if (!a.ariaCurrent) a.removeAttribute("aria-current");
+
+  const actions = [];
+  if (canOperate()) {
+    if (tab === "policies") {
+      actions.push(button("Новая политика", { kind: "primary", size: "md", onclick: () => openPanel({ tab, kind: "policy", id: null }) }));
+    } else {
+      actions.push(button("Папка", { size: "md", onclick: () => openPanel({ tab, kind: "folder" }) }));
+      actions.push(button("Хранилище S3", { kind: "primary", size: "md", onclick: () => openPanel({ tab, kind: "s3" }) }));
+    }
+  }
+
+  const list = tab === "policies" ? policyCards(active, d) : storageCards(d);
+  const panel = PolicyUI.panel ? policyPanel(PolicyUI.panel, d) : null;
+  const view = el("div", { className: "screen policies" },
+    el("header", { className: "screen-head" },
+      el("h1", {}, tab === "storage" ? "Хранилища" : "Политики"), switcher,
+      actions.length ? el("div", { className: "head-actions" }, ...actions) : ""),
+    el("div", { className: `split${panel ? " with-panel" : ""}` },
+      el("div", { className: "split-main" }, ...list),
+      panel ? el("div", { className: "split-side" }, panel) : ""),
+  );
+  render(view, { soft });
+  // Пока открыта форма — не обновляемся: перерисовка стёрла бы ввод.
+  if (!PolicyUI.panel) scheduleRefresh(false);
+}
+
+function openPanel(p) {
+  PolicyUI.panel = p;
+  reroute();
+  window.scrollTo(0, 0);
+}
+function closePanel() {
+  PolicyUI.panel = null;
+  reroute();
+}
+
+function policyPanel(p, d) {
+  switch (p.kind) {
+    case "policy": return policyEditor(d.policies.find((x) => x.id === p.id && x.active) || null, d);
+    case "versions": return policyVersions(p.id, d);
+    case "throttle": return throttleEditor(d.destinations.find((x) => x.id === p.id), d);
+    case "folder": return folderEditor();
+    case "s3": return s3Editor();
+  }
+  return null;
+}
+
+// ── Карточки политик ──────────────────────────────────────────────────────
+
+function policyCards(active, d) {
+  if (!active.length) {
+    return [emptyState("Политик пока нет", "Политика — когда снимать копию, каким способом, сколько хранить и куда класть.", "policy")];
+  }
+  const destName = (id) => d.destinations.find((x) => x.id === id)?.name || id;
+  return active.map((p) => {
+    const g = gfsOf(p);
+    const open = PolicyUI.panel && ["policy", "versions"].includes(PolicyUI.panel.kind) && PolicyUI.panel.id === p.id;
+    return el("article", { className: `pcard${open ? " on" : ""}` },
+      el("div", { className: "pcard-head" },
+        el("span", { className: "pcard-title" }, p.name), pill(`версия ${p.version}`, "neutral")),
+      el("div", { className: "pcard-line" }, `${methodCard(p.method_class)} · ${humanCron(p.cron_schedule, p.timezone)}`),
+      el("div", { className: "pcard-line" }, `${PRESET_NAMES[p.retention_preset] || p.retention_preset} ${g.daily ?? 0}-${g.weekly ?? 0}-${g.monthly ?? 0} · ${(p.destinations || []).map(destName).join(", ") || "хранилище не задано"}`),
+      el("div", { className: "pcard-meta" }, [
+        `${p.sources_count} ${plural(p.sources_count, ["база", "базы", "баз"])}`,
+        `${p.alive_points_count} ${plural(p.alive_points_count, ["снятая точка", "снятые точки", "снятых точек"])}`,
+        p.next_run_at ? `ближайшая — ${fmtShort(p.next_run_at)}` : "",
+      ].filter(Boolean).join(" · ")),
+      el("div", { className: "pcard-actions" },
+        canOperate() ? button("Новая версия", { size: "md", onclick: () => openPanel({ tab: "policies", kind: "policy", id: p.id }) }) : "",
+        p.version > 1 ? el("button", { type: "button", className: "link-btn", onclick: () => openPanel({ tab: "policies", kind: "versions", id: p.id }) },
+          `История версий · ${p.version}`) : ""),
+    );
+  });
+}
+
+const methodCard = (c) => ({ SNAPSHOT: "Снимок диска", PHYSICAL: "Резервная копия MS SQL", LOGICAL: "Выгрузка PostgreSQL" }[c] || c);
+
+// policyVersions — история: что действует, что и когда менялось, сколько
+// точек ещё доживает по каждой версии (v1.15).
+function policyVersions(id, d) {
+  const versions = d.policies.filter((p) => p.id === id).sort((a, b) => b.version - a.version);
+  const destName = (x) => d.destinations.find((y) => y.id === x)?.name || x;
+  return el("section", { className: "side-panel" },
+    panelTitle(`История версий · ${versions[0]?.name || ""}`, "Точки, снятые по прежней версии, доживают по её схеме хранения."),
+    el("ol", { className: "versions" }, ...versions.map((p, i) => {
+      const prev = versions[i + 1];
+      const changed = prev ? policyChangeWords(prev, p, destName) : [];
+      const pts = p.version_points_count ?? 0;
+      return el("li", { className: p.active ? "on" : "" },
+        el("span", { className: "v-title" }, `Версия ${p.version}${p.active ? " · действует" : ""}`),
+        el("span", { className: "v-sub" }, [`создана ${fmtShort(p.created_at)}`,
+          p.active ? "" : pts ? `${pts} ${plural(pts, ["точка ещё хранится", "точки ещё хранятся", "точек ещё хранится"])} по ней` : "точек по ней не осталось",
+        ].filter(Boolean).join(" · ")),
+        changed.length ? el("span", { className: "v-change" }, `изменено: ${changed.join(", ")}`) : "");
+    })),
+    el("div", { className: "side-actions" }, button("Закрыть", { onclick: closePanel })),
+  );
+}
+
+// policyChangeWords — что поменялось между версиями, словами и с «было → стало».
+function policyChangeWords(a, b, destName) {
+  const out = [];
+  if (a.name !== b.name) out.push(`имя (${a.name} → ${b.name})`);
+  if (a.cron_schedule !== b.cron_schedule || a.timezone !== b.timezone) {
+    out.push(`расписание (${humanCron(a.cron_schedule, a.timezone)} → ${humanCron(b.cron_schedule, b.timezone)})`);
+  }
+  if (a.method_class !== b.method_class) out.push(`способ (${methodCard(a.method_class)} → ${methodCard(b.method_class)})`);
+  if (retentionTitle(a) !== retentionTitle(b)) out.push(`хранение (${retentionTitle(a)} → ${retentionTitle(b)})`);
+  if (JSON.stringify(a.destinations) !== JSON.stringify(b.destinations)) {
+    out.push(`хранилище (${(a.destinations || []).map(destName).join(", ")} → ${(b.destinations || []).map(destName).join(", ")})`);
+  }
+  if (a.encryption_enabled !== b.encryption_enabled) out.push("шифрование");
+  return out;
+}
+
+function panelTitle(title, sub) {
+  return el("div", { className: "panel-titles" }, el("h2", {}, title), sub ? el("div", { className: "muted-2" }, sub) : "");
+}
+
+// ── Расписание словами ↔ cron ─────────────────────────────────────────────
+
+const SCHEDULE_KINDS = {
+  daily: "каждый день", weekdays: "по будням", hours: "каждые N часов", weekly: "раз в неделю", cron: "cron…",
+};
+const DOW_NAMES = ["воскресенье", "понедельник", "вторник", "среда", "четверг", "пятница", "суббота"];
+
+// parseSchedule — cron из формы обратно в слова; чего не разобрали — cron.
+function parseSchedule(cron) {
+  const f = (cron || "").trim().split(/\s+/);
+  const at = (h, m) => `${h.padStart(2, "0")}:${m.padStart(2, "0")}`;
+  if (f.length === 5 && f[2] === "*" && f[3] === "*" && /^\d+$/.test(f[0])) {
+    const [mi, h, , , dow] = f;
+    if (/^\d+$/.test(h) && dow === "*") return { kind: "daily", time: at(h, mi) };
+    if (/^\d+$/.test(h) && dow === "1-5") return { kind: "weekdays", time: at(h, mi) };
+    if (/^\d+$/.test(h) && /^[0-7]$/.test(dow)) return { kind: "weekly", time: at(h, mi), dow: Number(dow) % 7 };
+    const every = /^\*\/(\d+)$/.exec(h);
+    if (every && dow === "*") return { kind: "hours", every: Number(every[1]), minute: Number(mi) };
+  }
+  return { kind: "cron", cron };
+}
+
+function buildCron(s) {
+  const [h, m] = (s.time || "03:00").split(":").map((x) => String(Number(x)));
+  switch (s.kind) {
+    case "daily": return `${m} ${h} * * *`;
+    case "weekdays": return `${m} ${h} * * 1-5`;
+    case "weekly": return `${m} ${h} * * ${s.dow ?? 1}`;
+    case "hours": return `${s.minute ?? 0} */${s.every || 6} * * *`;
+  }
+  return (s.cron || "").trim();
+}
+
+// nextRun — ближайший запуск по cron в часовом поясе, на стороне браузера:
+// перебор часов на 8 суток вперёд, стенные часы пояса — через Intl. Нужен
+// только для подсказки «ближайшая копия — …» до сохранения.
+function nextRun(cron, tz) {
+  const f = (cron || "").trim().split(/\s+/);
+  if (f.length !== 5 || !/^\d+$/.test(f[0])) return null;
+  const match = (field, v) => field.split(",").some((part) => {
+    if (part === "*") return true;
+    const step = /^\*\/(\d+)$/.exec(part);
+    if (step) return v % Number(step[1]) === 0;
+    const range = /^(\d+)-(\d+)$/.exec(part);
+    if (range) return v >= Number(range[1]) && v <= Number(range[2]);
+    return /^\d+$/.test(part) && Number(part) % (field === f[4] ? 7 : 1000) === v;
+  });
+  let fmt;
+  try {
+    fmt = new Intl.DateTimeFormat("en-US", { timeZone: tz || "UTC", hourCycle: "h23", weekday: "short", hour: "2-digit", minute: "2-digit", day: "2-digit" });
+  } catch { return null; }
+  const DOW = { Sun: 0, Mon: 1, Tue: 2, Wed: 3, Thu: 4, Fri: 5, Sat: 6 };
+  const now = Date.now();
+  const start = Math.floor(now / 3600e3) * 3600e3;
+  for (let i = 0; i < 200; i++) {
+    const t = start + i * 3600e3;
+    const parts = Object.fromEntries(fmt.formatToParts(new Date(t)).map((x) => [x.type, x.value]));
+    const hour = Number(parts.hour), dow = DOW[parts.weekday];
+    if (!match(f[1], hour) || !match(f[4], dow) || !match(f[2], Number(parts.day))) continue;
+    const at = t + (Number(f[0]) - Number(parts.minute)) * 60e3;
+    if (at > now) return new Date(at);
+  }
+  return null;
+}
+
+// Пояса списком (README дизайна): российские и тот, что у браузера.
+function zoneOptions(current) {
+  const zones = ["Europe/Kaliningrad", "Europe/Moscow", "Europe/Samara", "Asia/Yekaterinburg", "Asia/Omsk",
+    "Asia/Novosibirsk", "Asia/Krasnoyarsk", "Asia/Irkutsk", "Asia/Yakutsk", "Asia/Vladivostok", "Asia/Magadan",
+    "Asia/Kamchatka", "UTC"];
+  const local = Intl.DateTimeFormat().resolvedOptions().timeZone;
+  for (const z of [local, current]) if (z && !zones.includes(z)) zones.push(z);
+  const label = (z) => {
+    let off = "";
+    try {
+      off = new Intl.DateTimeFormat("ru-RU", { timeZone: z, timeZoneName: "shortOffset" })
+        .formatToParts(new Date()).find((x) => x.type === "timeZoneName")?.value || "";
+    } catch { /* старый браузер — без смещения */ }
+    const word = TZ_WORDS[z]?.replace(/^по /, "") || z;
+    return `${word[0].toUpperCase()}${word.slice(1)}${off ? `, ${off.replace("GMT", "UTC")}` : ""}`;
+  };
+  return zones.map((z) => el("option", { value: z, selected: z === current }, label(z)));
+}
+
+// ── Форма политики ────────────────────────────────────────────────────────
+
+function radioCard(name, value, checked, title, sub, onchange) {
+  const input = el("input", { type: "radio", name, value, checked });
+  input.addEventListener("change", onchange);
+  return el("label", { className: "rcard" }, input,
+    el("span", { className: "rcard-body" }, el("span", { className: "rcard-title" }, title), sub ? el("span", { className: "rcard-sub" }, sub) : ""));
+}
+
+function policyEditor(current, d) {
+  const name = el("input", { type: "text", value: current?.name || "Классика" });
+  let sched = parseSchedule(current?.cron_schedule || "0 3 * * *");
+  const tz = el("select", {}, ...zoneOptions(current?.timezone || Intl.DateTimeFormat().resolvedOptions().timeZone || "Europe/Moscow"));
+  const time = el("input", { type: "time", value: sched.time || "03:00" });
+  const every = el("select", {}, ...[1, 2, 3, 4, 6, 8, 12].map((n) => el("option", { value: n, selected: n === (sched.every || 6) }, `каждые ${n} ч`)));
+  const dow = el("select", {}, ...[1, 2, 3, 4, 5, 6, 0].map((n) => el("option", { value: n, selected: n === (sched.dow ?? 1) }, DOW_NAMES[n])));
+  const cron = el("input", { type: "text", value: sched.kind === "cron" ? sched.cron : buildCron(sched), placeholder: "0 3 * * *" });
+  const nextLine = el("div", { className: "hint" });
+
+  const kindChips = el("div", { className: "chips wrap" });
+  const schedFields = el("div", { className: "sched-fields" });
+  const syncSched = () => {
+    kindChips.replaceChildren(...Object.entries(SCHEDULE_KINDS).map(([k, label]) =>
+      el("button", { type: "button", className: `chip${sched.kind === k ? " on" : ""}`, onclick: () => { sched.kind = k; syncSched(); } }, label)));
+    const parts = [];
+    if (["daily", "weekdays", "weekly"].includes(sched.kind)) parts.push(labeledInline("в", time));
+    if (sched.kind === "weekly") parts.unshift(labeledInline("день", dow));
+    if (sched.kind === "hours") parts.push(every);
+    if (sched.kind === "cron") parts.push(cron);
+    parts.push(labeledInline("пояс", tz));
+    schedFields.replaceChildren(...parts);
+    const c = currentCron();
+    const next = nextRun(c, tz.value);
+    nextLine.textContent = next ? `Ближайшая копия по этому расписанию — ${fmtShort(next.toISOString())}.` : `Расписание: ${c || "не задано"}.`;
+  };
+  const currentCron = () => sched.kind === "cron" ? cron.value.trim()
+    : buildCron({ kind: sched.kind, time: time.value, dow: Number(dow.value), every: Number(every.value), minute: 0 });
+  for (const x of [time, every, dow, cron, tz]) x.addEventListener("change", syncSched);
+  cron.addEventListener("input", syncSched);
+
+  // Способ: подходящий базам политики. Несовместимую пару сервер отвергнет с
+  // именами баз (§8.5), но сказать заранее честнее.
+  let method = current?.method_class || "SNAPSHOT";
+  const under = current ? d.sources.filter((s) => s.policy_id === current.id) : [];
+  const methodWarn = el("div", { className: "warn-note", hidden: true });
+  const syncMethod = () => {
+    const fit = { SNAPSHOT: (s) => s.type === "FILE", PHYSICAL: (s) => s.engine === "MSSQL" && s.type !== "FILE", LOGICAL: (s) => s.engine === "POSTGRESQL" && s.type !== "FILE" }[method];
+    const misfit = under.filter((s) => !fit(s));
+    methodWarn.hidden = !misfit.length;
+    methodWarn.textContent = misfit.length
+      ? `Под этой политикой ${misfit.length} ${plural(misfit.length, ["база", "базы", "баз"])}, которым способ «${methodCard(method)}» не подойдёт: ${misfit.slice(0, 3).map((s) => s.name).join(", ")}${misfit.length > 3 ? "…" : ""}. Сервер откажет.`
+      : "";
+  };
+  const methods = el("div", { className: "rcards three" },
+    radioCard("method", "SNAPSHOT", method === "SNAPSHOT", "Снимок диска", "файловые базы", () => { method = "SNAPSHOT"; syncMethod(); }),
+    radioCard("method", "PHYSICAL", method === "PHYSICAL", "Копия MS SQL", "средствами SQL Server", () => { method = "PHYSICAL"; syncMethod(); }),
+    radioCard("method", "LOGICAL", method === "LOGICAL", "Выгрузка PostgreSQL", "pg_dump", () => { method = "LOGICAL"; syncMethod(); }));
+
+  // Хранение: пресеты и своя схема, с глубиной словами.
+  let preset = current?.retention_preset || "GFS_CLASSIC";
+  const g0 = current?.retention_preset === "CUSTOM" ? current.retention_gfs : GFS_PRESETS.GFS_CLASSIC;
+  const num = (v) => el("input", { type: "number", min: "0", value: String(v ?? 0), className: "num-input" });
+  const daily = num(g0.daily), weekly = num(g0.weekly), monthly = num(g0.monthly);
+  const custom = el("div", { className: "gfs-custom" },
+    labeledInline("дневных", daily), labeledInline("недельных", weekly), labeledInline("месячных", monthly));
+  const depth = el("div", { className: "hint" });
+  const gfs = () => preset === "CUSTOM"
+    ? { daily: Number(daily.value), weekly: Number(weekly.value), monthly: Number(monthly.value) } : GFS_PRESETS[preset];
+  const syncGFS = () => {
+    custom.hidden = preset !== "CUSTOM";
+    depth.textContent = depthWords(gfs());
+  };
+  for (const x of [daily, weekly, monthly]) x.addEventListener("input", syncGFS);
+  const pick = (k) => () => { preset = k; syncGFS(); };
+  const presets = el("div", { className: "rcards four" },
+    radioCard("gfs", "SIMPLE", preset === "SIMPLE", "Простая", "7 дневных · неделя назад", pick("SIMPLE")),
+    radioCard("gfs", "GFS_CLASSIC", preset === "GFS_CLASSIC", "Классика", "7-4-12 · год назад", pick("GFS_CLASSIC")),
+    radioCard("gfs", "LONG", preset === "LONG", "Долгая", "14-8-24 · два года назад", pick("LONG")),
+    radioCard("gfs", "CUSTOM", preset === "CUSTOM", "Своя", "дневных · недельных · месячных", pick("CUSTOM")));
+
+  // Хранилище — одно, с местом рядом.
+  let dest = current?.destinations?.[0] || d.destinations[0]?.id || "";
+  const dests = d.destinations.length
+    ? el("div", { className: "rcards" }, ...d.destinations.map((x) =>
+        radioCard("dest", x.id, x.id === dest, `${x.plugin_type === "local" ? "Папка" : "S3"} · ${x.name}`, spaceLine(x).text, () => { dest = x.id; })))
+    : el("div", { className: "warn-note" }, "Хранилищ нет — копиям некуда ложиться. Заведите папку или S3 на вкладке «Хранилища».");
+
+  const err = el("div", { className: "err" });
+  const next = current ? current.version + 1 : 1;
+  const consequences = current ? el("div", { className: "note" }, icon("info", 16, "muted"), el("span", {},
+    "После сохранения ", el("b", {}, `${current.sources_count} ${plural(current.sources_count, ["база", "базы", "баз"])}`),
+    ` ${plural(current.sources_count, ["перейдёт", "перейдут", "перейдут"])} на версию ${next}. `,
+    current.alive_points_count
+      ? ["Уже снятые ", el("b", {}, `${current.alive_points_count} ${plural(current.alive_points_count, ["точка", "точки", "точек"])}`),
+        " останутся храниться по прежней схеме — новая действует только на будущие копии."]
+      : "Снятых точек у политики пока нет.")) : "";
+
+  const save = button(current ? `Создать версию ${next}` : "Создать политику", { kind: "primary", onclick: async () => {
+    err.textContent = "";
+    if (!dest) { err.textContent = "Сначала заведите хранилище — копиям некуда ложиться."; return; }
+    const body = {
+      name: name.value.trim(),
+      cron_schedule: currentCron(),
+      timezone: tz.value,
+      method_class: method,
+      retention_preset: preset,
+      retention_gfs: gfs(),
+      // Чего форма не показывает, переносится из текущей версии как было:
+      // шифрование выключается только осознанно (§12.1), не правкой расписания.
+      verification_rules: current?.verification_rules || { deep_verify_days: 7 },
+      encryption_enabled: current ? current.encryption_enabled : true,
+      naming_template: current?.naming_template || "{base}_{date}_{time}_{short}",
+      destinations: [dest],
+      channels: current?.channels || [],
+    };
+    save.disabled = true;
+    try {
+      if (!current) {
+        await api("/policies", { method: "POST", body });
+        toast("Политика создана");
+      } else {
+        const res = await api(`/policies/${current.id}/versions`, { method: "POST", body });
+        toast(`Действует версия ${res.version} · баз переведено: ${res.sources_moved}${res.warning ? ` · ${res.warning}` : ""}`);
+      }
+      closePanel();
+    } catch (e) {
+      err.textContent = e.message;
+      save.disabled = false;
+    }
+  } });
+
+  syncSched();
+  syncMethod();
+  syncGFS();
+  return el("section", { className: "side-panel" },
+    panelTitle(current ? `Новая версия «${current.name}»` : "Новая политика",
+      current ? `Версия ${next} заменит версию ${current.version}. Прежняя останется в истории.` : "Когда снимать копию, каким способом, сколько хранить и куда класть."),
+    field("Имя", name),
+    field("Когда снимать копию", kindChips, schedFields, nextLine),
+    field("Способ", methods, methodWarn),
+    field("Сколько копий хранить", presets, custom, depth),
+    field("Куда класть копии", dests),
+    consequences,
+    err,
+    el("div", { className: "side-actions" }, save, button("Отмена", { kind: "ghost-plain", onclick: closePanel })),
+  );
+}
+
+// depthWords — на какую глубину даёт откатиться схема хранения.
+function depthWords(g) {
+  const parts = [];
+  if (g.daily) parts.push(`любой из последних ${g.daily} ${plural(g.daily, ["дня", "дней", "дней"])}`);
+  if (g.weekly) parts.push(`любую из ${g.weekly} ${plural(g.weekly, ["недели", "недель", "недель"])}`);
+  if (g.monthly) parts.push(`любой из ${g.monthly} ${plural(g.monthly, ["месяца", "месяцев", "месяцев"])}`);
+  const total = (g.daily || 0) + (g.weekly || 0) + (g.monthly || 0);
+  if (!total) return "Копии не будут храниться — так нельзя.";
+  return `До ${total} ${plural(total, ["точки", "точек", "точек"])}: можно откатиться на ${parts.join(", ")}.`;
+}
+
+function field(label, ...kids) {
+  return el("div", { className: "form-field" }, el("div", { className: "form-label" }, label), ...kids);
+}
+function labeledInline(text, input) {
+  return el("label", { className: "inline-field" }, el("span", {}, text), input);
+}
+
+// ── Хранилища ─────────────────────────────────────────────────────────────
+
+function storageCards(d) {
+  if (!d.destinations.length) {
+    return [emptyState("Хранилищ нет", "Копиям некуда ложиться: заведите папку на другом диске или бакет S3.", "folder")];
+  }
+  const sbDest = d.selfbackup?.destination_id;
+  return d.destinations.map((x) => {
+    const sp = x.space;
+    const state = !sp ? ["не проверялось", "neutral"] : sp.error ? ["нет доступа", "danger"] : ["доступно", "ok"];
+    const ep = x.endpoint || {};
+    const where = x.plugin_type === "local"
+      ? `Папка · ${ep.path || ""}`
+      : ["S3", ep.endpoint && ep.endpoint.replace(/^https?:\/\//, ""), ep.bucket && `бакет ${ep.bucket}${ep.prefix ? "/" + ep.prefix : ""}`, ep.region].filter(Boolean).join(" · ");
+    const writers = d.policies.filter((p) => p.active && (p.destinations || []).includes(x.id)).map((p) => p.name);
+    if (sbDest === x.id) writers.push("самобэкап");
+    const pts = d.points.filter((p) => p.destination_id === x.id && p.artifact_state === "ALIVE").length;
+
+    const usage = (() => {
+      if (!sp) return el("div", { className: "muted-2" }, "Место ещё не замерено — нажмите «Проверить доступ».");
+      if (sp.error) return el("div", { className: "danger-text small" }, sp.error);
+      if (sp.unlimited) return el("div", { className: "muted-2" }, "Квота не задана — место для Архикона не меряется.");
+      const used = sp.total_bytes - sp.free_bytes;
+      const line = spaceLine(x);
+      return el("div", { className: "usage" },
+        el("div", { className: "usage-line" },
+          el("span", {}, x.plugin_type === "local" ? "Занято на диске" : "Занято"),
+          el("span", {}, x.plugin_type === "local"
+            ? `${fmtBytes(used)} · свободно ${fmtBytes(sp.free_bytes)} из ${fmtBytes(sp.total_bytes)}`
+            : `${fmtBytes(used)} из ${fmtBytes(sp.total_bytes)} квоты`)),
+        progressBar(line.pct, line.tone));
+    })();
+
+    const result = el("div", { className: "check-result flush", hidden: true });
+    const checkBtn = button("Проверить доступ", { size: "md", onclick: async () => {
+      checkBtn.disabled = true;
+      result.hidden = false;
+      result.className = "check-result flush";
+      result.textContent = "проверяю…";
+      try {
+        const r = await api(`/destinations/${x.id}/check`, { method: "POST" });
+        result.className = `check-result flush ${r.ok ? "ok" : "danger"}`;
+        result.replaceChildren(icon(r.ok ? "check" : "error", 16), r.ok ? "доступ есть, место замерено" : r.space?.error || "нет доступа");
+        setTimeout(() => reroute({ soft: true }), 1200);
+      } catch (e) {
+        result.className = "check-result flush danger";
+        result.textContent = e.message;
+      }
+      checkBtn.disabled = false;
+    } });
+
+    const open = PolicyUI.panel?.kind === "throttle" && PolicyUI.panel.id === x.id;
+    return el("article", { className: `pcard${open ? " on" : ""}` },
+      el("div", { className: "pcard-head" },
+        icon(x.plugin_type === "local" ? "folder" : "cloud", 18, "muted"),
+        el("span", { className: "pcard-title" }, x.name), statusText(state[0], state[1])),
+      el("div", { className: "pcard-line mono-ish" }, where),
+      usage,
+      el("div", { className: "pcard-line" }, "Скорость сейчас: ", el("b", {}, fmtLimit(x.throttle_now_bps)),
+        x.throttle_schedule?.windows?.length ? ` · окон расписания: ${x.throttle_schedule.windows.length}` : "",
+        ` · обычно ${fmtLimit(x.throttle_bps)}`),
+      el("div", { className: "pcard-meta" }, writers.length
+        ? `Сюда ${writers.length > 1 ? "пишут" : "пишет"}: ${writers.join(", ")} · ${pts} ${plural(pts, ["точка", "точки", "точек"])}`
+        : "Сюда пока никто не пишет"),
+      result,
+      el("div", { className: "pcard-actions" }, checkBtn,
+        canOperate() ? button("Скорость", { size: "md", onclick: () => openPanel({ tab: "storage", kind: "throttle", id: x.id }) }) : ""),
+    );
+  });
+}
+
+// throttleEditor — скорость хранилища (v1.6): обычное ограничение и окна.
+// Окно: дни, время с/по («ЧЧ:ММ», конец может быть 24:00, с > по — через
+// полночь), лимит в Мбит/с (пусто — в это время без ограничения).
+// Срабатывает первое подходящее окно; вне окон — обычное ограничение.
+function throttleEditor(x) {
+  if (!x) return null;
+  const base = throttleInput(x.throttle_bps);
+  const tz = el("select", {}, ...zoneOptions(x.throttle_schedule?.timezone || Intl.DateTimeFormat().resolvedOptions().timeZone || "Europe/Moscow"));
+  const rows = el("div", { className: "windows" });
+  const week = el("div", { className: "week" });
+  const err = el("div", { className: "err" });
+
+  const collect = () => [...rows.children].map((r) => r.collect());
+  const drawWeek = () => {
+    const ws = collect().filter(Boolean);
+    const normal = mbpsToBps(base.value);
+    week.replaceChildren(...DAY_NAMES.map((name, di) => el("div", { className: "week-row" },
+      el("span", { className: "week-day" }, name),
+      el("div", { className: "week-bar" }, ...Array.from({ length: 48 }, (_, slot) => {
+        const minute = slot * 30;
+        const w = ws.find((w) => windowCovers(w, di + 1, minute));
+        const tone = w ? (w.bps ? "limit" : "free") : normal ? "limit-soft" : "normal";
+        return el("span", { className: `slot ${tone}` });
+      })))),
+      el("div", { className: "week-legend" },
+        el("span", {}, el("i", { className: "slot limit" }), "ограничено окном"),
+        el("span", {}, el("i", { className: "slot free" }), "окно без ограничения"),
+        el("span", {}, el("i", { className: `slot ${normal ? "limit-soft" : "normal"}` }), normal ? `обычно: ${fmtLimit(normal)}` : "обычный режим, без ограничения"),
+        el("span", { className: "muted" }, "0 · 6 · 12 · 18 · 24 ч")));
+  };
+
+  const addRow = (w = { days: [1, 2, 3, 4, 5], from: "09:00", to: "19:00", bps: 20_000_000 }) => {
+    const days = DAY_NAMES.map((n, i) => {
+      const b = el("button", { type: "button", className: `day${!w.days?.length || w.days.includes(i + 1) ? " on" : ""}` }, n);
+      b.onclick = () => { b.classList.toggle("on"); drawWeek(); };
+      b.dataset.day = String(i + 1);
+      return b;
+    });
+    const from = el("input", { type: "time", value: w.from });
+    const to = el("input", { type: "time", value: w.to === "24:00" ? "23:59" : w.to });
+    const limit = throttleInput(w.bps);
+    limit.placeholder = "без";
+    const row = el("div", { className: "window" },
+      el("div", { className: "days" }, ...days),
+      el("div", { className: "window-times" }, labeledInline("с", from), labeledInline("по", to),
+        labeledInline("Мбит/с", limit),
+        el("button", { type: "button", className: "link-btn danger-text", onclick: () => { row.remove(); drawWeek(); } }, "Удалить")));
+    for (const i of [from, to, limit]) i.addEventListener("input", drawWeek);
+    row.collect = () => {
+      const picked = days.filter((b) => b.classList.contains("on")).map((b) => Number(b.dataset.day));
+      // Не отмечен ни один день — не «каждый день», а ошибка: окно никогда не
+      // сработало бы, и оператор этого не заметил бы.
+      if (!picked.length) return null;
+      return { days: picked.length === 7 ? [] : picked, from: from.value, to: to.value === "23:59" ? "24:00" : to.value, bps: mbpsToBps(limit.value) };
+    };
+    rows.append(row);
+    drawWeek();
+  };
+  for (const w of x.throttle_schedule?.windows || []) addRow(w);
+  base.addEventListener("input", drawWeek);
+  drawWeek();
+
+  const save = button("Сохранить", { kind: "primary", onclick: async () => {
+    err.textContent = "";
+    const windows = collect();
+    if (windows.includes(null)) { err.textContent = "В каждом окне отметьте хотя бы один день."; return; }
+    const body = { throttle_bps: mbpsToBps(base.value) };
+    if (windows.length) body.schedule = { timezone: tz.value, windows };
+    save.disabled = true;
+    try {
+      await api(`/destinations/${x.id}/throttle`, { method: "PUT", body });
+      toast("Скорость сохранена");
+      closePanel();
+    } catch (e) { err.textContent = e.message; save.disabled = false; }
+  } });
+
+  return el("section", { className: "side-panel" },
+    panelTitle(`Скорость · ${x.name}`, "Действует на заливку копий, самобэкап и проверку. Восстановление идёт без ограничения."),
+    field("Обычное ограничение", el("div", { className: "inline-row" }, base, el("span", { className: "muted" }, "Мбит/с")),
+      el("div", { className: "hint" }, "Вне окон расписания. Пусто — без ограничения.")),
+    field("Окна расписания", labeledInline("пояс", tz), rows,
+      button("Добавить окно", { kind: "outline", size: "md", onclick: () => addRow() }),
+      el("div", { className: "hint" }, "Окна проверяются сверху вниз, срабатывает первое. Время «с» больше «по» — окно через полночь.")),
+    field("Как это выглядит за неделю", week),
+    err,
+    el("div", { className: "side-actions" }, save, button("Отмена", { kind: "ghost-plain", onclick: closePanel }),
+      el("span", { className: "hint" }, "Меняется посреди заливки, перезапуск не нужен")),
+  );
+}
+
+// windowCovers — попадает ли минута дня в окно (с переходом через полночь).
+function windowCovers(w, day, minute) {
+  const toMin = (s) => { const [h, m] = (s || "0:0").split(":").map(Number); return h * 60 + (m || 0); };
+  const from = toMin(w.from), to = toMin(w.to);
+  const inDays = (d) => !w.days?.length || w.days.includes(d);
+  if (from <= to) return inDays(day) && minute >= from && minute < to;
+  // Через полночь: вечер своего дня и утро следующего.
+  const prev = day === 1 ? 7 : day - 1;
+  return (inDays(day) && minute >= from) || (inDays(prev) && minute < to);
+}
+
+function throttleInput(bps = 0) {
+  return el("input", { type: "number", min: "0", step: "0.1", className: "num-input wide",
+    placeholder: "пусто — без ограничения", value: bps ? String(bps / 1e6) : "" });
+}
+const mbpsToBps = (v) => (Number(v) > 0 ? Math.round(Number(v) * 1e6) : 0);
+const fmtMbps = (bps) => `${+(bps / 1e6).toFixed(2)} Мбит/с`;
+const fmtLimit = (bps) => (bps ? `до ${fmtMbps(bps)}` : "без ограничения");
+const DAY_NAMES = ["Пн", "Вт", "Ср", "Чт", "Пт", "Сб", "Вс"];
+
+// ── Новое хранилище ───────────────────────────────────────────────────────
+
+// createDestination — завести и сразу проверить доступ: замер места заодно
+// показывает, что ключи и путь верные.
+async function createDestination(body, err, btn) {
+  btn.disabled = true;
+  try {
+    const res = await api("/destinations", { method: "POST", body });
+    let checked = null;
+    try { checked = await api(`/destinations/${res.id}/check`, { method: "POST" }); } catch { /* проверим позже */ }
+    toast(checked?.ok ? "Хранилище заведено, доступ есть" : "Хранилище заведено, но доступа нет — проверьте настройки");
+    closePanel();
+  } catch (e) {
+    err.textContent = e.message;
+    btn.disabled = false;
+  }
+}
+
+function folderEditor() {
+  const name = el("input", { type: "text", value: "Локальная папка" });
+  const path = el("input", { type: "text", placeholder: "E:\\ArchikonBackups" });
+  const throttle = throttleInput();
+  const err = el("div", { className: "err" });
+  const save = button("Создать", { kind: "primary", onclick: () => {
+    err.textContent = "";
+    if (!path.value.trim()) { err.textContent = "Укажите путь."; return; }
+    createDestination({ name: name.value.trim(), plugin_type: "local", endpoint: { path: path.value.trim() }, throttle_bps: mbpsToBps(throttle.value) }, err, save);
+  } });
+  return el("section", { className: "side-panel" },
+    panelTitle("Новое хранилище: папка", "Путь — как его видит машина Архикона: диск или шара."),
+    field("Имя", name), field("Путь", path),
+    field("Ограничение скорости", el("div", { className: "inline-row" }, throttle, el("span", { className: "muted" }, "Мбит/с"))),
+    el("div", { className: "warn-note" }, "Папка на том же диске, что и базы, от отказа диска не спасёт — лучше другой диск или шара."),
+    err,
+    el("div", { className: "side-actions" }, save, button("Отмена", { kind: "ghost-plain", onclick: closePanel })),
+  );
+}
+
+// s3Editor — бакет S3 (AWS и совместимые: Garage, MinIO, Яндекс). Описание
+// уходит в журнал намерений, ключи — в секреты под мастер-ключ.
+function s3Editor() {
+  const name = el("input", { type: "text", value: "S3" });
+  const endpoint = el("input", { type: "text", placeholder: "https://s3.example.ru" });
+  const bucket = el("input", { type: "text", placeholder: "backups" });
+  const prefix = el("input", { type: "text", value: "archikon" });
+  const region = el("input", { type: "text", placeholder: "пусто — спросить у хранилища" });
+  const quota = el("input", { type: "number", min: "0", placeholder: "ГБ, если у бакета есть квота" });
+  const keyId = el("input", { type: "text", autocomplete: "off" });
+  const secret = el("input", { type: "password", autocomplete: "new-password" });
+  const throttle = throttleInput();
+  const err = el("div", { className: "err" });
+  const save = button("Создать и проверить", { kind: "primary", onclick: () => {
+    err.textContent = "";
+    if (!endpoint.value.trim() || !bucket.value.trim() || !keyId.value.trim() || !secret.value) {
+      err.textContent = "Нужны адрес, бакет и ключ доступа."; return;
+    }
+    const ep = { endpoint: endpoint.value.trim(), bucket: bucket.value.trim() };
+    if (prefix.value.trim()) ep.prefix = prefix.value.trim();
+    if (region.value.trim()) ep.region = region.value.trim();
+    if (Number(quota.value) > 0) ep.quota_bytes = Math.round(Number(quota.value) * 1024 ** 3);
+    createDestination({
+      name: name.value.trim(), plugin_type: "s3", endpoint: ep, throttle_bps: mbpsToBps(throttle.value),
+      credentials: { access_key_id: keyId.value.trim(), secret_access_key: secret.value },
+    }, err, save);
+  } });
+  return el("section", { className: "side-panel" },
+    panelTitle("Новое хранилище: S3", "Ключи уходят в секреты под мастер-ключ и обратно не показываются."),
+    field("Имя", name), field("Адрес (endpoint)", endpoint), field("Бакет", bucket), field("Префикс ключей", prefix),
+    field("Регион", region), field("Квота бакета, ГБ", quota,
+      el("div", { className: "hint" }, "Место через S3 не измерить: если у бакета есть квота, укажите — pre-flight будет считать от неё.")),
+    field("Access key ID", keyId), field("Secret access key", secret),
+    field("Ограничение скорости", el("div", { className: "inline-row" }, throttle, el("span", { className: "muted" }, "Мбит/с"))),
+    el("div", { className: "warn-note" }, "Versioning без Object Lock — не защита от удаления."),
+    err,
+    el("div", { className: "side-actions" }, save, button("Отмена", { kind: "ghost-plain", onclick: closePanel })),
+  );
+}

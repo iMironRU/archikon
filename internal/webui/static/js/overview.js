@@ -211,13 +211,13 @@ function storageAttention(destinations) {
       out.push(attentionCard({
         tone: "warn", iconName: "warning", title: dst.name, badge: "нет доступа",
         text: `Хранилище не отвечает: ${sp.error}. Проверено ${fmtAgo(sp.checked_at)}.`,
-        actions: [button("Открыть", { onclick: () => go("policies") })],
+        actions: [button("Открыть", { onclick: () => go("storage") })],
       }));
     } else if (!sp.unlimited && sp.total_bytes && sp.free_bytes * 100 < sp.total_bytes * 10) {
       out.push(attentionCard({
         tone: "warn", iconName: "warning", title: dst.name, badge: "мало места",
         text: `Свободно ${fmtBytes(sp.free_bytes)} из ${fmtBytes(sp.total_bytes)}.`,
-        actions: [button("Открыть", { onclick: () => go("policies") })],
+        actions: [button("Открыть", { onclick: () => go("storage") })],
       }));
     }
   }
@@ -310,7 +310,7 @@ function storagePanel(destinations, sb) {
   const rows = [];
   for (const dst of destinations) {
     const line = spaceLine(dst);
-    rows.push(el("a", { className: "store-row", href: "#/policies" },
+    rows.push(el("a", { className: "store-row", href: "#/storage" },
       el("div", { className: "store-line" },
         icon(dst.plugin_type === "local" ? "folder" : "cloud", 16, "muted"),
         el("span", { className: "store-name" }, dst.name),

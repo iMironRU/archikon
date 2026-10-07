@@ -3,10 +3,11 @@
 // Кэшируем только статику оболочки. Данные (/api/*) НЕ кэшируем: показывать
 // вчерашний каталог как сегодняшний опаснее, чем честно не открыться — это
 // решения о восстановлении, а не лента новостей.
-const SHELL = "archikon-shell-v4";
+const SHELL = "archikon-shell-v5";
 const ASSETS = [
-  "/", "/tokens.css", "/styles.css", "/app.js",
-  "/js/core.js", "/js/overview.js", "/js/bases.js", "/js/base.js", "/js/restore.js", "/js/shell.js",
+  "/", "/tokens.css", "/styles.css",
+  "/js/core.js", "/js/overview.js", "/js/bases.js", "/js/base.js", "/js/restore.js", "/js/copies.js", "/js/alerts.js", "/js/policies.js", "/js/settings.js", "/js/forms.js", "/js/gates.js",
+  "/js/shell.js",
   "/icon.svg", "/manifest.webmanifest",
 ];
 

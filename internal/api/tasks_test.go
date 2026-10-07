@@ -277,3 +277,24 @@ func TestCatalogShowsRetention(t *testing.T) {
 		t.Fatalf("закреплённая точка: %+v", pinned)
 	}
 }
+
+// Каталог говорит, в каком хранилище точка, и фильтрует по нему (v1.15).
+func TestCatalogShowsDestination(t *testing.T) {
+	env := newEnv(t, true)
+	seedPointUnderPolicy(t, env.db, "pol-1")
+
+	rec := env.do(t, http.MethodGet, "/api/v1/catalog", viewerToken, nil)
+	points := decode[[]catalogPoint](t, rec)
+	if len(points) != 1 || points[0].DestinationID != "dst-1" || points[0].DestinationName == "" || points[0].PluginType == "" {
+		t.Fatalf("каталог: %s", rec.Body)
+	}
+
+	rec = env.do(t, http.MethodGet, "/api/v1/catalog?destination_id=dst-1", viewerToken, nil)
+	if n := len(decode[[]catalogPoint](t, rec)); n != 1 {
+		t.Fatalf("фильтр по своему хранилищу: %d точек", n)
+	}
+	rec = env.do(t, http.MethodGet, "/api/v1/catalog?destination_id=dst-нет", viewerToken, nil)
+	if n := len(decode[[]catalogPoint](t, rec)); n != 0 {
+		t.Fatalf("фильтр по чужому хранилищу: %d точек", n)
+	}
+}

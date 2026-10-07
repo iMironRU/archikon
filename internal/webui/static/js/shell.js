@@ -3,7 +3,7 @@
 // маршруты, самообновление экрана и запуск. Подключается последним.
 //
 // Маршрут — в адресе после #: #/overview, #/bases, #/base/<id>, #/copies,
-// #/restore/<id>, #/policies, #/alerts, #/settings, #/more. Хэш, а не путь: оболочка одна,
+// #/restore/<id>, #/policies, #/storage, #/alerts, #/settings, #/more. Хэш, а не путь: оболочка одна,
 // service worker держит её офлайн, сервер про маршруты ничего не знает.
 
 // Меню: на телефоне пять пунктов (README дизайна), остальное — в «Ещё».
@@ -22,17 +22,18 @@ const ROUTES = {
   bases: (arg, opts) => renderBases(opts),
   base: (arg, opts) => renderBase(arg, opts),
   restore: (arg, opts) => renderRestore(arg, opts),
-  copies: () => renderCatalog(),
-  policies: () => renderPolicies(),
-  alerts: () => renderAlerts(),
-  settings: () => renderSettings(),
+  copies: (arg, opts) => renderCopies(opts),
+  policies: (arg, opts) => renderPolicies("policies", opts),
+  storage: (arg, opts) => renderPolicies("storage", opts),
+  alerts: (arg, opts) => renderAlerts(opts),
+  settings: (arg, opts) => renderSettings(arg, opts),
   more: () => renderMore(),
 };
 
 // Какой пункт меню подсвечен на маршруте. На телефоне политики и настройки
 // живут в «Ещё».
-const NAV_OF = { base: "bases", restore: "bases" };
-const PHONE_NAV_OF = { base: "bases", restore: "bases", policies: "more", settings: "more" };
+const NAV_OF = { base: "bases", restore: "bases", storage: "policies" };
+const PHONE_NAV_OF = { base: "bases", restore: "bases", policies: "more", storage: "more", settings: "more" };
 
 function parseRoute() {
   const [name, ...rest] = location.hash.replace(/^#\/?/, "").split("/");
@@ -56,7 +57,11 @@ function go(name, arg) {
 // возвращает туда, откуда форму открыли.
 function reroute({ soft = false } = {}) {
   clearTimeout(refreshTimer);
+  const prev = App.route?.name;
   App.route = parseRoute();
+  // Ушли с раздела — открытая там форма закрывается: вернувшись, человек
+  // ждёт список, а не полузаполненную форму.
+  if (prev !== App.route.name) PolicyUI.panel = null;
   document.body.dataset.route = App.route.name;
   markNav();
   if (!soft) window.scrollTo(0, 0);
@@ -211,7 +216,8 @@ function renderMore() {
   render(el("div", { className: "screen" },
     screenHead("Ещё"),
     el("div", { className: "list" },
-      item("policy", "Политики и хранилища", "расписание, хранение, куда класть копии", () => go("policies")),
+      item("policy", "Политики", "когда снимать, каким способом, сколько хранить", () => go("policies")),
+      item("folder", "Хранилища", "место, доступ, скорость", () => go("storage")),
       item("settings", "Настройки", "самобэкап, passphrase, токены доступа", () => go("settings")),
     ),
     overline("Этот вход"),
@@ -254,9 +260,7 @@ async function boot() {
       state = await api("/state");
     } catch {
       if (attempt >= 4) {
-        setChrome(false);
-        render(gateError("Инстанс недоступен. Демон запущен?"));
-        return;
+        return renderOffline();
       }
       await new Promise((r) => setTimeout(r, 700));
     }
