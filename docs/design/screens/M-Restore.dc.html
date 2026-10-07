@@ -1,0 +1,85 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<title>Восстановление базы — выбор режима</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<style>
+body{margin:0;background:#0F1418;color:#E8EDF1;font-family:-apple-system,"SF Pro Text","Segoe UI",Ubuntu,system-ui,sans-serif;-webkit-font-smoothing:antialiased}
+a{color:#7FB8F0;text-decoration:none}a:hover{color:#A9D0F7}
+button,input{font:inherit}button{cursor:pointer}
+input::placeholder{color:#6F7C88}
+</style>
+</helmet>
+<div style="width: 390px; height: 844px; box-sizing: border-box; background: #0F1418; display: flex; flex-direction: column; overflow: hidden; position: relative">
+
+  <div style="position: absolute; inset: 0; background: rgba(5, 8, 11, 0.72)"></div>
+
+  <section aria-label="Восстановление buh_prod" style="position: absolute; left: 0; right: 0; bottom: 0; background: #1A2128; border-radius: 22px 22px 0 0; display: flex; flex-direction: column; max-height: 800px; box-shadow: 0 -8px 40px rgba(0,0,0,0.5)">
+    <div style="display: flex; justify-content: center; padding: 10px 0 0"><span style="width: 40px; height: 4px; border-radius: 2px; background: #3A4752"></span></div>
+
+    <header style="display: flex; flex-direction: column; gap: 4px; padding: 12px 20px 14px; border-bottom: 1px solid #27313A">
+      <div style="display: flex; align-items: center">
+        <h1 style="margin: 0; font-size: 20px; font-weight: 700; flex: 1">Восстановить buh_prod</h1>
+        <a href="M-Base.dc.html" aria-label="Закрыть" style="width: 44px; height: 44px; margin-right: -12px; display: flex; align-items: center; justify-content: center; color: #9AA7B2">
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><path d="M6 6l12 12M18 6L6 18"/></svg>
+        </a>
+      </div>
+      <div style="display: flex; align-items: center; gap: 6px; font-size: 14px; color: #D4DBE1">
+        <span style="width: 8px; height: 8px; border-radius: 4px; background: #3DBE7A"></span>
+        <span>из копии сегодня, 03:02 · 1,8 ГБ · проверена</span>
+      </div>
+    </header>
+
+    <div style="flex: 1 1 auto; min-height: 0; overflow: auto; padding: 16px 20px 0; display: flex; flex-direction: column; gap: 14px">
+
+      <div style="font-size: 13px; font-weight: 600; letter-spacing: 0.04em; text-transform: uppercase; color: #9AA7B2">Куда восстановить</div>
+
+      <label style="display: flex; gap: 12px; padding: 14px; border-radius: 14px; background: #16283A; border: 2px solid #4C9EEB; cursor: pointer">
+        <input type="radio" name="mode" checked style="margin: 3px 0 0; width: 18px; height: 18px; accent-color: #4C9EEB; flex-shrink: 0">
+        <span style="display: flex; flex-direction: column; gap: 8px; flex: 1; min-width: 0">
+          <span style="font-size: 16px; font-weight: 700">Новой базой рядом <span style="font-size: 12px; font-weight: 600; color: #7BDCA3; background: #163324; padding: 2px 8px; border-radius: 999px; vertical-align: middle">безопасно</span></span>
+          <span style="font-size: 14px; line-height: 20px; color: #B7C2CC">Текущая buh_prod останется как есть. Появится самостоятельная копия, её можно будет подключить в 1С.</span>
+          <span style="display: flex; flex-direction: column; gap: 6px">
+            <span style="font-size: 12px; color: #9AA7B2">Имя новой базы на srv-sql01</span>
+            <input type="text" value="buh_prod_restored_2026-10-07" style="height: 44px; padding: 0 12px; border-radius: 10px; border: 1px solid #3A4752; background: #0F1418; color: #E8EDF1; font-size: 15px; width: 100%; box-sizing: border-box">
+          </span>
+        </span>
+      </label>
+
+      <label style="display: flex; gap: 12px; padding: 14px; border-radius: 14px; background: #241B1C; border: 1px solid #5C2A28; cursor: pointer">
+        <input type="radio" name="mode" style="margin: 3px 0 0; width: 18px; height: 18px; accent-color: #F0564E; flex-shrink: 0">
+        <span style="display: flex; flex-direction: column; gap: 8px; flex: 1; min-width: 0">
+          <span style="font-size: 16px; font-weight: 700; color: #FF8A82">Поверх существующей buh_prod</span>
+          <span style="font-size: 14px; line-height: 20px; color: #D4DBE1">База на месте будет <b>затёрта</b>. Если там сейчас чужая база, её копии осиротеют. Отменить нельзя. Будет поднят governance-алерт.</span>
+          <span style="display: flex; flex-direction: column; gap: 6px">
+            <span style="font-size: 12px; color: #C9A7A5">Введите имя базы, чтобы подтвердить</span>
+            <input type="text" placeholder="buh_prod" style="height: 44px; padding: 0 12px; border-radius: 10px; border: 1px solid #5C2A28; background: #0F1418; color: #E8EDF1; font-size: 15px; width: 100%; box-sizing: border-box">
+          </span>
+        </span>
+      </label>
+
+      <div style="display: flex; gap: 10px; padding: 12px 14px; border-radius: 12px; background: #141A20; border: 1px solid #27313A">
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="#9AA7B2" stroke-width="2.2" stroke-linecap="round" style="flex-shrink: 0; margin-top: 1px"><circle cx="12" cy="12" r="9"/><path d="M12 11v5M12 7.5v.5"/></svg>
+        <span style="font-size: 13px; line-height: 18px; color: #B7C2CC">Восстановление может занять до 20 минут и идёт без ограничения скорости. Можно уйти с экрана — ход будет виден на Обзоре.</span>
+      </div>
+    </div>
+
+    <footer style="display: flex; flex-direction: column; gap: 10px; padding: 14px 20px 30px">
+      <a href="M-RestoreResult.dc.html" style="display: flex; align-items: center; justify-content: center; height: 52px; border-radius: 14px; background: #4C9EEB; color: #06121C; font-weight: 700; font-size: 16px">Восстановить новой базой рядом</a>
+      <a href="M-Base.dc.html" style="display: flex; align-items: center; justify-content: center; height: 44px; font-size: 15px; font-weight: 600; color: #9AA7B2">Отмена</a>
+    </footer>
+  </section>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":390,"height":844}}'>
+class Component extends DCLogic {
+  renderVals() { return {}; }
+}
+</script>
+</body>
+</html>

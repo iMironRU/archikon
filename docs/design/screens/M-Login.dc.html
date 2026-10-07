@@ -1,0 +1,98 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<title>Вход по токену</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<style>
+body{margin:0;background:#0F1418;color:#E8EDF1;font-family:-apple-system,"SF Pro Text","Segoe UI",Ubuntu,system-ui,sans-serif;-webkit-font-smoothing:antialiased}
+a{color:#7FB8F0;text-decoration:none}a:hover{color:#A9D0F7}
+button,input{font:inherit}button{cursor:pointer}
+input::placeholder{color:#6F7C88}
+</style>
+</helmet>
+<div style="width: 390px; height: 844px; box-sizing: border-box; background: #0F1418; display: flex; flex-direction: column; padding: 96px 24px 40px; gap: 32px; overflow: hidden">
+
+  <div style="display: flex; flex-direction: column; align-items: center; gap: 16px; text-align: center">
+    <div style="width: 84px; height: 84px; border-radius: 24px; background: #1F2A33; display: flex; align-items: center; justify-content: center">
+      <svg width="46" height="46" viewBox="0 0 24 24" fill="none" stroke="#7FB8F0" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3l8 3v6c0 5-3.5 8-8 9-4.5-1-8-4-8-9V6l8-3z"/><path d="M8.5 12.5l2.5 2.5 4.5-5"/></svg>
+    </div>
+    <div style="display: flex; flex-direction: column; gap: 6px">
+      <h1 style="margin: 0; font-size: 26px; font-weight: 700; line-height: 30px">Архикон</h1>
+      <p style="margin: 0; font-size: 15px; line-height: 22px; color: #B7C2CC">srv-1c-01 · копии баз 1С</p>
+    </div>
+    <sc-if value="{{isOnline}}" hint-placeholder-val="{{ true }}">
+    <div style="display: inline-flex; align-items: center; gap: 8px; font-size: 13px; color: #7BDCA3; background: #163324; padding: 6px 12px; border-radius: 999px">
+      <span style="width: 8px; height: 8px; border-radius: 4px; background: #3DBE7A"></span>Сервер работает · 14 баз под защитой
+    </div>
+    </sc-if>
+    <sc-if value="{{isOffline}}" hint-placeholder-val="{{ false }}">
+    <div style="display: inline-flex; align-items: center; gap: 8px; font-size: 13px; color: #FF8A82; background: #3A1F1F; padding: 6px 12px; border-radius: 999px">
+      <span style="width: 8px; height: 8px; border-radius: 4px; background: #F0564E"></span>Сервер не отвечает · 40 с
+    </div>
+    </sc-if>
+  </div>
+
+  <sc-if value="{{isOffline}}" hint-placeholder-val="{{ false }}">
+  <div style="display: flex; flex-direction: column; gap: 14px; padding: 16px; border-radius: 14px; background: #241B1C; border: 1px solid #5C2A28">
+    <div style="font-size: 15px; font-weight: 700; color: #FF8A82">Не удалось связаться с Архиконом</div>
+    <div style="font-size: 14px; line-height: 20px; color: #E8EDF1">Адрес srv-1c-01:8787 не отвечает. Возможно, сервер перезагружается или вы вне локальной сети. Копии по расписанию это не останавливает, если служба жива.</div>
+    <ul style="margin: 0; padding-left: 18px; font-size: 13px; line-height: 18px; color: #D4DBE1">
+      <li>Проверьте VPN или Wi-Fi офиса.</li>
+      <li>Если сервер только что перезапустили, подождите минуту.</li>
+      <li>Если сервер потерян, Архикон поднимается из самобэкапа на новой машине.</li>
+    </ul>
+    <button type="button" style="height: 44px; border-radius: 12px; border: 0; background: #4C9EEB; color: #06121C; font-weight: 700; font-size: 15px">Повторить</button>
+  </div>
+  </sc-if>
+
+  <sc-if value="{{isOnline}}" hint-placeholder-val="{{ true }}">
+  <form style="display: flex; flex-direction: column; gap: 16px">
+    <label style="display: flex; flex-direction: column; gap: 6px">
+      <span style="font-size: 13px; font-weight: 600; color: #D4DBE1">Токен доступа</span>
+      <span style="display: flex; align-items: center; height: 48px; border-radius: 12px; border: 1px solid {{inputBorder}}; background: #1A2128; padding: 0 4px 0 14px">
+        <input type="password" placeholder="выдаёт оператор Архикона" style="flex: 1; min-width: 0; background: transparent; border: 0; outline: 0; color: #E8EDF1; font-size: 16px">
+        <button type="button" aria-label="Показать токен" style="width: 44px; height: 44px; border: 0; background: transparent; color: #9AA7B2; display: flex; align-items: center; justify-content: center">
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M2 12s3.5-6 10-6 10 6 10 6-3.5 6-10 6S2 12 2 12z"/><circle cx="12" cy="12" r="3"/></svg>
+        </button>
+      </span>
+      <sc-if value="{{isWrong}}" hint-placeholder-val="{{ false }}">
+      <span style="display: flex; align-items: center; gap: 6px; font-size: 13px; color: #FF8A82">
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><circle cx="12" cy="12" r="9"/><path d="M12 7v6M12 16.5v.5"/></svg>
+        Токен не подошёл. Проверьте, не отозван ли он, и попросите новый у оператора.
+      </span>
+      </sc-if>
+      <sc-if value="{{isPlain}}" hint-placeholder-val="{{ true }}">
+      <span style="font-size: 13px; color: #9AA7B2">Запомнится в этом браузере, второй раз спрашивать не будем.</span>
+      </sc-if>
+    </label>
+    <a href="Main.dc.html" style="display: flex; align-items: center; justify-content: center; height: 52px; border-radius: 14px; background: #4C9EEB; color: #06121C; font-weight: 700; font-size: 16px">Войти</a>
+  </form>
+  </sc-if>
+
+  <div style="margin-top: auto; display: flex; flex-direction: column; gap: 8px; text-align: center; font-size: 13px; color: #9AA7B2; line-height: 18px">
+    <span>Токен даёт роль «оператор» или «наблюдатель». Пароля у Архикона нет.</span>
+    <a href="Recovery.dc.html" style="font-weight: 600">Сервер потерян — восстановить из самобэкапа</a>
+  </div>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"state":{"editor":"enum","options":["normal","wrong","offline"],"default":"normal","section":"Состояние"},"$preview":{"width":390,"height":844}}'>
+class Component extends DCLogic {
+  renderVals() {
+    const s = this.props.state ?? 'normal';
+    return {
+      isOnline: s !== 'offline',
+      isOffline: s === 'offline',
+      isWrong: s === 'wrong',
+      isPlain: s === 'normal',
+      inputBorder: s === 'wrong' ? '#F0564E' : '#3A4752',
+    };
+  }
+}
+</script>
+</body>
+</html>

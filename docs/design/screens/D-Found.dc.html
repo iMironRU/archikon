@@ -1,0 +1,155 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<title>Найденная база — взять под защиту</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<style>
+body{margin:0;background:#0F1418;color:#E8EDF1;font-family:-apple-system,"SF Pro Text","Segoe UI",Ubuntu,system-ui,sans-serif;-webkit-font-smoothing:antialiased}
+a{color:#7FB8F0;text-decoration:none}a:hover{color:#A9D0F7}
+button,input{font:inherit}button{cursor:pointer}
+input::placeholder{color:#6F7C88}
+</style>
+</helmet>
+<div style="min-height: 1100px; background: #0F1418; display: flex; flex-wrap: wrap">
+
+  <nav style="width: 240px; flex: 0 0 240px; box-sizing: border-box; padding: 20px 12px; background: #141A20; border-right: 1px solid #27313A; display: flex; flex-direction: column; gap: 4px">
+    <div style="display: flex; align-items: center; gap: 10px; padding: 6px 10px 18px">
+      <div style="width: 32px; height: 32px; border-radius: 10px; background: #1F2A33; display: flex; align-items: center; justify-content: center">
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="#7FB8F0" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3l8 3v6c0 5-3.5 8-8 9-4.5-1-8-4-8-9V6l8-3z"/><path d="M8.5 12.5l2.5 2.5 4.5-5"/></svg>
+      </div>
+      <div style="display: flex; flex-direction: column; min-width: 0">
+        <div style="font-size: 16px; font-weight: 700; line-height: 20px">Архикон</div>
+        <div style="font-size: 12px; color: #9AA7B2">srv-1c-01</div>
+      </div>
+    </div>
+    <a href="D-Overview.dc.html" style="display: flex; align-items: center; gap: 10px; height: 44px; padding: 0 12px; border-radius: 10px; color: #D4DBE1; font-size: 14px; font-weight: 500">
+      <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 11l9-7 9 7v9a1 1 0 0 1-1 1h-5v-6H9v6H4a1 1 0 0 1-1-1v-9z"/></svg>Обзор
+    </a>
+    <a href="D-Bases.dc.html" aria-current="page" style="display: flex; align-items: center; gap: 10px; height: 44px; padding: 0 12px; border-radius: 10px; background: #1F2A33; color: #E8EDF1; font-size: 14px; font-weight: 600">
+      <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="#7FB8F0" stroke-width="2" stroke-linecap="round"><ellipse cx="12" cy="6" rx="8" ry="3"/><path d="M4 6v12c0 1.7 3.6 3 8 3s8-1.3 8-3V6"/><path d="M4 12c0 1.7 3.6 3 8 3s8-1.3 8-3"/></svg>Базы
+      <span style="margin-left: auto; font-size: 12px; font-weight: 700; color: #FF8A82">1</span>
+    </a>
+    <a href="D-Catalog.dc.html" style="display: flex; align-items: center; gap: 10px; height: 44px; padding: 0 12px; border-radius: 10px; color: #D4DBE1; font-size: 14px; font-weight: 500">
+      <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="8" y="8" width="12" height="12" rx="2"/><path d="M16 8V6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h2"/></svg>Копии
+    </a>
+    <a href="D-Policies.dc.html" style="display: flex; align-items: center; gap: 10px; height: 44px; padding: 0 12px; border-radius: 10px; color: #D4DBE1; font-size: 14px; font-weight: 500">
+      <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 6h16M4 12h10M4 18h7"/></svg>Политики
+    </a>
+    <a href="D-Overview.dc.html" style="display: flex; align-items: center; gap: 10px; height: 44px; padding: 0 12px; border-radius: 10px; color: #D4DBE1; font-size: 14px; font-weight: 500">
+      <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M6 16V11a6 6 0 0 1 12 0v5l2 2H4l2-2z"/><path d="M10 21h4"/></svg>Алерты
+      <span style="margin-left: auto; min-width: 18px; height: 18px; border-radius: 9px; background: #A78BFA; color: #15102B; font-size: 11px; font-weight: 700; display: flex; align-items: center; justify-content: center; padding: 0 5px">2</span>
+    </a>
+    <a href="D-Overview.dc.html" style="display: flex; align-items: center; gap: 10px; height: 44px; padding: 0 12px; border-radius: 10px; color: #D4DBE1; font-size: 14px; font-weight: 500">
+      <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3M4.9 4.9l2.1 2.1M17 17l2.1 2.1M4.9 19.1L7 17M17 7l2.1-2.1"/></svg>Настройки
+    </a>
+  </nav>
+
+  <main style="flex: 999 1 560px; min-width: 0; box-sizing: border-box; padding: 28px 32px 40px; display: flex; flex-direction: column; gap: 24px; max-width: 1200px">
+
+    <div style="display: flex; align-items: center; gap: 6px; font-size: 13px; color: #9AA7B2">
+      <a href="D-Bases.dc.html">Базы</a><span>/</span><span>demo_2023</span>
+    </div>
+
+    <header style="display: flex; align-items: flex-start; gap: 24px; flex-wrap: wrap">
+      <div style="display: flex; flex-direction: column; gap: 8px; flex: 1; min-width: 320px">
+        <div style="display: flex; align-items: center; gap: 12px; flex-wrap: wrap">
+          <h1 style="margin: 0; font-size: 30px; font-weight: 700; line-height: 36px; word-break: break-all">demo_2023</h1>
+          <span style="display: inline-flex; align-items: center; gap: 6px; font-size: 13px; font-weight: 600; color: #B7C2CC; background: #27313A; padding: 5px 10px; border-radius: 999px"><span style="width: 8px; height: 8px; border-radius: 4px; background: #6F7C88"></span>Найдена, без защиты</span>
+          <span style="font-size: 11px; font-weight: 700; letter-spacing: 0.04em; color: #B9A6FF; background: #2A2347; padding: 5px 8px; border-radius: 6px">ПЕРС. ДАННЫЕ</span>
+        </div>
+        <div style="font-size: 14px; color: #D4DBE1">Оригинал · Файловая · <span style="color: #9AA7B2">D:\Bases\demo_2023</span> · найдена сканером 3 окт, 14:20 · 2,4 ГБ</div>
+      </div>
+      <span style="display: inline-flex; align-items: center; gap: 8px; font-size: 13px; color: #9AA7B2; padding-top: 10px">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><circle cx="12" cy="12" r="9"/><path d="M12 11v5M12 7.5v.5"/></svg>Копий нет: база не защищена
+      </span>
+    </header>
+
+    <div style="display: grid; grid-template-columns: minmax(0, 3fr) minmax(0, 2fr); gap: 24px; align-items: start">
+
+      <section style="display: flex; flex-direction: column; border-radius: 14px; background: #1A2128; overflow: hidden; border: 1px solid #27313A">
+        <div style="display: flex; flex-direction: column; gap: 4px; padding: 18px 20px; border-bottom: 1px solid #27313A">
+          <h2 style="margin: 0; font-size: 18px; font-weight: 700">Взять под защиту</h2>
+          <span style="font-size: 14px; color: #9AA7B2">Выберите политику. Для файловой базы подходит способ «снимок диска».</span>
+        </div>
+
+        <div style="display: flex; flex-direction: column; gap: 10px; padding: 16px 20px">
+          <label style="display: flex; gap: 12px; padding: 14px; border-radius: 12px; background: #16283A; border: 2px solid #4C9EEB; cursor: pointer">
+            <input type="radio" name="policy" checked style="margin: 3px 0 0; width: 18px; height: 18px; accent-color: #4C9EEB; flex-shrink: 0">
+            <span style="display: flex; flex-direction: column; gap: 4px; flex: 1; min-width: 0">
+              <span style="display: flex; align-items: center; gap: 8px"><span style="font-size: 15px; font-weight: 700">Классика</span><span style="font-size: 12px; color: #9AA7B2">версия 3 · 9 баз</span><span style="margin-left: auto; font-size: 12px; font-weight: 600; color: #7BDCA3; background: #163324; padding: 2px 8px; border-radius: 999px">подходит</span></span>
+              <span style="font-size: 13px; color: #D4DBE1">Снимок диска · каждый день в 03:00 по Москве · 7 дневных, 4 недельных, 12 месячных · S3 backups-1c</span>
+            </span>
+          </label>
+          <label style="display: flex; gap: 12px; padding: 14px; border-radius: 12px; background: #141A20; border: 1px solid #27313A; cursor: pointer">
+            <input type="radio" name="policy" style="margin: 3px 0 0; width: 18px; height: 18px; accent-color: #4C9EEB; flex-shrink: 0">
+            <span style="display: flex; flex-direction: column; gap: 4px; flex: 1; min-width: 0">
+              <span style="display: flex; align-items: center; gap: 8px"><span style="font-size: 15px; font-weight: 700">Простая 7</span><span style="font-size: 12px; color: #9AA7B2">версия 1 · 2 базы</span><span style="margin-left: auto; font-size: 12px; font-weight: 600; color: #7BDCA3; background: #163324; padding: 2px 8px; border-radius: 999px">подходит</span></span>
+              <span style="font-size: 13px; color: #D4DBE1">Снимок диска · по будням в 22:00 · 7 дневных · Папка D:\Backups</span>
+            </span>
+          </label>
+          <label style="display: flex; gap: 12px; padding: 14px; border-radius: 12px; background: #141A20; border: 1px solid #27313A; cursor: not-allowed; opacity: 0.75">
+            <input type="radio" name="policy" disabled style="margin: 3px 0 0; width: 18px; height: 18px; flex-shrink: 0">
+            <span style="display: flex; flex-direction: column; gap: 4px; flex: 1; min-width: 0">
+              <span style="display: flex; align-items: center; gap: 8px"><span style="font-size: 15px; font-weight: 700; color: #9AA7B2">SQL ночная</span><span style="font-size: 12px; color: #9AA7B2">версия 2 · 1 база</span><span style="margin-left: auto; font-size: 12px; font-weight: 600; color: #F3CB6A; background: #3A3012; padding: 2px 8px; border-radius: 999px">не подходит</span></span>
+              <span style="font-size: 13px; color: #9AA7B2">Способ «резервная копия MS SQL» не работает с файловой базой.</span>
+            </span>
+          </label>
+          <a href="D-Overview.dc.html" style="font-size: 14px; font-weight: 600; padding: 4px 0">Создать новую политику…</a>
+        </div>
+
+        <div style="display: flex; gap: 12px; padding: 14px 20px; background: #141A20; border-top: 1px solid #27313A">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="#9AA7B2" stroke-width="2.2" stroke-linecap="round" style="flex-shrink: 0; margin-top: 1px"><circle cx="12" cy="12" r="9"/><path d="M12 11v5M12 7.5v.5"/></svg>
+          <span style="font-size: 14px; line-height: 20px; color: #D4DBE1">Что произойдёт: база станет защищённой по «Классике». Первая копия — <b>сегодня в 03:00</b>, снимком диска, в S3 backups-1c. Можно снять сразу.</span>
+        </div>
+
+        <div style="display: flex; align-items: center; gap: 12px; padding: 16px 20px">
+          <button type="button" style="height: 44px; padding: 0 20px; border-radius: 12px; border: 0; background: #4C9EEB; color: #06121C; font-weight: 700; font-size: 15px">Взять под защиту</button>
+          <label style="display: flex; align-items: center; gap: 8px; font-size: 14px; color: #D4DBE1; cursor: pointer"><input type="checkbox" checked style="width: 16px; height: 16px; accent-color: #4C9EEB">и снять копию сразу</label>
+          <a href="D-Bases.dc.html" style="margin-left: auto; font-size: 14px; font-weight: 600; color: #9AA7B2">Пока без защиты</a>
+        </div>
+      </section>
+
+      <div style="display: flex; flex-direction: column; gap: 24px">
+        <section style="display: flex; flex-direction: column; border-radius: 14px; background: #1A2128; overflow: hidden">
+          <div style="padding: 14px 18px; border-bottom: 1px solid #27313A"><h2 style="margin: 0; font-size: 15px; font-weight: 700">Что нашёл сканер</h2></div>
+          <dl style="margin: 0; padding: 6px 18px 12px; display: grid; grid-template-columns: 120px minmax(0, 1fr); column-gap: 16px">
+            <dt style="padding: 8px 0; font-size: 13px; color: #9AA7B2">Каталог</dt><dd style="margin: 0; padding: 8px 0; font-size: 14px; min-width: 0; word-break: break-all">D:\Bases\demo_2023</dd>
+            <dt style="padding: 8px 0; font-size: 13px; color: #9AA7B2">Конфигурация</dt><dd style="margin: 0; padding: 8px 0; font-size: 14px">Бухгалтерия предприятия 3.0.150</dd>
+            <dt style="padding: 8px 0; font-size: 13px; color: #9AA7B2">Размер</dt><dd style="margin: 0; padding: 8px 0; font-size: 14px">2,4 ГБ</dd>
+            <dt style="padding: 8px 0; font-size: 13px; color: #9AA7B2">Изменялась</dt><dd style="margin: 0; padding: 8px 0; font-size: 14px">вчера, 18:42</dd>
+            <dt style="padding: 8px 0; font-size: 13px; color: #9AA7B2">Найдена</dt><dd style="margin: 0; padding: 8px 0; font-size: 14px">3 окт, 14:20</dd>
+            <dt style="padding: 8px 0; font-size: 13px; color: #9AA7B2">Похожа на</dt><dd style="margin: 0; padding: 8px 0; font-size: 14px; color: #7BDCA3">ни на одну из защищаемых</dd>
+          </dl>
+        </section>
+
+        <section style="display: flex; flex-direction: column; gap: 10px; padding: 16px 18px; border-radius: 14px; background: #1A2128; border: 1px solid #27313A">
+          <h2 style="margin: 0; font-size: 15px; font-weight: 700">Это не боевая база?</h2>
+          <p style="margin: 0; font-size: 14px; line-height: 20px; color: #D4DBE1">Если это тестовая или архивная копия, её можно не защищать: она останется в списке серой и не будет напоминать о себе.</p>
+          <button type="button" style="height: 40px; align-self: flex-start; padding: 0 14px; border-radius: 10px; border: 1px solid #3A4752; background: transparent; color: #D4DBE1; font-weight: 600; font-size: 14px">Не защищать, больше не спрашивать</button>
+        </section>
+
+        <section style="display: flex; flex-direction: column; gap: 10px; padding: 16px 18px; border-radius: 14px; background: #1A2128">
+          <h2 style="margin: 0; font-size: 15px; font-weight: 700">Алерты по базе</h2>
+          <div style="display: flex; align-items: center; gap: 10px; font-size: 14px; color: #D4DBE1">
+            <span style="width: 8px; height: 8px; border-radius: 4px; background: #6F7C88"></span>
+            <span style="flex: 1">Найдена новая база</span>
+            <span style="font-size: 13px; color: #9AA7B2">3 окт, 14:20 · инфо</span>
+          </div>
+        </section>
+      </div>
+    </div>
+  </main>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1440,"height":1100}}'>
+class Component extends DCLogic {
+  renderVals() { return {}; }
+}
+</script>
+</body>
+</html>

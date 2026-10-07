@@ -1,0 +1,62 @@
+/* Архикон — дизайн-токены интерфейса (тёмная тема, v1).
+   Источник: docs/design/README.md, борд «Токены и компоненты» на канвасе.
+   Светлой темы в v1 нет; все цвета через переменные, чтобы её можно было добавить. */
+
+:root {
+  /* Фон и поверхности */
+  --bg: #0F1418;          /* фон экрана */
+  --bg-nav: #141A20;      /* шапка, нижнее и боковое меню, подложки */
+  --surface: #1A2128;     /* карточка, строка списка */
+  --surface-2: #222B34;   /* вторичная кнопка, вложенная карточка */
+  --line: #27313A;        /* разделители, рамки карточек */
+  --line-strong: #3A4752; /* рамки полей ввода */
+
+  /* Текст */
+  --text: #E8EDF1;        /* основной */
+  --text-2: #D4DBE1;      /* вторичный, описания */
+  --text-muted: #9AA7B2;  /* подписи, время, подсказки (AA на --surface) */
+  --text-disabled: #6F7C88;
+
+  /* Акцент: действия, ссылки, выбранное */
+  --accent: #4C9EEB;
+  --accent-soft: #16283A;   /* фон выбранной карточки, активного чипа */
+  --accent-text: #A9D0F7;   /* текст на --accent-soft */
+  --link: #7FB8F0;
+  --on-accent: #06121C;     /* текст на кнопке --accent */
+
+  /* Статусы: цвет всегда дублируется словом или значком */
+  --ok: #3DBE7A;            --ok-text: #7BDCA3;        --ok-soft: #163324;   --ok-line: #2A6B45;
+  --warn: #E3B341;          --warn-text: #F3CB6A;      --warn-soft: #3A3012; --warn-line: #5A4A1F;
+  --danger: #F0564E;        --danger-text: #FF8A82;    --danger-soft: #3A1F1F; --danger-line: #5C2A28;
+  --danger-card: #241B1C;   /* фон красной карточки на обзоре и в опасной зоне */
+  --governance: #A78BFA;    --governance-text: #B9A6FF; --governance-soft: #2A2347; --governance-line: #4A3F7A;
+  --governance-card: #1F1B33;
+  --neutral: #6F7C88;       --neutral-text: #B7C2CC;   --neutral-soft: #27313A;
+  --on-danger: #1A0706;
+  --on-ok: #06130B;
+
+  /* Типографика: системный шрифт, внешних нет (работа без интернета) */
+  --font: -apple-system, "SF Pro Text", "Segoe UI", Ubuntu, system-ui, sans-serif;
+  --font-mono: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+  --h1: 700 28px/32px var(--font);     /* заголовок экрана на десктопе; на телефоне 24px */
+  --h2: 700 20px/24px var(--font);     /* заголовок диалога, шторки */
+  --h3: 700 15px/20px var(--font);     /* заголовок карточки */
+  --num: 700 34px/38px var(--font);    /* число в плитке-счётчике; на телефоне 28px */
+  --body: 400 15px/21px var(--font);   /* основной текст на телефоне */
+  --body-d: 400 14px/20px var(--font); /* основной текст на десктопе */
+  --caption: 400 13px/18px var(--font);
+  --overline: 600 13px/16px var(--font); /* заголовок секции: uppercase, letter-spacing .04em, --text-muted */
+
+  /* Отступы и радиусы */
+  --sp-1: 4px;  --sp-2: 8px;  --sp-3: 12px; --sp-4: 16px;
+  --sp-5: 20px; --sp-6: 24px; --sp-8: 32px;
+  --r-s: 6px;    /* бейдж */
+  --r-m: 10px;   /* поле ввода, кнопка в строке */
+  --r-l: 14px;   /* карточка, кнопка 44px */
+  --r-xl: 16px;  /* диалог, крупная карточка */
+  --r-pill: 999px;
+
+  /* Размеры касания */
+  --tap: 44px;        /* минимум для кнопок и строк списка */
+  --tap-primary: 52px;/* главная кнопка внизу экрана телефона */
+}

@@ -1,0 +1,103 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<title>Восстановление — ход и итог</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<style>
+body{margin:0;background:#0F1418;color:#E8EDF1;font-family:-apple-system,"SF Pro Text","Segoe UI",Ubuntu,system-ui,sans-serif;-webkit-font-smoothing:antialiased}
+a{color:#7FB8F0;text-decoration:none}a:hover{color:#A9D0F7}
+button{font:inherit;cursor:pointer}
+</style>
+</helmet>
+<div style="width: 390px; height: 844px; box-sizing: border-box; background: #0F1418; display: flex; flex-direction: column; overflow: hidden">
+
+  <header style="display: flex; align-items: center; gap: 8px; padding: 54px 20px 12px; flex-shrink: 0">
+    <a href="M-Base.dc.html" aria-label="К базе" style="width: 44px; height: 44px; margin-left: -12px; display: flex; align-items: center; justify-content: center; color: #7FB8F0">
+      <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M15 5l-7 7 7 7"/></svg>
+    </a>
+    <span style="font-size: 13px; color: #9AA7B2">buh_prod</span>
+  </header>
+
+  <main style="flex: 1 1 auto; min-height: 0; overflow: auto; padding: 4px 20px 20px; display: flex; flex-direction: column; gap: 16px">
+
+    <sc-if value="{{isRunning}}" hint-placeholder-val="{{ true }}">
+    <section style="display: flex; flex-direction: column; gap: 14px; padding: 20px 18px; border-radius: 16px; background: #1A2128; border: 1px solid #27313A">
+      <div style="display: flex; align-items: center; gap: 12px">
+        <span style="width: 44px; height: 44px; border-radius: 22px; background: #3A3012; display: flex; align-items: center; justify-content: center; flex-shrink: 0">
+          <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="#E3B341" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12a9 9 0 1 0 3-6.7"/><path d="M3 4v5h5"/></svg>
+        </span>
+        <div style="display: flex; flex-direction: column; gap: 2px">
+          <h1 style="margin: 0; font-size: 20px; font-weight: 700">Идёт восстановление</h1>
+          <span style="font-size: 13px; color: #9AA7B2">начато в 02:14 · прошло 6 мин</span>
+        </div>
+      </div>
+      <div style="display: flex; flex-direction: column; gap: 8px">
+        <div style="display: flex; justify-content: space-between; font-size: 13px"><span style="color: #D4DBE1">Копия 03:02 → buh_prod_restored_2026-10-07</span><span>58%</span></div>
+        <div style="height: 8px; border-radius: 4px; background: #27313A; overflow: hidden"><div style="width: 58%; height: 100%; background: #E3B341"></div></div>
+        <div style="font-size: 13px; color: #9AA7B2">1,05 ГБ из 1,8 ГБ · скорость без ограничения · осталось около 5 мин</div>
+      </div>
+      <ol style="margin: 0; padding: 0; list-style: none; display: flex; flex-direction: column; gap: 8px; font-size: 14px">
+        <li style="display: flex; align-items: center; gap: 10px"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#3DBE7A" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12.5l4.5 4.5L19 8"/></svg><span>Копия скачана из S3 и расшифрована</span></li>
+        <li style="display: flex; align-items: center; gap: 10px"><span style="width: 16px; height: 16px; border-radius: 8px; border: 2px solid #E3B341; box-sizing: border-box"></span><span>SQL Server разворачивает базу</span></li>
+        <li style="display: flex; align-items: center; gap: 10px; color: #6F7C88"><span style="width: 16px; height: 16px; border-radius: 8px; border: 2px solid #3A4752; box-sizing: border-box"></span><span>Проверка, что база открывается</span></li>
+      </ol>
+      <div style="font-size: 13px; line-height: 18px; color: #9AA7B2">Можно уйти с экрана: ход виден на Обзоре, итог придёт алертом.</div>
+    </section>
+    </sc-if>
+
+    <sc-if value="{{isDone}}" hint-placeholder-val="{{ false }}">
+    <section style="display: flex; flex-direction: column; gap: 14px; padding: 20px 18px; border-radius: 16px; background: #163324; border: 1px solid #2A6B45">
+      <div style="display: flex; align-items: center; gap: 12px">
+        <span style="width: 44px; height: 44px; border-radius: 22px; background: #3DBE7A; display: flex; align-items: center; justify-content: center; flex-shrink: 0">
+          <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="#06130B" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12.5l4.5 4.5L19 8"/></svg>
+        </span>
+        <div style="display: flex; flex-direction: column; gap: 2px">
+          <h1 style="margin: 0; font-size: 20px; font-weight: 700">База восстановлена</h1>
+          <span style="font-size: 13px; color: #CFE9DA">02:14 → 02:25 · 11 мин</span>
+        </div>
+      </div>
+      <dl style="margin: 0; display: grid; grid-template-columns: 100px minmax(0, 1fr); row-gap: 8px; column-gap: 10px; font-size: 14px">
+        <dt style="color: #9AA7B2">Что</dt><dd style="margin: 0">новая база рядом, самостоятельная копия</dd>
+        <dt style="color: #9AA7B2">Откуда</dt><dd style="margin: 0">копия buh_prod от сегодня, 03:02</dd>
+        <dt style="color: #9AA7B2">Куда</dt><dd style="margin: 0; word-break: break-all">srv-sql01 → buh_prod_restored_2026-10-07</dd>
+        <dt style="color: #9AA7B2">Проверка</dt><dd style="margin: 0; color: #7BDCA3">база открывается · 1,8 ГБ</dd>
+      </dl>
+      <div style="font-size: 14px; line-height: 20px; color: #E8EDF1">Подключите её в 1С как новую базу. Прежняя buh_prod не тронута.</div>
+    </section>
+
+    <section style="display: flex; flex-direction: column; gap: 8px; padding: 14px; border-radius: 14px; background: #1F1B33; border: 1px solid #4A3F7A">
+      <div style="display: flex; align-items: center; gap: 8px">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#B9A6FF" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3l8 3v6c0 5-3.5 8-8 9-4.5-1-8-4-8-9V6l8-3z"/></svg>
+        <span style="font-size: 13px; font-weight: 600; color: #B9A6FF">Поднят governance-алерт</span>
+      </div>
+      <div style="font-size: 14px; line-height: 20px; color: #D4DBE1">Копия персональных данных buh_prod появилась в новом месте. Ответственный за ПДн увидит это в алертах, скрыть нельзя.</div>
+    </section>
+
+    <section style="display: flex; flex-direction: column; gap: 8px; padding: 14px; border-radius: 14px; background: #1A2128; border: 1px solid #27313A">
+      <div style="font-size: 15px; font-weight: 700">Что дальше с новой базой</div>
+      <div style="font-size: 14px; line-height: 20px; color: #D4DBE1">Сканер найдёт её через 15 минут и спросит, самостоятельная ли это база. Если она временная, ответьте «Это копия», и защищать её не будем.</div>
+    </section>
+
+    <div style="display: flex; flex-direction: column; gap: 8px">
+      <a href="M-Base.dc.html" style="display: flex; align-items: center; justify-content: center; height: 52px; border-radius: 14px; background: #4C9EEB; color: #06121C; font-weight: 700; font-size: 16px">К базе buh_prod</a>
+      <a href="M-Alerts.dc.html" style="display: flex; align-items: center; justify-content: center; height: 44px; font-size: 15px; font-weight: 600">Открыть алерты</a>
+    </div>
+    </sc-if>
+  </main>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"state":{"editor":"enum","options":["running","done"],"default":"running","section":"Состояние"},"$preview":{"width":390,"height":844}}'>
+class Component extends DCLogic {
+  renderVals() {
+    const s = this.props.state ?? 'running';
+    return { isRunning: s === 'running', isDone: s === 'done' };
+  }
+}
+</script>
+</body>
+</html>
