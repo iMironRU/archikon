@@ -70,6 +70,9 @@ type BackupRequest struct {
 
 	// Meter — ход задачи для оператора (v1.12). Пусто — не ведётся.
 	Meter *Meter
+
+	// StartedBy — кто запустил: StartedBySchedule или StartedByOperator (v1.14).
+	StartedBy string
 }
 
 // BackupResult — что осталось после задачи.
@@ -418,9 +421,9 @@ func encryptingSink(dst io.Writer, dek []byte) (io.Writer, func() error, error) 
 
 func openTask(ctx context.Context, db *sql.DB, taskID string, req BackupRequest) error {
 	_, err := db.ExecContext(ctx,
-		`INSERT INTO D_BackupTasks (id, source_ref, policy_id, policy_version, status)
-		 VALUES (?,?,?,?,'RUNNING')`,
-		taskID, req.SourceRef, req.PolicyID, req.PolicyVersion)
+		`INSERT INTO D_BackupTasks (id, source_ref, policy_id, policy_version, status, started_by)
+		 VALUES (?,?,?,?,'RUNNING',?)`,
+		taskID, req.SourceRef, req.PolicyID, req.PolicyVersion, orDefaultStarter(req.StartedBy))
 	if err != nil {
 		// Уникальный частичный индекс по RUNNING и есть семафор: гонку
 		// разрешает база, а не согласие горутин.
@@ -510,6 +513,19 @@ func orUTC(tz string) string {
 func nullIfEmpty(s string) any {
 	if s == "" {
 		return nil
+	}
+	return s
+}
+
+// Кто запустил задачу (v1.14).
+const (
+	StartedBySchedule = "schedule"
+	StartedByOperator = "operator"
+)
+
+func orDefaultStarter(s string) string {
+	if s == "" {
+		return StartedBySchedule
 	}
 	return s
 }

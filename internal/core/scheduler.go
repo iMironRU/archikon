@@ -187,7 +187,7 @@ func (s *Scheduler) RunNow(ctx context.Context, sourceID, taskID string) error {
 	if src.Status != "OK" {
 		return fmt.Errorf("%w: статус %s", ErrSourceNotReady, src.Status)
 	}
-	return s.runLocked(ctx, src, taskID)
+	return s.runLocked(ctx, src, taskID, StartedByOperator)
 }
 
 func (s *Scheduler) runOne(ctx context.Context, src ProtectedSource, taskID string) error {
@@ -196,7 +196,7 @@ func (s *Scheduler) runOne(ctx context.Context, src ProtectedSource, taskID stri
 		return err
 	}
 	defer unlock()
-	return s.runLocked(ctx, src, taskID)
+	return s.runLocked(ctx, src, taskID, StartedBySchedule)
 }
 
 // takeLane занимает полосу задач. Пока ждали, демон могли остановить — тогда
@@ -217,7 +217,7 @@ func takeLane(ctx context.Context, lane *sync.Mutex) (func(), error) {
 	return lane.Unlock, nil
 }
 
-func (s *Scheduler) runLocked(ctx context.Context, src ProtectedSource, taskID string) error {
+func (s *Scheduler) runLocked(ctx context.Context, src ProtectedSource, taskID, startedBy string) error {
 	// Номер задачи — заранее: под ним оператор видит ход (v1.12).
 	if taskID == "" {
 		taskID = uuid.NewString()
@@ -253,6 +253,7 @@ func (s *Scheduler) runLocked(ctx context.Context, src ProtectedSource, taskID s
 	_, err = RunBackup(ctx, s.DB, s.Keyring, BackupRequest{
 		TaskID:         taskID,
 		Meter:          meter,
+		StartedBy:      startedBy,
 		SourceRef:      src.NativeID,
 		SourceName:     src.Name,
 		Engine:         src.Engine,

@@ -75,6 +75,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/v1/recovery/bootstrap", s.handleBootstrap)
 	mux.HandleFunc("POST /api/v1/recovery/restore", s.handleRecoveryRestore)
 
+	mux.HandleFunc("GET /api/v1/me", s.handleMe)
 	mux.HandleFunc("GET /api/v1/sources", s.handleSources)
 	mux.HandleFunc("GET /api/v1/sources/pending-decisions", s.handlePendingDecisions)
 	mux.HandleFunc("POST /api/v1/sources/{id}/recognition", s.handleRecognition)

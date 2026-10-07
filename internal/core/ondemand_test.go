@@ -43,6 +43,13 @@ func TestBackupNowIgnoresSchedule(t *testing.T) {
 	}
 	jobs.Wait()
 
+	var startedBy string
+	if err := jobs.Scheduler.DB.QueryRow(`SELECT started_by FROM D_BackupTasks WHERE id = ?`, taskID).Scan(&startedBy); err != nil {
+		t.Fatal(err)
+	}
+	if startedBy != StartedByOperator {
+		t.Fatalf("задача по требованию записана как %q", startedBy)
+	}
 	if got := taskStatus(t, jobs, taskID); got != "SUCCESS" {
 		t.Fatalf("задача %s", got)
 	}

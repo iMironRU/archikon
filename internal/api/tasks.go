@@ -79,14 +79,16 @@ func (s *Server) handleVerifyNow(w http.ResponseWriter, r *http.Request) {
 
 // taskView — задача бэкапа глазами оператора.
 type taskView struct {
-	ID            string     `json:"id"`
-	SourceID      string     `json:"source_id"`
-	SourceName    string     `json:"source_name,omitempty"`
-	PolicyID      string     `json:"policy_id"`
-	PolicyVersion int        `json:"policy_version"`
-	Status        string     `json:"status"`
-	StartedAt     time.Time  `json:"started_at"`
-	EndedAt       *time.Time `json:"ended_at,omitempty"`
+	ID            string `json:"id"`
+	SourceID      string `json:"source_id"`
+	SourceName    string `json:"source_name,omitempty"`
+	PolicyID      string `json:"policy_id"`
+	PolicyVersion int    `json:"policy_version"`
+	Status        string `json:"status"`
+	// StartedBy — schedule (планировщик) или operator («снять сейчас»), v1.14.
+	StartedBy string     `json:"started_by"`
+	StartedAt time.Time  `json:"started_at"`
+	EndedAt   *time.Time `json:"ended_at,omitempty"`
 	// Error — причина отказа (step_log упавшей задачи).
 	Error       string `json:"error,omitempty"`
 	PointID     string `json:"point_id,omitempty"`
@@ -130,7 +132,7 @@ func (s *Server) handleTasks(w http.ResponseWriter, r *http.Request) {
 // queryTasks читает задачи вместе с созданной точкой; tail — WHERE/ORDER/LIMIT.
 func (s *Server) queryTasks(ctx context.Context, tail string, args ...any) ([]taskView, error) {
 	rows, err := s.DB.QueryContext(ctx,
-		`SELECT t.id, t.source_ref, COALESCE(src.name, ''), t.policy_id, t.policy_version, t.status,
+		`SELECT t.id, t.source_ref, COALESCE(src.name, ''), t.policy_id, t.policy_version, t.status, t.started_by,
 		        t.start_time, t.end_time, COALESCE(t.step_log, ''), COALESCE(t.created_point_ref, ''),
 		        COALESCE(p.artifact_key, ''), COALESCE(p.artifact_size, 0)
 		   FROM D_BackupTasks t
@@ -148,7 +150,7 @@ func (s *Server) queryTasks(ctx context.Context, tail string, args ...any) ([]ta
 			ended sql.NullTime
 		)
 		if err := rows.Scan(&task.ID, &task.SourceID, &task.SourceName, &task.PolicyID, &task.PolicyVersion,
-			&task.Status, &task.StartedAt, &ended, &task.Error, &task.PointID,
+			&task.Status, &task.StartedBy, &task.StartedAt, &ended, &task.Error, &task.PointID,
 			&task.ArtifactKey, &task.SizeBytes); err != nil {
 			return nil, err
 		}

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"os"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -230,4 +231,16 @@ func (s *Server) handleScanStatus(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, s.Scanner.Status())
+}
+
+// handleMe — кто пришёл и куда (v1.14): шапке нужны имя машины инстанса,
+// роль и имя токена. Сам токен не отдаётся.
+func (s *Server) handleMe(w http.ResponseWriter, r *http.Request) {
+	host, _ := os.Hostname()
+	writeJSON(w, http.StatusOK, map[string]string{
+		"instance":   host,
+		"role":       roleOf(r.Context()),
+		"token_name": s.actorName(r.Context()),
+		"mode":       s.Instance.Mode(),
+	})
 }

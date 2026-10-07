@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"strings"
 	"testing"
 
 	"github.com/archikon/archikon/internal/crypto"
@@ -225,5 +226,21 @@ func TestSelfBackupRunNow(t *testing.T) {
 	sb.off = true
 	if rec := env.do(t, http.MethodPost, "/api/v1/settings/selfbackup/run", operatorToken, nil); rec.Code != http.StatusConflict {
 		t.Fatalf("не настроен: код %d, ожидался 409", rec.Code)
+	}
+}
+
+// Шапке — имя машины, роль и имя токена; самого токена в ответе нет (v1.14).
+func TestMe(t *testing.T) {
+	env := newEnv(t, true)
+	rec := env.do(t, http.MethodGet, "/api/v1/me", viewerToken, nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("код %d", rec.Code)
+	}
+	me := decode[map[string]string](t, rec)
+	if me["role"] != RoleViewer || me["token_name"] != "ARCHIKON_TOKEN_VIEWER" || me["instance"] == "" || me["mode"] != ModeNormal {
+		t.Fatalf("me: %v", me)
+	}
+	if strings.Contains(rec.Body.String(), viewerToken) {
+		t.Fatal("в ответе сам токен")
 	}
 }
