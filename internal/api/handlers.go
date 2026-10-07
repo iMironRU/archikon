@@ -246,8 +246,12 @@ func samePolicy(a, b intent.SourceDesired) bool {
 
 func (s *Server) handleDestinations(w http.ResponseWriter, r *http.Request) {
 	rows, err := s.DB.QueryContext(r.Context(),
-		`SELECT id, name, plugin_type, connection_endpoint, COALESCE(throttle_bps, 0), COALESCE(throttle_schedule, '')
-		   FROM R_Destinations ORDER BY name`)
+		`SELECT d.id, d.name, d.plugin_type, d.connection_endpoint, COALESCE(d.throttle_bps, 0),
+		        COALESCE(d.throttle_schedule, ''),
+		        sp.checked_at, sp.free_bytes, sp.total_bytes, COALESCE(sp.error, '')
+		   FROM R_Destinations d
+		   LEFT JOIN S_DestinationSpace sp ON sp.destination_ref = d.id
+		  ORDER BY d.name`)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
@@ -266,6 +270,8 @@ func (s *Server) handleDestinations(w http.ResponseWriter, r *http.Request) {
 		// ThrottleNowBPS — что действует прямо сейчас: оператору не нужно
 		// вычислять окна в уме.
 		ThrottleNowBPS int64 `json:"throttle_now_bps"`
+		// Space — последний замер места и доступа (v1.13); нет — ещё не мерили.
+		Space *spaceView `json:"space,omitempty"`
 	}
 
 	out := []destination{}
@@ -275,7 +281,13 @@ func (s *Server) handleDestinations(w http.ResponseWriter, r *http.Request) {
 			endpoint string
 			schedule string
 		)
-		if err := rows.Scan(&item.ID, &item.Name, &item.PluginType, &endpoint, &item.ThrottleBPS, &schedule); err != nil {
+		var (
+			checked     sql.NullTime
+			free, total sql.NullInt64
+			spaceErr    string
+		)
+		if err := rows.Scan(&item.ID, &item.Name, &item.PluginType, &endpoint, &item.ThrottleBPS, &schedule,
+			&checked, &free, &total, &spaceErr); err != nil {
 			writeError(w, http.StatusInternalServerError, err.Error())
 			return
 		}
@@ -288,6 +300,9 @@ func (s *Server) handleDestinations(w http.ResponseWriter, r *http.Request) {
 			settings.Schedule, _ = throttle.ParseSchedule([]byte(schedule))
 		}
 		item.ThrottleNowBPS = settings.BitsAt(time.Now())
+		if checked.Valid {
+			item.Space = newSpaceView(checked.Time, free, total, spaceErr)
+		}
 		out = append(out, item)
 	}
 	writeJSON(w, http.StatusOK, out)
@@ -480,51 +495,6 @@ func (s *Server) handleRestore(w http.ResponseWriter, r *http.Request) {
 	default:
 		writeError(w, http.StatusInternalServerError, err.Error())
 	}
-}
-
-func (s *Server) handleAlerts(w http.ResponseWriter, r *http.Request) {
-	query := `SELECT id, alert_class, alert_type, severity,
-	                 COALESCE(source_ref,''), payload_json, created_at
-	            FROM D_Alerts`
-	var args []any
-	if class := r.URL.Query().Get("class"); class != "" {
-		query += ` WHERE alert_class = ?`
-		args = append(args, class)
-	}
-	query += ` ORDER BY created_at DESC LIMIT 200`
-
-	rows, err := s.DB.QueryContext(r.Context(), query, args...)
-	if err != nil {
-		writeError(w, http.StatusInternalServerError, err.Error())
-		return
-	}
-	defer rows.Close()
-
-	type alert struct {
-		ID        string          `json:"id"`
-		Class     string          `json:"class"`
-		Type      string          `json:"type"`
-		Severity  string          `json:"severity"`
-		SourceRef string          `json:"source_ref,omitempty"`
-		Payload   json.RawMessage `json:"payload"`
-		CreatedAt string          `json:"created_at"`
-	}
-
-	out := []alert{}
-	for rows.Next() {
-		var (
-			item    alert
-			payload string
-		)
-		if err := rows.Scan(&item.ID, &item.Class, &item.Type, &item.Severity,
-			&item.SourceRef, &payload, &item.CreatedAt); err != nil {
-			writeError(w, http.StatusInternalServerError, err.Error())
-			return
-		}
-		item.Payload = json.RawMessage(payload)
-		out = append(out, item)
-	}
-	writeJSON(w, http.StatusOK, out)
 }
 
 // recordIntent пишет намерение: правится оно, а не проекция (§13.1).

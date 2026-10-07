@@ -48,14 +48,19 @@ func main() {
 	verifyAfter := flag.Duration("verify-after", 7*24*time.Hour, "как часто перепроверять точку целиком")
 	verifyBatch := flag.Int("verify-batch", 5, "сколько точек проверять целиком за проход")
 	listen := flag.String("listen", "127.0.0.1:8787", "адрес локального API")
+	spaceEvery := flag.Duration("space-every", 30*time.Minute, "как часто замерять место в хранилищах, 0 — не замерять")
+	lowSpacePct := flag.Int("low-space-pct", core.DefaultLowSpacePct, "свободно меньше этого процента — алерт о месте")
 	flag.Parse()
 
-	if err := run(*dataDir, *interval, *rpo, *verifyAfter, *verifyBatch, *listen); err != nil {
+	if err := run(*dataDir, *interval, *rpo, *verifyAfter, *verifyBatch, *listen, *spaceEvery, *lowSpacePct); err != nil {
 		log.Fatalf("archikond: %v", err)
 	}
 }
 
-func run(dataDir string, interval, rpo, verifyAfter time.Duration, verifyBatch int, listen string) error {
+func run(
+	dataDir string, interval, rpo, verifyAfter time.Duration, verifyBatch int, listen string,
+	spaceEvery time.Duration, lowSpacePct int,
+) error {
 	stagingDir := filepath.Join(dataDir, "staging")
 	for _, dir := range []string{dataDir, stagingDir} {
 		if err := os.MkdirAll(dir, 0o750); err != nil {
@@ -179,9 +184,16 @@ func run(dataDir string, interval, rpo, verifyAfter time.Duration, verifyBatch i
 		defer close(selfDone)
 		selfBackup.loop(selfCtx)
 	}()
+	// Замер места — своей горутиной на том же контексте (v1.13).
+	spaceDone := make(chan struct{})
+	go func() {
+		defer close(spaceDone)
+		spaceLoop(selfCtx, &core.SpaceMonitor{DB: db, Destinations: registry, LowPct: lowSpacePct}, spaceEvery)
+	}()
 	defer func() {
 		selfStop()
 		<-selfDone
+		<-spaceDone
 	}()
 
 	scanner := newScanRunner(db)

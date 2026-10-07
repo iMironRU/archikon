@@ -544,6 +544,38 @@ paths:
         '400': { description: Период не разобрать или слишком частый }
         '422': { description: Назначение не найдено }
 
+  /api/v1/destinations/{id}/check:
+    post:
+      summary: Проверить доступ — замер места сейчас (v1.13)
+      description: |
+        CheckQuota плагина: место и заодно доступ (ключи, бакет, каталог). Итог
+        запоминается в S_DestinationSpace; GET /destinations отдаёт последний замер
+        (space: free_bytes, total_bytes, unlimited, error, checked_at). Фоном замер
+        идёт раз в -space-every; свободно меньше -low-space-pct — алерт LOW_SPACE раз в сутки.
+      responses:
+        '200': { description: 'ok и space; провал проверки — ok=false с error, не ошибка запроса' }
+        '404': { description: Хранилище не найдено }
+
+  /api/v1/sources/{native_id}/check:
+    post:
+      summary: Проверить подключение к СУБД — probe с учёткой, без копии (v1.13)
+      responses:
+        '200': { description: 'ok, status OK|DEGRADED|IMPOSSIBLE|ERROR, reasons, method' }
+        '404': { description: Источник не найден }
+        '422': { description: Нет реализации метода под движок }
+
+  /api/v1/alerts:
+    get:
+      summary: Алерты, новые первыми; фильтры class, severity, source_id, acked=true|false (v1.13)
+      description: У квитированного — acked_at и acked_by; governance квитируется, но не пропадает.
+
+  /api/v1/alerts/{id}/ack:
+    post:
+      summary: Квитировать — «увидел, занимаюсь» (v1.13); отдельный факт в D_AlertAcks, повтор ничего не меняет
+      responses:
+        '200': { description: 'id и acked_by — имя токена' }
+        '404': { description: Алерт не найден }
+
   /api/v1/settings/scan:
     get:
       summary: Сканер — настройка из окружения и последний проход (v1.13, только чтение)

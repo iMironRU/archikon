@@ -1,0 +1,150 @@
+package core
+
+import (
+	"context"
+	"database/sql"
+	"fmt"
+	"time"
+
+	"github.com/archikon/archikon/pkg/sdk"
+)
+
+// SpaceReport — замер места в хранилище (v1.13).
+type SpaceReport struct {
+	DestinationID string
+	Free, Total   int64
+	// Unlimited — квота не задана (S3 без квоты): места для Архикона не меряем.
+	Unlimited bool
+	// Err — замер не удался: нет доступа, нет бакета, каталог пропал. Замер
+	// заодно и проверка доступа.
+	Err       string
+	CheckedAt time.Time
+}
+
+// DefaultLowSpacePct — порог «мало места» по умолчанию: свободно меньше 10 %.
+// Общий вопрос порогов (мастер §15) открыт; демон берёт значение из флага.
+const DefaultLowSpacePct = 10
+
+// MeasureSpace замеряет одно хранилище и запоминает итог в S_DestinationSpace.
+//
+// Замер — CheckQuota плагина: у папки это место тома, у S3 — квота минус
+// сумма объектов, и заодно проверка ключей и бакета. Поэтому он дорогой и
+// делается фоном или по кнопке «проверить доступ», а не на каждый показ списка.
+func MeasureSpace(ctx context.Context, db *sql.DB, dests Destinations, destinationID string, now time.Time) SpaceReport {
+	rep := SpaceReport{DestinationID: destinationID, CheckedAt: now.UTC()}
+
+	storage, creds, err := dests.For(ctx, destinationID)
+	if err == nil {
+		rep.Free, rep.Total, err = storage.CheckQuota(ctx, creds)
+	}
+	switch {
+	case err != nil:
+		rep.Err = err.Error()
+	case rep.Total <= 0:
+		// Плагин не знает общего объёма — квота не задана, место не мерим.
+		rep.Unlimited, rep.Free, rep.Total = true, 0, 0
+	}
+
+	var free, total, errText any
+	if rep.Err != "" {
+		errText = rep.Err
+	} else if !rep.Unlimited {
+		free, total = rep.Free, rep.Total
+	}
+	_, _ = db.ExecContext(context.WithoutCancel(ctx),
+		`INSERT INTO S_DestinationSpace (destination_ref, free_bytes, total_bytes, error, checked_at)
+		 VALUES (?, ?, ?, ?, ?)
+		 ON CONFLICT(destination_ref) DO UPDATE SET
+		     free_bytes = excluded.free_bytes, total_bytes = excluded.total_bytes,
+		     error = excluded.error, checked_at = excluded.checked_at`,
+		destinationID, free, total, errText, rep.CheckedAt)
+	return rep
+}
+
+// SpaceMonitor — фоновый замер всех хранилищ с порогом (мастер §10.6): мало
+// места — операционный алерт до того, как упрётся.
+type SpaceMonitor struct {
+	DB           *sql.DB
+	Destinations Destinations
+	// LowPct — порог «мало места», процент свободного; 0 — DefaultLowSpacePct.
+	LowPct int
+	Now    func() time.Time
+}
+
+// Pass замеряет все хранилища и поднимает LOW_SPACE по тем, где свободного
+// меньше порога. Напоминание — раз в сутки на хранилище, не на каждый проход.
+func (m *SpaceMonitor) Pass(ctx context.Context) ([]SpaceReport, error) {
+	rows, err := m.DB.QueryContext(ctx, `SELECT id, name FROM R_Destinations ORDER BY name`)
+	if err != nil {
+		return nil, fmt.Errorf("прочитать хранилища: %w", err)
+	}
+	type dest struct{ id, name string }
+	var dests []dest
+	for rows.Next() {
+		var d dest
+		if err := rows.Scan(&d.id, &d.name); err != nil {
+			_ = rows.Close()
+			return nil, fmt.Errorf("разобрать хранилище: %w", err)
+		}
+		dests = append(dests, d)
+	}
+	_ = rows.Close()
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("прочитать хранилища: %w", err)
+	}
+
+	pct := m.LowPct
+	if pct <= 0 {
+		pct = DefaultLowSpacePct
+	}
+	var out []SpaceReport
+	for _, d := range dests {
+		if err := ctx.Err(); err != nil {
+			return out, err
+		}
+		rep := MeasureSpace(ctx, m.DB, m.Destinations, d.id, m.now())
+		out = append(out, rep)
+		if rep.Err != "" || rep.Unlimited || rep.Free*100 >= rep.Total*int64(pct) {
+			continue
+		}
+		if err := m.raiseLow(ctx, d.id, d.name, rep, pct); err != nil {
+			return out, err
+		}
+	}
+	return out, nil
+}
+
+// raiseLow — LOW_SPACE раз в сутки на хранилище. RaiseOnce различает алерты
+// по источнику, а у хранилища его нет — поэтому своя проверка по полю
+// destination_id в данных алерта.
+func (m *SpaceMonitor) raiseLow(ctx context.Context, id, name string, rep SpaceReport, pct int) error {
+	var recent int
+	if err := m.DB.QueryRowContext(ctx,
+		`SELECT COUNT(*) FROM D_Alerts
+		  WHERE alert_type = ? AND json_extract(payload_json, '$.destination_id') = ? AND created_at > ?`,
+		AlertLowSpace, id, m.now().Add(-24*time.Hour).UTC().Format("2006-01-02 15:04:05")).Scan(&recent); err != nil {
+		return fmt.Errorf("проверить недавние алерты о месте: %w", err)
+	}
+	if recent > 0 {
+		return nil
+	}
+	return Raise(ctx, m.DB, Alert{
+		Class:    sdk.ClassOperational,
+		Type:     AlertLowSpace,
+		Severity: sdk.SeverityMedium,
+		Payload: map[string]any{
+			"destination_id": id,
+			"хранилище":      name,
+			"свободно":       rep.Free,
+			"всего":          rep.Total,
+			"порог_процент":  pct,
+		},
+	})
+}
+
+func (m *SpaceMonitor) now() time.Time {
+	if m.Now != nil {
+		return m.Now()
+	}
+	return time.Now()
+}

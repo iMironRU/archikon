@@ -83,6 +83,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("PUT /api/v1/sources/{id}/method-settings", s.handleMethodSettings)
 	mux.HandleFunc("PUT /api/v1/sources/{id}/credentials", s.handleSourceCredentials)
 	mux.HandleFunc("POST /api/v1/sources/{id}/backup", s.handleBackupNow)
+	mux.HandleFunc("POST /api/v1/sources/{id}/check", s.handleSourceCheck)
 
 	mux.HandleFunc("GET /api/v1/policies", s.handlePolicies)
 	mux.HandleFunc("POST /api/v1/policies", s.handleCreatePolicy)
@@ -91,6 +92,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/v1/destinations", s.handleDestinations)
 	mux.HandleFunc("POST /api/v1/destinations", s.handleCreateDestination)
 	mux.HandleFunc("PUT /api/v1/destinations/{id}/throttle", s.handleDestinationThrottle)
+	mux.HandleFunc("POST /api/v1/destinations/{id}/check", s.handleDestinationCheck)
 
 	mux.HandleFunc("GET /api/v1/catalog", s.handleCatalog)
 	mux.HandleFunc("POST /api/v1/points/{id}/verify", s.handleVerifyNow)
@@ -99,6 +101,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/v1/restores", s.handleRestores)
 	mux.HandleFunc("GET /api/v1/restores/{id}", s.handleRestoreStatus)
 	mux.HandleFunc("GET /api/v1/alerts", s.handleAlerts)
+	mux.HandleFunc("POST /api/v1/alerts/{id}/ack", s.handleAlertAck)
 
 	mux.HandleFunc("GET /api/v1/settings/selfbackup", s.handleSelfBackupStatus)
 	mux.HandleFunc("PUT /api/v1/settings/selfbackup", s.handleSelfBackupSettings)
