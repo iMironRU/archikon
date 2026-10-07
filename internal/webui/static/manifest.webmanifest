@@ -4,9 +4,9 @@
   "description": "Локальное управление резервным копированием баз 1С",
   "start_url": "/",
   "display": "standalone",
-  "orientation": "portrait",
-  "background_color": "#0f1720",
-  "theme_color": "#0f1720",
+  "orientation": "any",
+  "background_color": "#0F1418",
+  "theme_color": "#141A20",
   "lang": "ru",
   "icons": [
     {

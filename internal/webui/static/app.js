@@ -1,147 +1,14 @@
 "use strict";
-// Архикон — локальный PWA одного инстанса.
-//
-// Принципы (§13.1): показываем проекции, правим намерение; опасное — с явным
-// подтверждением; один вопрос распознавания за раз; статус читается цветом.
-// API — источник контракта (инв. 25), здесь только клиент.
-
-const App = {
-  token: localStorage.getItem("archikon_token") || "",
-  mode: null,
-  screen: "overview",
-};
-
-const $ = (sel, root = document) => root.querySelector(sel);
-const el = (tag, props = {}, ...kids) => {
-  const node = Object.assign(document.createElement(tag), props);
-  for (const kid of kids) node.append(kid?.nodeType ? kid : document.createTextNode(kid ?? ""));
-  return node;
-};
-
-// grid — список карточек: на телефоне столбиком, на десктопе сеткой (styles.css).
-const grid = (...kids) => el("div", { className: "grid" }, ...kids);
-
-function toast(text, bad = false) {
-  const t = $("#toast");
-  t.textContent = text;
-  t.className = "show" + (bad ? " bad" : "");
-  setTimeout(() => (t.className = ""), 2600);
-}
-
-// api оборачивает fetch: подставляет токен, разбирает ошибки в человеческий текст.
-async function api(path, { method = "GET", body } = {}) {
-  const headers = {};
-  if (App.token) headers.Authorization = "Bearer " + App.token;
-  if (body) headers["Content-Type"] = "application/json";
-
-  const res = await fetch("/api/v1" + path, {
-    method,
-    headers,
-    body: body ? JSON.stringify(body) : undefined,
-  });
-
-  if (res.status === 423) throw new ApiError("инстанс заблокирован", 423);
-  if (res.status === 204) return null;
-
-  let data = null;
-  try { data = await res.json(); } catch { /* пустое тело */ }
-  if (!res.ok) throw new ApiError(data?.error || `ошибка ${res.status}`, res.status);
-  return data;
-}
-
-class ApiError extends Error {
-  constructor(message, status) { super(message); this.status = status; }
-}
-
-// ── Загрузка состояния и маршрутизация ────────────────────────────────────
-
-async function boot() {
-  // Несколько попыток: после разблокировки из LOCKED демон пересаживает API на
-  // полный, и долю секунды адрес не отвечает; так же — при перезапуске службы.
-  let state;
-  for (let attempt = 0; !state; attempt++) {
-    try {
-      state = await api("/state");
-    } catch {
-      if (attempt >= 4) {
-        render(gateError("Инстанс недоступен. Демон запущен?"));
-        return;
-      }
-      await new Promise((r) => setTimeout(r, 700));
-    }
-  }
-  App.mode = state.mode;
-
-  if (App.mode === "RECOVERY") return renderRecovery();
-  if (App.mode === "LOCKED") return renderGate();
-  // NORMAL, но токена в этом браузере нет — данные всё равно не забрать.
-  // Показываем гейт (там же вводится токен), а не мигаем пустой оболочкой.
-  if (!App.token) return renderGate();
-
-  // NORMAL: показываем оболочку и текущий экран.
-  $("#topbar").hidden = false;
-  $("#tabbar").hidden = false;
-  $("#lock-btn").hidden = false;
-  setBadge();
-  showScreen(App.screen);
-}
-
-function setBadge() {
-  const b = $("#mode-badge");
-  b.textContent = App.mode;
-  b.className = "badge" + (App.mode === "NORMAL" ? "" : " red");
-}
-
-function render(node) {
-  const app = $("#app");
-  app.replaceChildren(node);
-  App.renders = (App.renders || 0) + 1;
-}
-
-// refreshWhile перерисовывает экран, пока что-то идёт (копия в очереди или в
-// работе): ночью оператор не должен жать «обновить». Если за это время
-// открыли форму или другой экран — не трогаем: перерисовка стёрла бы ввод.
-let refreshTimer = null;
-function refreshWhile(busy, screen) {
-  clearTimeout(refreshTimer);
-  if (!busy) return;
-  const shown = App.renders;
-  refreshTimer = setTimeout(() => {
-    if (App.screen === screen && App.renders === shown && !document.hidden) showScreen(screen);
-  }, 10000);
-}
-
-$("#tabbar").addEventListener("click", (e) => {
-  const btn = e.target.closest("button[data-screen]");
-  if (btn) showScreen(btn.dataset.screen);
-});
-
-$("#lock-btn").addEventListener("click", () => {
-  // «Выйти» — только локально забыть токен: passphrase инстанс не помнит,
-  // повторный вход снова потребует разблокировки при перезапуске демона.
-  location.reload();
-});
-
-function showScreen(name) {
-  App.screen = name;
-  for (const btn of document.querySelectorAll("#tabbar button")) {
-    btn.classList.toggle("active", btn.dataset.screen === name);
-  }
-  ({
-    overview: renderOverview,
-    sources: renderSources,
-    catalog: renderCatalog,
-    policies: renderPolicies,
-    alerts: renderAlerts,
-    settings: renderSettings,
-  })[name]();
-}
+// Старые экраны, ещё не перенесённые на макеты: вход, разблокировка, мастер
+// RECOVERY, формы доступа к СУБД, каталог и восстановление, политики и
+// хранилища, алерты, настройки. Общее — в js/core.js, каркас — в js/shell.js.
+// Формы рисуются поверх текущего маршрута: «назад» и сохранение зовут
+// reroute() и возвращают туда, откуда форму открыли.
 
 // ── LOCKED-гейт: одно поле passphrase (§13.3) ─────────────────────────────
 
 function renderGate() {
-  $("#topbar").hidden = true;
-  $("#tabbar").hidden = true;
+  setChrome(false);
 
   // Инстанс работает, ключи развёрнуты — нужен только токен. Просить тут
   // passphrase и писать «заблокирован» — врать о режиме (§12.2).
@@ -223,8 +90,7 @@ function gateError(text) {
 // ── RECOVERY: мастер восстановления с нуля (§13.4) ────────────────────────
 
 function renderRecovery() {
-  $("#topbar").hidden = true;
-  $("#tabbar").hidden = true;
+  setChrome(false);
 
   const pluginType = el("select", {}, el("option", { value: "local" }, "Папка (local)"));
   const path = el("input", { type: "text", placeholder: "путь к назначению самобэкапа" });
@@ -280,247 +146,6 @@ function renderRecovery() {
   ));
 }
 
-// ── Обзор: красные первыми, сводка, ожидающие решения (§13.3) ─────────────
-
-async function renderOverview() {
-  render(el("div", {}, el("h1", {}, "Обзор"), el("div", { className: "muted" }, "Загрузка…")));
-  try {
-    const [sources, pending, alerts, tasks, policies] = await Promise.all([
-      api("/sources"),
-      api("/sources/pending-decisions"),
-      api("/alerts"),
-      api("/tasks?limit=8"),
-      api("/policies"),
-    ]);
-
-    const red = sources.filter((s) => ["LOST", "DISPLACED", "DEGRADED"].includes(s.status));
-    const gov = alerts.filter((a) => a.class === "GOVERNANCE");
-    const queued = sources.filter((s) => s.queued && s.last_task?.status !== "RUNNING");
-
-    const view = el("div", {}, el("h1", {}, "Обзор"));
-
-    // Сводка — плитками: на телефоне 2×2, на десктопе строкой. Вопросы о
-    // природе и governance подсвечены — их надо разобрать, а не просто знать.
-    view.append(el("div", { className: "tiles" },
-      tile(sources.length, "источников", { onclick: () => showScreen("sources") }),
-      tile(sources.filter((s) => s.policy_id).length, "под защитой", { onclick: () => showScreen("sources") }),
-      tile(pending.count, pending.count ? "ждут решения о природе — ответить →" : "вопросов о природе нет", {
-        color: pending.count ? "var(--warn)" : null, attention: pending.count > 0, onclick: () => showScreen("sources"),
-      }),
-      tile(gov.length, "governance-алертов", {
-        color: gov.length ? "var(--gov)" : null, onclick: () => showScreen("alerts"),
-      }),
-    ));
-
-    // Красные базы первыми — их видно сразу (§13.3).
-    const attention = el("section", {}, el("h2", {}, "Требуют внимания"));
-    if (red.length) {
-      for (const s of red) attention.append(sourceCard(s, policies));
-    } else {
-      attention.append(el("div", { className: "card muted" }, "Красных источников нет."));
-    }
-
-    // Что идёт и чем кончилось (v1.9): первое, что нужно в 2 ночи.
-    const work = el("section", {}, el("h2", {}, "Задачи"));
-    if (!tasks.length && !queued.length) {
-      work.append(el("div", { className: "card muted" }, "Задач ещё не было."));
-    }
-    for (const s of queued) {
-      work.append(el("div", { className: "card" }, el("div", { className: "row" },
-        el("span", { className: "dot s-grey" }),
-        el("div", { className: "grow" },
-          el("div", { className: "title" }, s.name),
-          el("div", { className: "sub" }, "копия по требованию ждёт своей очереди")))));
-    }
-    for (const t of tasks) work.append(taskCard(t, true));
-
-    view.append(el("div", { className: "columns" }, attention, work));
-    render(view);
-    refreshWhile(queued.length > 0 || tasks.some((t) => t.status === "RUNNING"), "overview");
-  } catch (e) {
-    handleLoadError(e);
-  }
-}
-
-// tile — плитка сводки: число крупно, подпись мелко.
-function tile(value, label, { color, attention, onclick } = {}) {
-  return el("div", { className: "card tile" + (onclick ? " tap" : "") + (attention ? " attention" : ""), onclick },
-    el("div", { className: "count", style: color ? `color:${color}` : "" }, String(value)),
-    el("div", { className: "sub" }, label),
-  );
-}
-
-// ── Источники + карточки-вопросы распознавания ────────────────────────────
-
-async function renderSources() {
-  render(el("div", {}, el("h1", {}, "Источники"), el("div", { className: "muted" }, "Загрузка…")));
-  try {
-    const [sources, pending, policies] = await Promise.all([
-      api("/sources"),
-      api("/sources/pending-decisions"),
-      api("/policies"),
-    ]);
-
-    const view = el("div", {}, el("h1", {}, "Источники"));
-
-    // Один вопрос за раз (§13.1): показываем первый ожидающий как карточку.
-    if (pending.count > 0) {
-      view.append(recognitionCard(pending.items[0], pending.count));
-    }
-
-    if (!sources.length) {
-      view.append(el("div", { className: "empty" }, "Источников пока нет. Их находит сканер."));
-    }
-    view.append(grid(...sources.map((s) => sourceCard(s, policies))));
-    render(view);
-    refreshWhile(sources.some((s) => s.queued || s.last_task?.status === "RUNNING"), "sources");
-  } catch (e) {
-    handleLoadError(e);
-  }
-}
-
-function sourceCard(s, policies = []) {
-  const policy = policies.find((p) => p.id === s.policy_id && p.version === s.policy_version);
-  const protectedLine = s.policy_id
-    ? el("div", { className: "sub" }, `под защитой: ${policy ? `${policy.name} v${policy.version}` : s.policy_id}`)
-    : "";
-
-  // Копию под защиту берут только усыновлением (инв. 12) — кнопки у неё нет,
-  // вопрос о ней задаёт карточка распознавания.
-  const canProtect = !s.policy_id && s.role !== "COPY" && !["PARKED", "IGNORED"].includes(s.status);
-  let action = "";
-  if (canProtect) {
-    action = el("button", { className: "ghost", onclick: () => protectForm(s) }, "Взять под защиту");
-  } else if (s.policy_id) {
-    action = el("button", { className: "link", onclick: () => unprotect(s) }, "снять с защиты");
-  }
-
-  // Клиент-серверной базе нужны учётка бэкапа (мастер §14) и, если SQL Server
-  // на другой машине, staging. Учётку API не показывает — только факт.
-  let dbLine = "", dbActions = "";
-  if (s.type === "CLIENT_SERVER" && s.engine === "MSSQL") {
-    const staging = s.method_settings?.staging;
-    dbLine = el("div", { className: "sub" },
-      `учётка бэкапа: ${s.has_credentials ? "задана" : "НЕ задана"} · staging: ${staging ? staging.local_path : "по умолчанию (SQL Server на этой машине)"}`);
-    dbActions = el("div", { className: "row", style: "gap:10px;margin-top:8px" },
-      el("button", { className: "link", onclick: () => credentialsForm(s) }, "учётка бэкапа"),
-      el("button", { className: "link", onclick: () => stagingForm(s) }, "staging"),
-    );
-  } else if (s.type === "CLIENT_SERVER" && s.engine === "POSTGRESQL") {
-    const binDir = s.method_settings?.pg_bin_dir;
-    dbLine = el("div", { className: "sub" },
-      `учётка бэкапа: ${s.has_credentials ? "задана" : "НЕ задана"} · утилиты: ${binDir || "из PATH"}`);
-    dbActions = el("div", { className: "row", style: "gap:10px;margin-top:8px" },
-      el("button", { className: "link", onclick: () => credentialsForm(s) }, "учётка бэкапа"),
-      el("button", { className: "link", onclick: () => pgToolsForm(s) }, "утилиты PostgreSQL"),
-    );
-  }
-
-  // «Снять сейчас» — у источника под защитой и в статусе OK (v1.9); пока
-  // копия в очереди или идёт, второй раз не предлагаем.
-  const busy = s.queued || s.last_task?.status === "RUNNING";
-  const runActions = [];
-  if (s.policy_id && s.status === "OK" && !busy) {
-    runActions.push(el("button", { className: "link", onclick: () => backupNow(s) }, "снять сейчас"));
-  }
-  if (s.last_task) {
-    runActions.push(el("button", { className: "link", onclick: () => renderHistory(s) }, "история задач"));
-  }
-
-  return el("div", { className: "card" },
-    el("div", { className: "row" },
-      el("span", { className: "dot s-" + s.status }),
-      el("div", { className: "grow" },
-        el("div", { className: "title" }, s.name),
-        el("div", { className: "sub" }, `${roleName(s.role)} · ${kindName(s)} · ${s.status} · ${s.coordinate}`),
-        protectedLine,
-        ...activityLines(s),
-        dbLine,
-      ),
-    ),
-    dbActions,
-    runActions.length ? el("div", { className: "row", style: "gap:10px;margin-top:8px" }, ...runActions) : "",
-    action ? el("div", { style: "margin-top:10px" }, action) : "",
-  );
-}
-
-// activityLines — что происходит с источником: идёт ли копия, когда была
-// последняя удачная, когда следующая и чем кончилась последняя задача.
-function activityLines(s) {
-  const lines = [];
-  const last = s.last_task;
-  if (last?.status === "RUNNING") {
-    lines.push(el("div", { className: "sub", style: "color:var(--warn)" },
-      `идёт копия · ${progressText(last.progress) || "начата " + fmtWhen(last.started_at)}`));
-  } else if (s.queued) {
-    lines.push(el("div", { className: "sub", style: "color:var(--warn)" }, "копия по требованию ждёт своей очереди"));
-  }
-
-  const parts = [];
-  if (s.last_success_at) parts.push(`последняя копия ${fmtAgo(s.last_success_at)}`);
-  else if (s.policy_id) parts.push("копий ещё не было");
-  if (s.next_run_at) {
-    parts.push(new Date(s.next_run_at) <= new Date()
-      ? "следующая — на ближайшем тике"
-      : `следующая ${fmtWhen(s.next_run_at)}`);
-  }
-  if (parts.length) lines.push(el("div", { className: "sub" }, parts.join(" · ")));
-
-  if (last?.status === "FAILED") {
-    lines.push(el("div", { className: "sub", style: "color:var(--danger)" },
-      `последняя задача упала ${fmtAgo(last.ended_at || last.started_at)}: ${last.error || "без причины"}`));
-  }
-  return lines;
-}
-
-async function backupNow(s) {
-  try {
-    await api(`/sources/${s.native_id}/backup`, { method: "POST" });
-    toast("Копия поставлена в очередь");
-  } catch (e) {
-    toast(e.message, true);
-  }
-  showScreen(App.screen);
-}
-
-// renderHistory — история задач источника: что упало и почему, сколько шло,
-// какую точку оставило.
-async function renderHistory(s) {
-  const back = el("button", { className: "link", onclick: () => showScreen(App.screen) }, "← назад");
-  render(el("div", {}, back, el("h1", {}, "История задач"), el("div", { className: "muted" }, "Загрузка…")));
-  try {
-    const tasks = await api(`/tasks?source_id=${encodeURIComponent(s.native_id)}&limit=100`);
-    const view = el("div", {}, back, el("h1", {}, "История задач"),
-      el("div", { className: "sub", style: "margin-bottom:12px" }, `${s.name} · ${s.coordinate}`));
-    if (!tasks.length) view.append(el("div", { className: "empty" }, "Задач ещё не было."));
-    view.append(el("div", { className: "list" }, ...tasks.map((t) => taskCard(t, false))));
-    render(view);
-  } catch (e) {
-    handleLoadError(e);
-  }
-}
-
-// taskCard — одна задача бэкапа. withSource — показывать имя базы (обзор).
-function taskCard(t, withSource) {
-  const dot = { RUNNING: "s-warn", SUCCESS: "s-green", FAILED: "s-red" }[t.status] || "s-grey";
-  const verb = { RUNNING: "идёт", SUCCESS: "снята", FAILED: "упала" }[t.status] || t.status;
-  const took = t.ended_at ? ` · ${fmtDuration(new Date(t.ended_at) - new Date(t.started_at))}` : "";
-  const what = t.status === "SUCCESS" && t.size_bytes ? ` · ${fmtBytes(t.size_bytes)}`
-    : t.status === "RUNNING" && t.progress ? ` · ${progressText(t.progress)}` : "";
-  return el("div", { className: "card" },
-    el("div", { className: "row" },
-      el("span", { className: "dot " + dot }),
-      el("div", { className: "grow" },
-        el("div", { className: "title" }, withSource ? (t.source_name || t.source_id) : `Копия ${verb}`),
-        el("div", { className: "sub" },
-          `${withSource ? `копия ${verb} · ` : ""}${fmtWhen(t.started_at)}${took}${what}`),
-        t.error ? el("div", { className: "sub", style: "color:var(--danger)" }, t.error) : "",
-        t.artifact_key ? el("div", { className: "sub" }, shortKey(t.artifact_key)) : "",
-      ),
-    ),
-  );
-}
-
 // credentialsForm — отдельная учётка СУБД с правом бэкапа. Пароль уходит в
 // секреты под мастер-ключ и обратно не показывается.
 function credentialsForm(s) {
@@ -536,12 +161,12 @@ function credentialsForm(s) {
         method: "PUT", body: { user: user.value, password: password.value },
       });
       toast("Учётка сохранена");
-      showScreen("sources");
+      reroute();
     } catch (e) { err.textContent = e.message; }
   };
 
   render(el("div", { className: "stack" },
-    el("button", { className: "link", onclick: () => showScreen("sources") }, "← назад"),
+    el("button", { className: "link", onclick: () => reroute() }, "← назад"),
     el("h1", {}, "Учётка бэкапа СУБД"),
     el("div", { className: "sub" }, `${s.name} · ${s.coordinate}`),
     el("div", { className: "sub" },
@@ -569,12 +194,12 @@ function pgToolsForm(s) {
         method: "PUT", body: binDir.value ? { pg_bin_dir: binDir.value } : {},
       });
       toast("Настройки сохранены");
-      showScreen("sources");
+      reroute();
     } catch (e) { err.textContent = e.message; }
   };
 
   render(el("div", { className: "stack" },
-    el("button", { className: "link", onclick: () => showScreen("sources") }, "← назад"),
+    el("button", { className: "link", onclick: () => reroute() }, "← назад"),
     el("h1", {}, "Утилиты PostgreSQL"),
     el("div", { className: "sub" }, `${s.name} · ${s.coordinate}`),
     el("div", { className: "sub" }, "Каталог bin с pg_dump и pg_restore. Пусто — ищутся в PATH."),
@@ -604,12 +229,12 @@ function stagingForm(s) {
     try {
       await api(`/sources/${s.native_id}/method-settings`, { method: "PUT", body });
       toast("Настройки сохранены");
-      showScreen("sources");
+      reroute();
     } catch (e) { err.textContent = e.message; }
   };
 
   render(el("div", { className: "stack" },
-    el("button", { className: "link", onclick: () => showScreen("sources") }, "← назад"),
+    el("button", { className: "link", onclick: () => reroute() }, "← назад"),
     el("h1", {}, "Staging копии"),
     el("div", { className: "sub" }, `${s.name} · ${s.coordinate}`),
     el("div", { className: "sub" },
@@ -644,12 +269,12 @@ async function protectForm(s) {
         body: { policy_id: id, policy_version: Number(version) },
       });
       toast(`Под защитой, метод ${res.method}`);
-      showScreen("sources");
+      reroute();
     } catch (e) { err.textContent = e.message; }
   };
 
   render(el("div", { className: "stack" },
-    el("button", { className: "link", onclick: () => showScreen("sources") }, "← назад"),
+    el("button", { className: "link", onclick: () => reroute() }, "← назад"),
     el("h1", {}, "Взять под защиту"),
     el("div", { className: "sub" }, `${s.name} · ${s.coordinate}`),
     labeled("Политика", pick),
@@ -668,44 +293,6 @@ function policyPicker(policies, engine, { noneLabel } = {}) {
     `${p.name} v${p.version} · ${methodTitle(p.method_class)}${p.method_class === fitting ? "" : " (не для этой базы)"}`));
   if (noneLabel) options.push(el("option", { value: "" }, noneLabel));
   return el("select", {}, ...options);
-}
-
-async function unprotect(s) {
-  if (!confirm(`Снять «${s.name}» с защиты? Новых копий не будет; снятые точки доживут по своему расписанию.`)) return;
-  try {
-    await api(`/sources/${s.native_id}/protection`, { method: "DELETE" });
-    toast("Снято с защиты");
-    renderSources();
-  } catch (e) { toast(e.message, true); }
-}
-
-// recognitionCard — «База X похожа на защищаемую Y. Это копия?» (§13.3).
-function recognitionCard(item, count) {
-  const card = el("div", { className: "card" },
-    el("div", { className: "row" },
-      el("span", { className: "badge gov" }, count > 1 ? `вопрос 1 из ${count}` : "вопрос"),
-    ),
-    el("h2", { style: "margin:10px 0 4px;text-transform:none;color:var(--text)" },
-      `«${item.SourceName}» похожа на копию`),
-    el("div", { className: "sub" }, `координата ${item.Coordinate} · родословная как у ${item.LineageName || item.LineageID}`),
-  );
-
-  const decide = async (decision) => {
-    try {
-      await api(`/sources/${item.SourceID}/recognition`, { method: "POST", body: { decision } });
-      toast("Ответ запомнен");
-      renderSources();
-    } catch (e) { toast(e.message, true); }
-  };
-
-  card.append(el("div", { className: "stack", style: "margin-top:14px" },
-    el("button", { className: "primary", onclick: () => adoptForm(item) }, "Усыновить как форк"),
-    el("div", { className: "row", style: "gap:10px" },
-      el("button", { className: "ghost grow", onclick: () => decide("KEEP_PARKED") }, "Оставить parked"),
-      el("button", { className: "ghost grow", onclick: () => decide("REJECT_IGNORE") }, "Это копия, игнорировать"),
-    ),
-  ));
-  return card;
 }
 
 // adoptForm — усыновление делает копию самостоятельным источником (инв. 12).
@@ -734,12 +321,12 @@ async function adoptForm(item) {
     try {
       const res = await api(`/sources/${item.SourceID}/recognition`, { method: "POST", body });
       toast(res.method ? `Усыновлена, под защитой, метод ${res.method}` : "Усыновлена без защиты");
-      showScreen("sources");
+      reroute();
     } catch (e) { err.textContent = e.message; }
   };
 
   render(el("div", { className: "stack" },
-    el("button", { className: "link", onclick: () => showScreen("sources") }, "← назад"),
+    el("button", { className: "link", onclick: () => reroute() }, "← назад"),
     el("h1", {}, "Усыновить как форк"),
     el("div", { className: "sub" }, `${item.SourceName} · ${item.Coordinate}`),
     el("div", { className: "sub" },
@@ -839,7 +426,7 @@ function restoreDialog(p) {
   };
 
   render(el("div", { className: "stack" },
-    el("button", { className: "link", onclick: () => showScreen("catalog") }, "← назад"),
+    el("button", { className: "link", onclick: () => reroute() }, "← назад"),
     el("h1", {}, "Восстановление"),
     el("div", { className: "sub" }, shortKey(p.artifact_key)),
     labeled(fileBased ? "Каталог восстановления" : "Имя базы на том же сервере СУБД", dbName),
@@ -859,7 +446,7 @@ const RESTORE_TYPES = {
 function restoreProgress(id, p) {
   const status = el("div", { className: "sub" }, "запускается…");
   render(el("div", { className: "stack" },
-    el("button", { className: "link", onclick: () => showScreen("catalog") }, "← к каталогу"),
+    el("button", { className: "link", onclick: () => reroute() }, "← назад"),
     el("h1", {}, "Восстановление"),
     el("div", { className: "sub" }, shortKey(p.artifact_key)),
     status,
@@ -887,20 +474,6 @@ function restoreProgress(id, p) {
     }
   };
   tick();
-}
-
-// progressText — ход задачи словами: фаза, процент, сколько примерно осталось.
-const PHASES = {
-  copy: "копирование", produce: "СУБД снимает копию", upload: "заливка в хранилище",
-  fetch: "чтение копии", apply: "СУБД применяет копию", restore: "восстановление",
-};
-function progressText(pr) {
-  if (!pr) return "";
-  const parts = [PHASES[pr.phase] || pr.phase];
-  if (pr.percent != null) parts.push(`${pr.percent}%`);
-  else if (pr.done_bytes) parts.push(fmtBytes(pr.done_bytes));
-  if (pr.eta_seconds != null) parts.push(`осталось ~${fmtDuration(pr.eta_seconds * 1000)}`);
-  return parts.join(" · ");
 }
 
 // ── Политики: правим намерение (§13.1) ────────────────────────────────────
@@ -953,19 +526,6 @@ async function renderPolicies() {
   } catch (e) {
     handleLoadError(e);
   }
-}
-
-// Схемы пресетов фиксированы: для них сервер берёт пресет, а не числа (§10.3).
-const GFS_PRESETS = {
-  SIMPLE: { daily: 7, weekly: 0, monthly: 0 },
-  GFS_CLASSIC: { daily: 7, weekly: 4, monthly: 12 },
-  LONG: { daily: 14, weekly: 8, monthly: 24 },
-};
-const PRESET_NAMES = { SIMPLE: "Простая", GFS_CLASSIC: "Классика GFS", LONG: "Долгая", CUSTOM: "Своя" };
-
-function retentionTitle(p) {
-  const g = GFS_PRESETS[p.retention_preset] || p.retention_gfs || {};
-  return `${PRESET_NAMES[p.retention_preset] || p.retention_preset} ${g.daily ?? 0}-${g.weekly ?? 0}-${g.monthly ?? 0}`;
 }
 
 // policyForm — новая политика или новая версия существующей (current).
@@ -1078,7 +638,7 @@ async function renderPolicyVersions(policyID) {
     const view = el("div", {}, back, el("h1", {}, "История версий"),
       el("div", { className: "sub", style: "margin-bottom:12px" },
         "Точки, снятые по прежней версии, доживают по её схеме хранения."));
-    const list = el("div", { className: "list" });
+    const list = el("div", { className: "cards" });
     view.append(list);
     versions.forEach((p, i) => {
       const prev = versions[i + 1];
@@ -1359,8 +919,6 @@ function alertCard(a, gov) {
   );
 }
 
-// ── Мелочи ────────────────────────────────────────────────────────────────
-
 // ── Настройки (§13.2): самобэкап · passphrase · токены доступа ─────────────
 
 async function renderSettings() {
@@ -1560,93 +1118,3 @@ async function revokeToken(t) {
     renderSettings();
   } catch (e) { toast(e.message, true); }
 }
-
-function labeled(text, input) {
-  const id = "f" + Math.random().toString(36).slice(2, 8);
-  input.id = id;
-  return el("div", {}, el("label", { htmlFor: id }, text), input);
-}
-
-function handleLoadError(e) {
-  if (e.status === 401) { App.token = ""; localStorage.removeItem("archikon_token"); return renderGate(); }
-  if (e.status === 423) return boot();
-  render(gateError(e.message));
-}
-
-const roleName = (r) => ({ ORIGINAL: "оригинал", COPY: "копия", FORK: "форк" }[r] || r);
-const kindName = (s) => (s.type === "FILE" ? "файловая"
-  : ({ MSSQL: "MS SQL", POSTGRESQL: "PostgreSQL" }[s.engine] || "клиент-серверная"));
-const methodTitle = (c) => ({
-  SNAPSHOT: "Снимок тома (файловые базы, VSS)",
-  PHYSICAL: "BACKUP DATABASE (MS SQL)",
-  LOGICAL: "Логическая выгрузка (pg_dump)",
-}[c] || c);
-const alertTitle = (t) => ({
-  BACKUP_FAILED: "Задача бэкапа упала",
-  NO_BACKUP_FOR_DAYS: "Источник давно не бэкапился",
-  PREFLIGHT_REFUSED: "Отказ pre-flight",
-  VERIFY_REGRESSION: "Копия перестала быть восстановимой",
-  INTEGRITY_FAILED: "Артефакт побился или пропал",
-  COPY_DETECTED: "Обнаружена копия защищаемых данных",
-  OVERWRITE_DETECTED: "Координату заняла чужая линия",
-  FORK_CREATED: "Появилась копия данных",
-  DESTRUCTIVE_RESTORE_DONE: "Выполнено destructive-восстановление",
-  COORDINATE_DRIFT: "База переехала",
-  SELFBACKUP_FAILED: "Самобэкап не отработал",
-}[t] || t);
-
-function fmtBytes(n) {
-  if (!n) return "0 Б";
-  const u = ["Б", "КБ", "МБ", "ГБ", "ТБ"];
-  const i = Math.floor(Math.log(n) / Math.log(1024));
-  return `${(n / 1024 ** i).toFixed(i ? 1 : 0)} ${u[i]}`;
-}
-const shortKey = (k) => k.split("/").pop();
-
-// Время — в поясе браузера оператора: ночью ему важно «во сколько по-моему».
-function fmtAgo(iso) {
-  const min = Math.round((Date.now() - new Date(iso)) / 60000);
-  if (min < 1) return "только что";
-  if (min < 60) return `${min} мин назад`;
-  const h = Math.round(min / 60);
-  if (h < 48) return `${h} ч назад`;
-  return `${Math.round(h / 24)} дн назад`;
-}
-
-function fmtWhen(iso) {
-  const d = new Date(iso);
-  const time = d.toLocaleTimeString("ru-RU", { hour: "2-digit", minute: "2-digit" });
-  const day = (offset) => {
-    const x = new Date();
-    x.setDate(x.getDate() + offset);
-    return x.toDateString();
-  };
-  if (d.toDateString() === day(0)) return `сегодня в ${time}`;
-  if (d.toDateString() === day(1)) return `завтра в ${time}`;
-  if (d.toDateString() === day(-1)) return `вчера в ${time}`;
-  return `${d.toLocaleDateString("ru-RU", { day: "2-digit", month: "2-digit" })} в ${time}`;
-}
-
-// fmtEvery — период самобэкапа по-человечески: 6h → «6 ч».
-const fmtEvery = (s) => (s || "").replace(/^(\d+)h$/, "$1 ч").replace(/^(\d+)m$/, "$1 мин");
-
-function fmtDuration(ms) {
-  const s = Math.round(ms / 1000);
-  // Время задачи хранится с точностью до секунды.
-  if (s < 1) return "меньше секунды";
-  if (s < 60) return `${s} с`;
-  const m = Math.round(s / 60);
-  if (m < 60) return `${m} мин`;
-  return `${Math.floor(m / 60)} ч ${m % 60} мин`;
-}
-const uuid = () => (crypto.randomUUID ? crypto.randomUUID()
-  : "xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx".replace(/[xy]/g, (c) => {
-      const r = (Math.random() * 16) | 0;
-      return (c === "x" ? r : (r & 0x3) | 0x8).toString(16);
-    }));
-
-if ("serviceWorker" in navigator) {
-  navigator.serviceWorker.register("/sw.js").catch(() => {});
-}
-
-boot();
