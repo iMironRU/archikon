@@ -1,0 +1,167 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<title>Обзор — есть проблемы</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<style>
+body{margin:0;background:#0F1418;color:#E8EDF1;font-family:-apple-system,"SF Pro Text","Segoe UI",Ubuntu,system-ui,sans-serif;-webkit-font-smoothing:antialiased}
+a{color:#7FB8F0;text-decoration:none}a:hover{color:#A9D0F7}
+button{font:inherit;cursor:pointer}
+</style>
+</helmet>
+<div style="width: 390px; height: 844px; box-sizing: border-box; background: #0F1418; display: flex; flex-direction: column; overflow: hidden; position: relative">
+
+  <header style="display: flex; align-items: center; gap: 10px; padding: 54px 20px 12px; flex-shrink: 0">
+    <div style="width: 32px; height: 32px; border-radius: 10px; background: #1F2A33; display: flex; align-items: center; justify-content: center">
+      <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="#7FB8F0" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3l8 3v6c0 5-3.5 8-8 9-4.5-1-8-4-8-9V6l8-3z"/><path d="M8.5 12.5l2.5 2.5 4.5-5"/></svg>
+    </div>
+    <div style="display: flex; flex-direction: column; min-width: 0">
+      <div style="font-size: 17px; font-weight: 700; line-height: 20px">Архикон</div>
+      <div style="font-size: 12px; color: #9AA7B2; line-height: 14px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis">srv-1c-01 · оператор</div>
+    </div>
+    <div style="margin-left: auto; display: flex; align-items: center; gap: 6px; font-size: 12px; color: #9AA7B2">
+      <span style="width: 8px; height: 8px; border-radius: 4px; background: #3DBE7A; display: inline-block"></span>
+      <span>обновлено 12 с назад</span>
+    </div>
+  </header>
+
+  <main style="flex: 1 1 auto; min-height: 0; overflow: auto; padding: 4px 20px 20px; display: flex; flex-direction: column; gap: 20px">
+
+    <div style="display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px">
+      <a href="M-Bases.dc.html" style="display: flex; flex-direction: column; gap: 4px; padding: 14px; border-radius: 14px; background: #1A2128; color: #E8EDF1; min-height: 44px">
+        <span style="font-size: 12px; color: #9AA7B2">Баз найдено</span>
+        <span style="font-size: 28px; font-weight: 700; line-height: 32px">14</span>
+      </a>
+      <a href="M-Bases.dc.html" style="display: flex; flex-direction: column; gap: 4px; padding: 14px; border-radius: 14px; background: #1A2128; color: #E8EDF1; min-height: 44px">
+        <span style="font-size: 12px; color: #9AA7B2">Под защитой</span>
+        <span style="font-size: 28px; font-weight: 700; line-height: 32px">11 <span style="font-size: 14px; font-weight: 500; color: #F0564E">· 1 сломана</span></span>
+      </a>
+      <a href="M-Bases.dc.html" style="display: flex; flex-direction: column; gap: 4px; padding: 14px; border-radius: 14px; background: #1A2128; color: #E8EDF1; min-height: 44px; border: 1px solid #5A4A1F">
+        <span style="font-size: 12px; color: #E3B341">Вопрос о природе</span>
+        <span style="font-size: 28px; font-weight: 700; line-height: 32px">1</span>
+      </a>
+      <a href="M-Alerts.dc.html" style="display: flex; flex-direction: column; gap: 4px; padding: 14px; border-radius: 14px; background: #1A2128; color: #E8EDF1; min-height: 44px; border: 1px solid #4A3F7A">
+        <span style="font-size: 12px; color: #B9A6FF">Governance</span>
+        <span style="font-size: 28px; font-weight: 700; line-height: 32px">2</span>
+      </a>
+    </div>
+
+    <section style="display: flex; flex-direction: column; gap: 10px">
+      <h2 style="margin: 0; font-size: 13px; font-weight: 600; letter-spacing: 0.04em; text-transform: uppercase; color: #9AA7B2">Требует внимания</h2>
+
+      <a href="M-Base.dc.html" style="display: flex; flex-direction: column; gap: 8px; padding: 14px; border-radius: 14px; background: #241B1C; border: 1px solid #5C2A28; color: #E8EDF1">
+        <div style="display: flex; align-items: center; gap: 8px">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="#F0564E" stroke-width="2.2" stroke-linecap="round"><circle cx="12" cy="12" r="9"/><path d="M12 7v6M12 16.5v.5"/></svg>
+          <span style="font-size: 17px; font-weight: 700; flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis">buh_prod</span>
+          <span style="font-size: 12px; font-weight: 600; color: #FF8A82; background: #3A1F1F; padding: 3px 8px; border-radius: 999px">Пропала</span>
+        </div>
+        <div style="font-size: 14px; color: #D4DBE1; line-height: 20px">База исчезла с сервера srv-sql01 в 01:47. Последняя проверенная копия — сегодня, 03:02 (1,8 ГБ).</div>
+        <div style="display: flex; gap: 8px; margin-top: 2px">
+          <span style="flex: 1; display: flex; align-items: center; justify-content: center; height: 44px; border-radius: 12px; background: #4C9EEB; color: #06121C; font-weight: 700; font-size: 15px">Восстановить</span>
+          <span style="display: flex; align-items: center; justify-content: center; height: 44px; padding: 0 16px; border-radius: 12px; background: #2A1E1F; color: #E8EDF1; font-weight: 600; font-size: 15px">Подробнее</span>
+        </div>
+      </a>
+
+      <a href="M-Base.dc.html" style="display: flex; flex-direction: column; gap: 6px; padding: 14px; border-radius: 14px; background: #1A2128; border: 1px solid #5A4A1F; color: #E8EDF1">
+        <div style="display: flex; align-items: center; gap: 8px">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="#E3B341" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 4l9 16H3l9-16z"/><path d="M12 10v4M12 17v.5"/></svg>
+          <span style="font-size: 16px; font-weight: 700; flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis">zup_2024</span>
+          <span style="font-size: 12px; font-weight: 600; color: #F3CB6A; background: #3A3012; padding: 3px 8px; border-radius: 999px">Копию снять нельзя</span>
+        </div>
+        <div style="font-size: 14px; color: #B7C2CC; line-height: 20px">Не задана учётка бэкапа для MS SQL. Последняя копия — 3 дня назад.</div>
+      </a>
+
+      <a href="M-Base.dc.html" style="display: flex; flex-direction: column; gap: 6px; padding: 14px; border-radius: 14px; background: #1A2128; border: 1px solid #5A4A1F; color: #E8EDF1">
+        <div style="display: flex; align-items: center; gap: 8px">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="#E3B341" stroke-width="2.2" stroke-linecap="round"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>
+          <span style="font-size: 16px; font-weight: 700; flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis">ut_sklad_tver</span>
+          <span style="font-size: 12px; font-weight: 600; color: #F3CB6A; background: #3A3012; padding: 3px 8px; border-radius: 999px">9 дней без копии</span>
+        </div>
+        <div style="font-size: 14px; color: #B7C2CC; line-height: 20px">По политике «Классика» копия должна быть каждый день.</div>
+      </a>
+    </section>
+
+    <section style="display: flex; flex-direction: column; gap: 10px">
+      <h2 style="margin: 0; font-size: 13px; font-weight: 600; letter-spacing: 0.04em; text-transform: uppercase; color: #9AA7B2">Задачи</h2>
+      <div style="display: flex; flex-direction: column; border-radius: 14px; background: #1A2128; overflow: hidden">
+        <div style="display: flex; flex-direction: column; gap: 8px; padding: 12px 14px; border-bottom: 1px solid #27313A">
+          <div style="display: flex; align-items: center; gap: 8px">
+            <span style="width: 8px; height: 8px; border-radius: 4px; background: #E3B341; display: inline-block"></span>
+            <span style="font-size: 15px; font-weight: 600; flex: 1">buh_main</span>
+            <span style="font-size: 13px; color: #9AA7B2">идёт · 42%</span>
+          </div>
+          <div style="height: 6px; border-radius: 3px; background: #27313A; overflow: hidden"><div style="width: 42%; height: 100%; background: #E3B341"></div></div>
+          <div style="font-size: 12px; color: #9AA7B2">Резервная копия MS SQL · 1,2 ГБ из 2,9 ГБ · в очереди ещё 1</div>
+        </div>
+        <div style="display: flex; align-items: center; gap: 8px; padding: 12px 14px; border-bottom: 1px solid #27313A; min-height: 44px; box-sizing: border-box">
+          <span style="width: 8px; height: 8px; border-radius: 4px; background: #3DBE7A; display: inline-block"></span>
+          <span style="font-size: 15px; flex: 1">torg_retail</span>
+          <span style="font-size: 13px; color: #9AA7B2">снята · 2 ч назад</span>
+        </div>
+        <div style="display: flex; align-items: center; gap: 8px; padding: 12px 14px; min-height: 44px; box-sizing: border-box">
+          <span style="width: 8px; height: 8px; border-radius: 4px; background: #F0564E; display: inline-block"></span>
+          <span style="font-size: 15px; flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis">zup_2024</span>
+          <span style="font-size: 13px; color: #FF8A82">упала: нет учётки</span>
+        </div>
+      </div>
+    </section>
+
+    <section style="display: flex; flex-direction: column; gap: 10px">
+      <h2 style="margin: 0; font-size: 13px; font-weight: 600; letter-spacing: 0.04em; text-transform: uppercase; color: #9AA7B2">Хранилища и самобэкап</h2>
+      <div style="display: flex; flex-direction: column; gap: 8px; padding: 12px 14px; border-radius: 14px; background: #1A2128">
+        <div style="display: flex; align-items: center; gap: 8px">
+          <span style="font-size: 15px; font-weight: 600; flex: 1">S3 · backups-1c</span>
+          <span style="font-size: 13px; color: #9AA7B2">412 ГБ из 1 ТБ</span>
+        </div>
+        <div style="height: 6px; border-radius: 3px; background: #27313A; overflow: hidden"><div style="width: 41%; height: 100%; background: #3DBE7A"></div></div>
+        <div style="display: flex; align-items: center; gap: 8px; padding-top: 6px">
+          <span style="font-size: 15px; font-weight: 600; flex: 1">Папка · D:\Backups</span>
+          <span style="font-size: 13px; color: #9AA7B2">свободно 230 ГБ</span>
+        </div>
+        <div style="display: flex; align-items: center; gap: 8px; padding-top: 6px; border-top: 1px solid #27313A; margin-top: 4px">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#3DBE7A" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12.5l4.5 4.5L19 8"/></svg>
+          <span style="font-size: 14px; flex: 1">Самобэкап</span>
+          <span style="font-size: 13px; color: #9AA7B2">сегодня, 03:40</span>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <nav style="flex-shrink: 0; display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); padding: 6px 8px 22px; background: #141A20; border-top: 1px solid #27313A">
+    <a href="Main.dc.html" aria-current="page" style="display: flex; flex-direction: column; align-items: center; gap: 3px; padding: 6px 0; min-height: 44px; color: #7FB8F0; font-size: 11px; font-weight: 600">
+      <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 11l9-7 9 7v9a1 1 0 0 1-1 1h-5v-6H9v6H4a1 1 0 0 1-1-1v-9z"/></svg>
+      <span>Обзор</span>
+    </a>
+    <a href="M-Bases.dc.html" style="display: flex; flex-direction: column; align-items: center; gap: 3px; padding: 6px 0; min-height: 44px; color: #9AA7B2; font-size: 11px; font-weight: 500; position: relative">
+      <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><ellipse cx="12" cy="6" rx="8" ry="3"/><path d="M4 6v12c0 1.7 3.6 3 8 3s8-1.3 8-3V6"/><path d="M4 12c0 1.7 3.6 3 8 3s8-1.3 8-3"/></svg>
+      <span>Базы</span>
+      <span style="position: absolute; top: 4px; right: 18px; width: 8px; height: 8px; border-radius: 4px; background: #F0564E"></span>
+    </a>
+    <a href="M-Catalog.dc.html" style="display: flex; flex-direction: column; align-items: center; gap: 3px; padding: 6px 0; min-height: 44px; color: #9AA7B2; font-size: 11px; font-weight: 500">
+      <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="8" y="8" width="12" height="12" rx="2"/><path d="M16 8V6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h2"/></svg>
+      <span>Копии</span>
+    </a>
+    <a href="M-Alerts.dc.html" style="display: flex; flex-direction: column; align-items: center; gap: 3px; padding: 6px 0; min-height: 44px; color: #9AA7B2; font-size: 11px; font-weight: 500; position: relative">
+      <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M6 16V11a6 6 0 0 1 12 0v5l2 2H4l2-2z"/><path d="M10 21h4"/></svg>
+      <span>Алерты</span>
+      <span style="position: absolute; top: 2px; right: 14px; min-width: 16px; height: 16px; border-radius: 8px; background: #A78BFA; color: #15102B; font-size: 10px; font-weight: 700; display: flex; align-items: center; justify-content: center; padding: 0 4px">2</span>
+    </a>
+    <a href="M-Settings.dc.html" style="display: flex; flex-direction: column; align-items: center; gap: 3px; padding: 6px 0; min-height: 44px; color: #9AA7B2; font-size: 11px; font-weight: 500">
+      <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="5" cy="12" r="1.6"/><circle cx="12" cy="12" r="1.6"/><circle cx="19" cy="12" r="1.6"/></svg>
+      <span>Ещё</span>
+    </a>
+  </nav>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":390,"height":844}}'>
+class Component extends DCLogic {
+  renderVals() { return {}; }
+}
+</script>
+</body>
+</html>

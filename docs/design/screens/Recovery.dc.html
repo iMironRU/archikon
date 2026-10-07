@@ -1,0 +1,210 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<title>Восстановление экземпляра — мастер RECOVERY</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<style>
+body{margin:0;background:#0F1418;color:#E8EDF1;font-family:-apple-system,"SF Pro Text","Segoe UI",Ubuntu,system-ui,sans-serif;-webkit-font-smoothing:antialiased}
+a{color:#7FB8F0;text-decoration:none}a:hover{color:#A9D0F7}
+button,input{font:inherit}button{cursor:pointer}
+input::placeholder{color:#6F7C88}
+code{font-family:ui-monospace,"SF Mono",Menlo,Consolas,monospace}
+</style>
+</helmet>
+<div style="min-height: 900px; background: #0F1418; display: flex; flex-direction: column; align-items: center; padding: 48px 16px 60px; box-sizing: border-box">
+
+  <div style="width: 100%; max-width: 760px; display: flex; flex-direction: column; gap: 24px">
+
+    <header style="display: flex; flex-direction: column; align-items: center; gap: 12px; text-align: center">
+      <div style="width: 56px; height: 56px; border-radius: 18px; background: #1F2A33; display: flex; align-items: center; justify-content: center">
+        <svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="#7FB8F0" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3l8 3v6c0 5-3.5 8-8 9-4.5-1-8-4-8-9V6l8-3z"/><path d="M8.5 12.5l2.5 2.5 4.5-5"/></svg>
+      </div>
+      <h1 style="margin: 0; font-size: 26px; font-weight: 700">Восстановление Архикона</h1>
+      <p style="margin: 0; font-size: 15px; line-height: 22px; color: #B7C2CC; max-width: 560px">Это чистый экземпляр: политик, ключей и списка копий в нём нет. Поднимем их из самобэкапа в хранилище. Четыре шага, каждый объяснён.</p>
+    </header>
+
+    <ol style="margin: 0; padding: 0; list-style: none; display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px">
+      <li style="display: flex; flex-direction: column; gap: 6px"><span style="height: 4px; border-radius: 2px; background: {{bar1}}"></span><span style="font-size: 12px; font-weight: 600; color: {{lbl1}}">1 · Хранилище</span></li>
+      <li style="display: flex; flex-direction: column; gap: 6px"><span style="height: 4px; border-radius: 2px; background: {{bar2}}"></span><span style="font-size: 12px; font-weight: 600; color: {{lbl2}}">2 · Самобэкап</span></li>
+      <li style="display: flex; flex-direction: column; gap: 6px"><span style="height: 4px; border-radius: 2px; background: {{bar3}}"></span><span style="font-size: 12px; font-weight: 600; color: {{lbl3}}">3 · Passphrase</span></li>
+      <li style="display: flex; flex-direction: column; gap: 6px"><span style="height: 4px; border-radius: 2px; background: {{bar4}}"></span><span style="font-size: 12px; font-weight: 600; color: {{lbl4}}">4 · Перезапуск</span></li>
+    </ol>
+
+    <sc-if value="{{is1}}" hint-placeholder-val="{{ true }}">
+    <section style="display: flex; flex-direction: column; border-radius: 16px; background: #1A2128; border: 1px solid #27313A; overflow: hidden">
+      <div style="display: flex; flex-direction: column; gap: 4px; padding: 18px 22px; border-bottom: 1px solid #27313A">
+        <h2 style="margin: 0; font-size: 18px; font-weight: 700">Где лежит самобэкап</h2>
+        <span style="font-size: 14px; color: #9AA7B2">Доступ вводится вручную: сохранённых настроек у чистого экземпляра нет, и расшифровать их пока нечем.</span>
+      </div>
+      <div style="display: flex; flex-direction: column; gap: 16px; padding: 18px 22px">
+        <div style="display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px">
+          <label style="display: flex; align-items: center; gap: 10px; padding: 12px 14px; border-radius: 12px; background: #141A20; border: 1px solid #27313A; cursor: pointer">
+            <input type="radio" name="dest" style="width: 18px; height: 18px; accent-color: #4C9EEB; margin: 0">
+            <span style="display: flex; flex-direction: column; gap: 2px"><span style="font-size: 15px; font-weight: 700">Папка</span><span style="font-size: 12px; color: #9AA7B2">локальный диск или сетевая папка</span></span>
+          </label>
+          <label style="display: flex; align-items: center; gap: 10px; padding: 12px 14px; border-radius: 12px; background: #16283A; border: 2px solid #4C9EEB; cursor: pointer">
+            <input type="radio" name="dest" checked style="width: 18px; height: 18px; accent-color: #4C9EEB; margin: 0">
+            <span style="display: flex; flex-direction: column; gap: 2px"><span style="font-size: 15px; font-weight: 700">Хранилище S3</span><span style="font-size: 12px; color: #9AA7B2">адрес, бакет и ключи доступа</span></span>
+          </label>
+        </div>
+        <div style="display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px">
+          <label style="display: flex; flex-direction: column; gap: 6px; grid-column: span 2">
+            <span style="font-size: 13px; font-weight: 600; color: #D4DBE1">Адрес</span>
+            <input type="text" value="https://s3.storage.local" style="height: 44px; padding: 0 12px; border-radius: 10px; border: 1px solid #3A4752; background: #0F1418; color: #E8EDF1; font-size: 15px">
+          </label>
+          <label style="display: flex; flex-direction: column; gap: 6px">
+            <span style="font-size: 13px; font-weight: 600; color: #D4DBE1">Бакет</span>
+            <input type="text" value="backups-1c" style="height: 44px; padding: 0 12px; border-radius: 10px; border: 1px solid #3A4752; background: #0F1418; color: #E8EDF1; font-size: 15px">
+          </label>
+          <label style="display: flex; flex-direction: column; gap: 6px">
+            <span style="font-size: 13px; font-weight: 600; color: #D4DBE1">Префикс</span>
+            <input type="text" value="srv-1c-01" style="height: 44px; padding: 0 12px; border-radius: 10px; border: 1px solid #3A4752; background: #0F1418; color: #E8EDF1; font-size: 15px">
+          </label>
+          <label style="display: flex; flex-direction: column; gap: 6px">
+            <span style="font-size: 13px; font-weight: 600; color: #D4DBE1">Ключ доступа</span>
+            <input type="text" placeholder="AKIA…" style="height: 44px; padding: 0 12px; border-radius: 10px; border: 1px solid #3A4752; background: #0F1418; color: #E8EDF1; font-size: 15px">
+          </label>
+          <label style="display: flex; flex-direction: column; gap: 6px">
+            <span style="font-size: 13px; font-weight: 600; color: #D4DBE1">Секретный ключ</span>
+            <input type="password" placeholder="••••••••" style="height: 44px; padding: 0 12px; border-radius: 10px; border: 1px solid #3A4752; background: #0F1418; color: #E8EDF1; font-size: 15px">
+          </label>
+        </div>
+        <div style="display: flex; gap: 10px; padding: 12px 14px; border-radius: 12px; background: #141A20; border: 1px solid #27313A">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="#9AA7B2" stroke-width="2.2" stroke-linecap="round" style="flex-shrink: 0; margin-top: 1px"><circle cx="12" cy="12" r="9"/><path d="M12 11v5M12 7.5v.5"/></svg>
+          <span style="font-size: 13px; line-height: 18px; color: #B7C2CC">Ключи нужны только чтобы прочитать самобэкап. После восстановления Архикон возьмёт сохранённые настройки хранилища из него.</span>
+        </div>
+      </div>
+      <div style="display: flex; align-items: center; gap: 12px; padding: 14px 22px; border-top: 1px solid #27313A; background: #141A20">
+        <button type="button" onClick="{{go2}}" style="height: 48px; padding: 0 20px; border-radius: 12px; border: 0; background: #4C9EEB; color: #06121C; font-weight: 700; font-size: 15px">Найти самобэкапы</button>
+        <span style="font-size: 13px; color: #9AA7B2">Если хранилище недоступно, здесь появится причина и кнопка «Повторить».</span>
+      </div>
+    </section>
+    </sc-if>
+
+    <sc-if value="{{is2}}" hint-placeholder-val="{{ false }}">
+    <section style="display: flex; flex-direction: column; border-radius: 16px; background: #1A2128; border: 1px solid #27313A; overflow: hidden">
+      <div style="display: flex; flex-direction: column; gap: 4px; padding: 18px 22px; border-bottom: 1px solid #27313A">
+        <h2 style="margin: 0; font-size: 18px; font-weight: 700">Найдено 30 самобэкапов</h2>
+        <span style="font-size: 14px; color: #9AA7B2">backups-1c/srv-1c-01/_archikon · Обычно нужен самый свежий. Старый пригодится, если фраза с тех пор менялась.</span>
+      </div>
+      <div style="display: flex; flex-direction: column">
+        <label style="display: flex; align-items: center; gap: 14px; padding: 14px 22px; border-bottom: 1px solid #27313A; background: #16283A; cursor: pointer">
+          <input type="radio" name="backup" checked style="width: 18px; height: 18px; accent-color: #4C9EEB; margin: 0">
+          <span style="display: flex; flex-direction: column; gap: 2px; flex: 1"><span style="font-size: 15px; font-weight: 700">сегодня, 03:40</span><span style="font-size: 13px; color: #9AA7B2">4,2 МБ · ключ a91f…c07e · самый свежий</span></span>
+          <span style="font-size: 12px; font-weight: 600; color: #A9D0F7; background: #1F2A33; padding: 3px 8px; border-radius: 999px">рекомендуем</span>
+        </label>
+        <label style="display: flex; align-items: center; gap: 14px; padding: 14px 22px; border-bottom: 1px solid #27313A; cursor: pointer">
+          <input type="radio" name="backup" style="width: 18px; height: 18px; accent-color: #4C9EEB; margin: 0">
+          <span style="display: flex; flex-direction: column; gap: 2px; flex: 1"><span style="font-size: 15px; font-weight: 600">вчера, 03:40</span><span style="font-size: 13px; color: #9AA7B2">4,2 МБ · ключ a91f…c07e</span></span>
+        </label>
+        <label style="display: flex; align-items: center; gap: 14px; padding: 14px 22px; border-bottom: 1px solid #27313A; cursor: pointer">
+          <input type="radio" name="backup" style="width: 18px; height: 18px; accent-color: #4C9EEB; margin: 0">
+          <span style="display: flex; flex-direction: column; gap: 2px; flex: 1"><span style="font-size: 15px; font-weight: 600">5 окт, 03:40</span><span style="font-size: 13px; color: #9AA7B2">4,1 МБ · ключ a91f…c07e</span></span>
+        </label>
+        <label style="display: flex; align-items: center; gap: 14px; padding: 14px 22px; border-bottom: 1px solid #27313A; cursor: pointer">
+          <input type="radio" name="backup" style="width: 18px; height: 18px; accent-color: #4C9EEB; margin: 0">
+          <span style="display: flex; flex-direction: column; gap: 2px; flex: 1"><span style="font-size: 15px; font-weight: 600">11 авг, 03:40</span><span style="font-size: 13px; color: #F3CB6A">3,9 МБ · ключ 5d20…88b1 · снят до смены фразы 12 авг, откроется только прежней</span></span>
+        </label>
+        <div style="padding: 12px 22px; font-size: 13px; color: #9AA7B2">… и ещё 26, с 7 сен по 4 окт</div>
+      </div>
+      <div style="display: flex; align-items: center; gap: 12px; padding: 14px 22px; border-top: 1px solid #27313A; background: #141A20">
+        <button type="button" onClick="{{go3}}" style="height: 48px; padding: 0 20px; border-radius: 12px; border: 0; background: #4C9EEB; color: #06121C; font-weight: 700; font-size: 15px">Дальше</button>
+        <button type="button" onClick="{{go1}}" style="height: 48px; padding: 0 14px; border: 0; background: transparent; color: #9AA7B2; font-weight: 600; font-size: 14px">Назад</button>
+      </div>
+    </section>
+    </sc-if>
+
+    <sc-if value="{{is3}}" hint-placeholder-val="{{ false }}">
+    <section style="display: flex; flex-direction: column; border-radius: 16px; background: #1A2128; border: 1px solid #27313A; overflow: hidden">
+      <div style="display: flex; flex-direction: column; gap: 4px; padding: 18px 22px; border-bottom: 1px solid #27313A">
+        <h2 style="margin: 0; font-size: 18px; font-weight: 700">Passphrase</h2>
+        <span style="font-size: 14px; color: #9AA7B2">Фраза, которой открывались ключи на прежнем сервере. Самобэкап от сегодня, 03:40 зашифрован ключом a91f…c07e.</span>
+      </div>
+      <div style="display: flex; flex-direction: column; gap: 14px; padding: 18px 22px">
+        <label style="display: flex; flex-direction: column; gap: 6px">
+          <span style="font-size: 13px; font-weight: 600; color: #D4DBE1">Passphrase</span>
+          <span style="display: flex; align-items: center; height: 48px; border-radius: 12px; border: 1px solid #3A4752; background: #0F1418; padding: 0 4px 0 14px">
+            <input type="password" placeholder="фраза с прежнего сервера" style="flex: 1; min-width: 0; background: transparent; border: 0; outline: 0; color: #E8EDF1; font-size: 16px">
+            <button type="button" aria-label="Показать фразу" style="width: 44px; height: 44px; border: 0; background: transparent; color: #9AA7B2; display: flex; align-items: center; justify-content: center">
+              <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M2 12s3.5-6 10-6 10 6 10 6-3.5 6-10 6S2 12 2 12z"/><circle cx="12" cy="12" r="3"/></svg>
+            </button>
+          </span>
+        </label>
+        <div style="display: flex; gap: 12px; padding: 12px 14px; border-radius: 12px; background: #141A20; border: 1px solid #27313A">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="#9AA7B2" stroke-width="2.2" stroke-linecap="round" style="flex-shrink: 0; margin-top: 1px"><circle cx="12" cy="12" r="9"/><path d="M12 11v5M12 7.5v.5"/></svg>
+          <span style="font-size: 13px; line-height: 18px; color: #B7C2CC">На любую неудачу ответ один: «не удалось расшифровать». Если фразу меняли после этого самобэкапа, вернитесь и выберите более ранний.</span>
+        </div>
+      </div>
+      <div style="display: flex; align-items: center; gap: 12px; padding: 14px 22px; border-top: 1px solid #27313A; background: #141A20">
+        <button type="button" onClick="{{go4}}" style="height: 48px; padding: 0 20px; border-radius: 12px; border: 0; background: #4C9EEB; color: #06121C; font-weight: 700; font-size: 15px">Восстановить состояние</button>
+        <button type="button" onClick="{{go2}}" style="height: 48px; padding: 0 14px; border: 0; background: transparent; color: #9AA7B2; font-weight: 600; font-size: 14px">Назад</button>
+      </div>
+    </section>
+    </sc-if>
+
+    <sc-if value="{{is4}}" hint-placeholder-val="{{ false }}">
+    <section style="display: flex; flex-direction: column; border-radius: 16px; background: #1A2128; border: 1px solid #27313A; overflow: hidden">
+      <div style="display: flex; align-items: center; gap: 14px; padding: 18px 22px; border-bottom: 1px solid #27313A; background: #163324">
+        <svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="#3DBE7A" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" style="flex-shrink: 0"><path d="M5 12.5l4.5 4.5L19 8"/></svg>
+        <div style="display: flex; flex-direction: column; gap: 2px">
+          <h2 style="margin: 0; font-size: 18px; font-weight: 700">Состояние восстановлено</h2>
+          <span style="font-size: 14px; color: #B7C2CC">из самобэкапа от сегодня, 03:40</span>
+        </div>
+      </div>
+      <dl style="margin: 0; padding: 10px 22px; display: grid; grid-template-columns: 160px minmax(0, 1fr); column-gap: 16px; border-bottom: 1px solid #27313A">
+        <dt style="padding: 8px 0; font-size: 13px; color: #9AA7B2">Базы</dt><dd style="margin: 0; padding: 8px 0; font-size: 14px">14, из них 11 под защитой</dd>
+        <dt style="padding: 8px 0; font-size: 13px; color: #9AA7B2">Политики</dt><dd style="margin: 0; padding: 8px 0; font-size: 14px">Классика, Простая 7, SQL ночная</dd>
+        <dt style="padding: 8px 0; font-size: 13px; color: #9AA7B2">Хранилища</dt><dd style="margin: 0; padding: 8px 0; font-size: 14px">backups-1c (S3), Локальная папка</dd>
+        <dt style="padding: 8px 0; font-size: 13px; color: #9AA7B2">Копии в каталоге</dt><dd style="margin: 0; padding: 8px 0; font-size: 14px">250 точек · ключи развёрнуты</dd>
+        <dt style="padding: 8px 0; font-size: 13px; color: #9AA7B2">Токены доступа</dt><dd style="margin: 0; padding: 8px 0; font-size: 14px">4 активных</dd>
+      </dl>
+      <div style="display: flex; flex-direction: column; gap: 12px; padding: 18px 22px">
+        <div style="font-size: 15px; font-weight: 700">Что сделать на сервере</div>
+        <ol style="margin: 0; padding-left: 20px; display: flex; flex-direction: column; gap: 8px; font-size: 14px; line-height: 20px; color: #D4DBE1">
+          <li>Задайте службе <code>ARCHIKON_PASSPHRASE</code> и источники сканера <code>ARCHIKON_SCAN_*</code>, как было на прежнем сервере.</li>
+          <li>Перезапустите службу archikond.</li>
+          <li>После перезапуска откроется экран разблокировки: введите фразу, и копии продолжат сниматься по расписанию.</li>
+        </ol>
+        <div style="display: flex; gap: 12px; padding: 12px 14px; border-radius: 12px; background: #3A3012; border: 1px solid #5A4A1F">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="#E3B341" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" style="flex-shrink: 0; margin-top: 1px"><path d="M12 4l9 16H3l9-16z"/><path d="M12 10v4M12 17v.5"/></svg>
+          <span style="font-size: 13px; line-height: 18px; color: #E8EDF1">Базы 1С на новом сервере могут лежать по другим адресам. После первого скана Архикон спросит про каждую, которая не нашлась на прежнем месте.</span>
+        </div>
+      </div>
+      <div style="display: flex; align-items: center; gap: 12px; padding: 14px 22px; border-top: 1px solid #27313A; background: #141A20">
+        <a href="M-Unlock.dc.html" style="height: 48px; padding: 0 20px; display: flex; align-items: center; border-radius: 12px; background: #4C9EEB; color: #06121C; font-weight: 700; font-size: 15px">К экрану разблокировки</a>
+        <button type="button" onClick="{{go1}}" style="height: 48px; padding: 0 14px; border: 0; background: transparent; color: #9AA7B2; font-weight: 600; font-size: 14px">Начать заново</button>
+      </div>
+    </section>
+    </sc-if>
+
+    <div style="text-align: center; font-size: 13px; color: #6F7C88">Чистый экземпляр · режим RECOVERY · API отвечает только на запросы восстановления</div>
+  </div>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1440,"height":900}}'>
+class Component extends DCLogic {
+  constructor(props) {
+    super(props);
+    this.state = { step: 1 };
+  }
+  renderVals() {
+    const s = this.state.step;
+    const bar = (n) => (n < s ? '#3DBE7A' : n === s ? '#4C9EEB' : '#27313A');
+    const lbl = (n) => (n <= s ? '#E8EDF1' : '#6F7C88');
+    const go = (n) => () => this.setState({ step: n });
+    return {
+      is1: s === 1, is2: s === 2, is3: s === 3, is4: s === 4,
+      bar1: bar(1), bar2: bar(2), bar3: bar(3), bar4: bar(4),
+      lbl1: lbl(1), lbl2: lbl(2), lbl3: lbl(3), lbl4: lbl(4),
+      go1: go(1), go2: go(2), go3: go(3), go4: go(4),
+    };
+  }
+}
+</script>
+</body>
+</html>

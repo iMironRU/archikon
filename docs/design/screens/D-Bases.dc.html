@@ -1,0 +1,199 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<title>Базы — таблица, десктоп</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<style>
+body{margin:0;background:#0F1418;color:#E8EDF1;font-family:-apple-system,"SF Pro Text","Segoe UI",Ubuntu,system-ui,sans-serif;-webkit-font-smoothing:antialiased}
+a{color:#7FB8F0;text-decoration:none}a:hover{color:#A9D0F7}
+button,input{font:inherit}button{cursor:pointer}
+input::placeholder{color:#6F7C88}
+table{border-collapse:collapse}
+th{font-weight:600;text-align:left}
+</style>
+</helmet>
+<div style="min-height: 960px; background: #0F1418; display: flex; flex-wrap: wrap">
+
+  <nav style="width: 240px; flex: 0 0 240px; box-sizing: border-box; padding: 20px 12px; background: #141A20; border-right: 1px solid #27313A; display: flex; flex-direction: column; gap: 4px">
+    <div style="display: flex; align-items: center; gap: 10px; padding: 6px 10px 18px">
+      <div style="width: 32px; height: 32px; border-radius: 10px; background: #1F2A33; display: flex; align-items: center; justify-content: center">
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="#7FB8F0" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3l8 3v6c0 5-3.5 8-8 9-4.5-1-8-4-8-9V6l8-3z"/><path d="M8.5 12.5l2.5 2.5 4.5-5"/></svg>
+      </div>
+      <div style="display: flex; flex-direction: column; min-width: 0">
+        <div style="font-size: 16px; font-weight: 700; line-height: 20px">Архикон</div>
+        <div style="font-size: 12px; color: #9AA7B2">srv-1c-01</div>
+      </div>
+    </div>
+    <a href="D-Overview.dc.html" style="display: flex; align-items: center; gap: 10px; height: 44px; padding: 0 12px; border-radius: 10px; color: #D4DBE1; font-size: 14px; font-weight: 500">
+      <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 11l9-7 9 7v9a1 1 0 0 1-1 1h-5v-6H9v6H4a1 1 0 0 1-1-1v-9z"/></svg>Обзор
+    </a>
+    <a href="D-Bases.dc.html" aria-current="page" style="display: flex; align-items: center; gap: 10px; height: 44px; padding: 0 12px; border-radius: 10px; background: #1F2A33; color: #E8EDF1; font-size: 14px; font-weight: 600">
+      <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="#7FB8F0" stroke-width="2" stroke-linecap="round"><ellipse cx="12" cy="6" rx="8" ry="3"/><path d="M4 6v12c0 1.7 3.6 3 8 3s8-1.3 8-3V6"/><path d="M4 12c0 1.7 3.6 3 8 3s8-1.3 8-3"/></svg>Базы
+      <span style="margin-left: auto; font-size: 12px; font-weight: 700; color: #FF8A82">1</span>
+    </a>
+    <a href="D-Catalog.dc.html" style="display: flex; align-items: center; gap: 10px; height: 44px; padding: 0 12px; border-radius: 10px; color: #D4DBE1; font-size: 14px; font-weight: 500">
+      <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="8" y="8" width="12" height="12" rx="2"/><path d="M16 8V6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h2"/></svg>Копии
+    </a>
+    <a href="D-Policies.dc.html" style="display: flex; align-items: center; gap: 10px; height: 44px; padding: 0 12px; border-radius: 10px; color: #D4DBE1; font-size: 14px; font-weight: 500">
+      <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 6h16M4 12h10M4 18h7"/></svg>Политики
+    </a>
+    <a href="D-Overview.dc.html" style="display: flex; align-items: center; gap: 10px; height: 44px; padding: 0 12px; border-radius: 10px; color: #D4DBE1; font-size: 14px; font-weight: 500">
+      <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M6 16V11a6 6 0 0 1 12 0v5l2 2H4l2-2z"/><path d="M10 21h4"/></svg>Алерты
+      <span style="margin-left: auto; min-width: 18px; height: 18px; border-radius: 9px; background: #A78BFA; color: #15102B; font-size: 11px; font-weight: 700; display: flex; align-items: center; justify-content: center; padding: 0 5px">2</span>
+    </a>
+    <a href="D-Overview.dc.html" style="display: flex; align-items: center; gap: 10px; height: 44px; padding: 0 12px; border-radius: 10px; color: #D4DBE1; font-size: 14px; font-weight: 500">
+      <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3M4.9 4.9l2.1 2.1M17 17l2.1 2.1M4.9 19.1L7 17M17 7l2.1-2.1"/></svg>Настройки
+    </a>
+  </nav>
+
+  <main style="flex: 999 1 560px; min-width: 0; box-sizing: border-box; padding: 28px 32px 40px; display: flex; flex-direction: column; gap: 20px; max-width: 1200px">
+
+    <header style="display: flex; align-items: center; gap: 16px; flex-wrap: wrap">
+      <h1 style="margin: 0; font-size: 28px; font-weight: 700">Базы</h1>
+      <span style="font-size: 14px; color: #9AA7B2; flex: 1">14 найдено · 11 под защитой · сканер проверял 4 мин назад</span>
+      <button type="button" style="height: 40px; padding: 0 14px; border-radius: 10px; border: 1px solid #27313A; background: #222B34; color: #E8EDF1; font-weight: 600; font-size: 14px; display: flex; align-items: center; gap: 8px">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12a9 9 0 1 0 3-6.7"/><path d="M3 4v5h5"/></svg>Искать базы сейчас
+      </button>
+    </header>
+
+    <section style="display: flex; align-items: center; gap: 16px; padding: 14px 18px; border-radius: 14px; background: #1F1B33; border: 1px solid #4A3F7A">
+      <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="#B9A6FF" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" style="flex-shrink: 0"><circle cx="12" cy="12" r="9"/><path d="M9.5 9.5a2.5 2.5 0 1 1 3.5 2.3c-.7.3-1 .8-1 1.5"/><path d="M12 17v.5"/></svg>
+      <span style="display: flex; flex-direction: column; gap: 3px; flex: 1; min-width: 0">
+        <span style="font-size: 13px; font-weight: 600; color: #B9A6FF">Вопрос о природе · 1 из 1</span>
+        <span style="font-size: 15px"><b>buh_prod_copy</b> на srv-sql01 похожа на копию защищаемой <b>buh_prod</b>: совпадают структура и 98% данных.</span>
+      </span>
+      <span style="display: flex; gap: 8px; flex-shrink: 0">
+        <button type="button" style="height: 40px; padding: 0 14px; border-radius: 10px; border: 0; background: #4C9EEB; color: #06121C; font-weight: 700; font-size: 14px">Самостоятельная база</button>
+        <button type="button" style="height: 40px; padding: 0 14px; border-radius: 10px; border: 1px solid #4A3F7A; background: transparent; color: #E8EDF1; font-weight: 600; font-size: 14px">Напомнить позже</button>
+        <button type="button" style="height: 40px; padding: 0 14px; border-radius: 10px; border: 1px solid #4A3F7A; background: transparent; color: #E8EDF1; font-weight: 600; font-size: 14px">Это копия</button>
+      </span>
+    </section>
+
+    <div style="display: flex; align-items: center; gap: 10px; flex-wrap: wrap">
+      <label style="display: flex; align-items: center; gap: 8px; height: 40px; padding: 0 12px; border-radius: 10px; background: #1A2128; border: 1px solid #27313A; width: 300px; box-sizing: border-box">
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="#9AA7B2" stroke-width="2.2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="M20 20l-3.5-3.5"/></svg>
+        <span style="position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0)">Поиск по имени базы</span>
+        <input type="search" placeholder="Поиск по имени или серверу" style="flex: 1; min-width: 0; background: transparent; border: 0; outline: 0; color: #E8EDF1; font-size: 14px">
+      </label>
+      <button type="button" style="height: 36px; padding: 0 14px; border-radius: 999px; border: 1px solid #4C9EEB; background: #16283A; color: #A9D0F7; font-size: 13px; font-weight: 600">Все · 14</button>
+      <button type="button" style="height: 36px; padding: 0 14px; border-radius: 999px; border: 1px solid #27313A; background: #1A2128; color: #D4DBE1; font-size: 13px; font-weight: 500">Проблемные · 3</button>
+      <button type="button" style="height: 36px; padding: 0 14px; border-radius: 999px; border: 1px solid #27313A; background: #1A2128; color: #D4DBE1; font-size: 13px; font-weight: 500">Без защиты · 3</button>
+      <span style="width: 1px; height: 24px; background: #27313A; margin: 0 4px"></span>
+      <button type="button" style="height: 36px; padding: 0 14px; border-radius: 999px; border: 1px solid #27313A; background: #1A2128; color: #D4DBE1; font-size: 13px; font-weight: 500">MS SQL · 10</button>
+      <button type="button" style="height: 36px; padding: 0 14px; border-radius: 999px; border: 1px solid #27313A; background: #1A2128; color: #D4DBE1; font-size: 13px; font-weight: 500">PostgreSQL · 1</button>
+      <button type="button" style="height: 36px; padding: 0 14px; border-radius: 999px; border: 1px solid #27313A; background: #1A2128; color: #D4DBE1; font-size: 13px; font-weight: 500">Файловые · 3</button>
+      <span style="margin-left: auto; font-size: 13px; color: #9AA7B2">Сначала проблемные и давно без копии</span>
+    </div>
+
+    <div style="border-radius: 14px; background: #1A2128; overflow-x: auto">
+      <table style="width: 100%; font-size: 14px">
+        <thead><tr style="color: #9AA7B2; font-size: 12px; border-bottom: 1px solid #27313A">
+          <th style="padding: 12px 18px">База</th>
+          <th style="padding: 12px 8px">Статус</th>
+          <th style="padding: 12px 8px">Тип · где</th>
+          <th style="padding: 12px 8px">Политика</th>
+          <th style="padding: 12px 8px">Последняя копия</th>
+          <th style="padding: 12px 8px">Следующая</th>
+          <th style="padding: 12px 18px"></th>
+        </tr></thead>
+        <tbody>
+          <tr style="border-bottom: 1px solid #27313A; height: 52px; background: #221B1D">
+            <td style="padding: 0 18px"><a href="D-Base.dc.html" style="color: #E8EDF1; font-weight: 700">buh_prod</a> <span style="font-size: 11px; font-weight: 700; color: #B9A6FF; margin-left: 6px">ПДн</span></td>
+            <td style="padding: 0 8px"><span style="display: inline-flex; align-items: center; gap: 6px; color: #FF8A82; font-weight: 600"><span style="width: 8px; height: 8px; border-radius: 4px; background: #F0564E"></span>Пропала</span></td>
+            <td style="padding: 0 8px; color: #D4DBE1">MS SQL · <span style="color: #9AA7B2">srv-sql01</span></td>
+            <td style="padding: 0 8px">Классика</td>
+            <td style="padding: 0 8px"><span style="color: #7BDCA3">сегодня, 03:02</span> <span style="color: #9AA7B2">· проверена</span></td>
+            <td style="padding: 0 8px; color: #F3CB6A">не снимется</td>
+            <td style="padding: 0 18px; text-align: right"><a href="M-Restore.dc.html" style="display: inline-flex; align-items: center; height: 32px; padding: 0 12px; border-radius: 8px; background: #4C9EEB; color: #06121C; font-size: 13px; font-weight: 700">Восстановить</a></td>
+          </tr>
+          <tr style="border-bottom: 1px solid #27313A; height: 52px">
+            <td style="padding: 0 18px"><a href="D-Base.dc.html" style="color: #E8EDF1; font-weight: 600">zup_2024</a> <span style="font-size: 11px; font-weight: 700; color: #B9A6FF; margin-left: 6px">ПДн</span></td>
+            <td style="padding: 0 8px"><span style="display: inline-flex; align-items: center; gap: 6px; color: #F3CB6A; font-weight: 600"><span style="width: 8px; height: 8px; border-radius: 4px; background: #E3B341"></span>Копию снять нельзя</span></td>
+            <td style="padding: 0 8px; color: #D4DBE1">MS SQL · <span style="color: #9AA7B2">srv-sql01</span></td>
+            <td style="padding: 0 8px">Классика</td>
+            <td style="padding: 0 8px">3 дня назад <span style="color: #FF8A82">· последняя упала</span></td>
+            <td style="padding: 0 8px; color: #9AA7B2">завтра, 03:00</td>
+            <td style="padding: 0 18px; text-align: right"><a href="D-Base.dc.html" style="display: inline-flex; align-items: center; height: 32px; padding: 0 12px; border-radius: 8px; background: #222B34; color: #E8EDF1; font-size: 13px; font-weight: 600">Задать учётку</a></td>
+          </tr>
+          <tr style="border-bottom: 1px solid #27313A; height: 52px">
+            <td style="padding: 0 18px"><a href="D-Base.dc.html" style="color: #E8EDF1; font-weight: 600">ut_sklad_tver</a></td>
+            <td style="padding: 0 8px"><span style="display: inline-flex; align-items: center; gap: 6px; color: #F3CB6A; font-weight: 600"><span style="width: 8px; height: 8px; border-radius: 4px; background: #E3B341"></span>9 дней без копии</span></td>
+            <td style="padding: 0 8px; color: #D4DBE1; max-width: 220px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis">Файловая · <span style="color: #9AA7B2">\\fs-tver\bases\ut_sklad_tver_2024_osnovnaya</span></td>
+            <td style="padding: 0 8px">Классика</td>
+            <td style="padding: 0 8px">28 сен, 03:00</td>
+            <td style="padding: 0 8px; color: #9AA7B2">завтра, 03:00</td>
+            <td style="padding: 0 18px; text-align: right"><button type="button" style="height: 32px; padding: 0 12px; border-radius: 8px; border: 1px solid #3A4752; background: transparent; color: #D4DBE1; font-size: 13px; font-weight: 600">Снять сейчас</button></td>
+          </tr>
+          <tr style="border-bottom: 1px solid #27313A; height: 52px">
+            <td style="padding: 0 18px"><a href="D-Found.dc.html" style="color: #E8EDF1; font-weight: 600">buh_prod_copy</a></td>
+            <td style="padding: 0 8px"><span style="display: inline-flex; align-items: center; gap: 6px; color: #F3CB6A; font-weight: 600"><span style="width: 8px; height: 8px; border-radius: 4px; background: #E3B341"></span>Ждёт решения</span></td>
+            <td style="padding: 0 8px; color: #D4DBE1">MS SQL · <span style="color: #9AA7B2">srv-sql01</span></td>
+            <td style="padding: 0 8px; color: #9AA7B2">без защиты</td>
+            <td style="padding: 0 8px; color: #9AA7B2">—</td>
+            <td style="padding: 0 8px; color: #9AA7B2">—</td>
+            <td style="padding: 0 18px; text-align: right"><a href="D-Bases.dc.html" style="display: inline-flex; align-items: center; height: 32px; padding: 0 12px; border-radius: 8px; background: #2A2347; color: #B9A6FF; font-size: 13px; font-weight: 600">К вопросу</a></td>
+          </tr>
+          <tr style="border-bottom: 1px solid #27313A; height: 52px">
+            <td style="padding: 0 18px"><a href="D-Base.dc.html" style="color: #E8EDF1; font-weight: 600">buh_main</a> <span style="font-size: 11px; font-weight: 700; color: #B9A6FF; margin-left: 6px">ПДн</span></td>
+            <td style="padding: 0 8px"><span style="display: inline-flex; align-items: center; gap: 6px; color: #D4DBE1; font-weight: 600"><span style="width: 8px; height: 8px; border-radius: 4px; background: #E3B341"></span>Идёт копия · 42%</span></td>
+            <td style="padding: 0 8px; color: #D4DBE1">MS SQL · <span style="color: #9AA7B2">srv-sql01</span></td>
+            <td style="padding: 0 8px">Классика</td>
+            <td style="padding: 0 8px">вчера, 03:04</td>
+            <td style="padding: 0 8px; color: #9AA7B2">сейчас</td>
+            <td style="padding: 0 18px; text-align: right"></td>
+          </tr>
+          <tr style="border-bottom: 1px solid #27313A; height: 52px">
+            <td style="padding: 0 18px"><a href="D-Base.dc.html" style="color: #E8EDF1; font-weight: 600">torg_retail</a></td>
+            <td style="padding: 0 8px"><span style="display: inline-flex; align-items: center; gap: 6px; color: #7BDCA3; font-weight: 600"><span style="width: 8px; height: 8px; border-radius: 4px; background: #3DBE7A"></span>Защищена</span></td>
+            <td style="padding: 0 8px; color: #D4DBE1">PostgreSQL · <span style="color: #9AA7B2">srv-pg02</span></td>
+            <td style="padding: 0 8px">Классика</td>
+            <td style="padding: 0 8px">2 ч назад</td>
+            <td style="padding: 0 8px; color: #9AA7B2">завтра, 03:00</td>
+            <td style="padding: 0 18px; text-align: right"><button type="button" style="height: 32px; padding: 0 12px; border-radius: 8px; border: 1px solid #3A4752; background: transparent; color: #D4DBE1; font-size: 13px; font-weight: 600">Снять сейчас</button></td>
+          </tr>
+          <tr style="border-bottom: 1px solid #27313A; height: 52px">
+            <td style="padding: 0 18px; max-width: 240px"><a href="D-Base.dc.html" style="color: #E8EDF1; font-weight: 600; display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis">hrm_holding_moscow_region_2025_main</a></td>
+            <td style="padding: 0 8px"><span style="display: inline-flex; align-items: center; gap: 6px; color: #7BDCA3; font-weight: 600"><span style="width: 8px; height: 8px; border-radius: 4px; background: #3DBE7A"></span>Защищена</span></td>
+            <td style="padding: 0 8px; color: #D4DBE1">Файловая · <span style="color: #9AA7B2">D:\Bases\hrm</span></td>
+            <td style="padding: 0 8px">Простая 7</td>
+            <td style="padding: 0 8px">5 ч назад</td>
+            <td style="padding: 0 8px; color: #9AA7B2">через 19 ч</td>
+            <td style="padding: 0 18px; text-align: right"><button type="button" style="height: 32px; padding: 0 12px; border-radius: 8px; border: 1px solid #3A4752; background: transparent; color: #D4DBE1; font-size: 13px; font-weight: 600">Снять сейчас</button></td>
+          </tr>
+          <tr style="border-bottom: 1px solid #27313A; height: 52px">
+            <td style="padding: 0 18px"><a href="D-Base.dc.html" style="color: #E8EDF1; font-weight: 600">upp_arhiv_2019</a></td>
+            <td style="padding: 0 8px"><span style="display: inline-flex; align-items: center; gap: 6px; color: #B7C2CC; font-weight: 600"><span style="width: 8px; height: 8px; border-radius: 4px; background: #6F7C88"></span>Копия, не трогать</span></td>
+            <td style="padding: 0 8px; color: #D4DBE1">MS SQL · <span style="color: #9AA7B2">srv-sql01</span></td>
+            <td style="padding: 0 8px; color: #9AA7B2">без защиты</td>
+            <td style="padding: 0 8px; color: #9AA7B2">—</td>
+            <td style="padding: 0 8px; color: #9AA7B2">—</td>
+            <td style="padding: 0 18px; text-align: right"></td>
+          </tr>
+          <tr style="height: 52px">
+            <td style="padding: 0 18px"><a href="D-Found.dc.html" style="color: #E8EDF1; font-weight: 600">demo_2023</a></td>
+            <td style="padding: 0 8px"><span style="display: inline-flex; align-items: center; gap: 6px; color: #B7C2CC; font-weight: 600"><span style="width: 8px; height: 8px; border-radius: 4px; background: #6F7C88"></span>Найдена</span></td>
+            <td style="padding: 0 8px; color: #D4DBE1">Файловая · <span style="color: #9AA7B2">D:\Bases\demo_2023</span></td>
+            <td style="padding: 0 8px; color: #9AA7B2">без защиты</td>
+            <td style="padding: 0 8px; color: #9AA7B2">—</td>
+            <td style="padding: 0 8px; color: #9AA7B2">—</td>
+            <td style="padding: 0 18px; text-align: right"><a href="D-Found.dc.html" style="display: inline-flex; align-items: center; height: 32px; padding: 0 12px; border-radius: 8px; background: #16283A; color: #A9D0F7; font-size: 13px; font-weight: 600">Взять под защиту</a></td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+    <div style="font-size: 13px; color: #9AA7B2; padding: 0 2px">Показано 9 из 14 · ещё 5 защищённых без замечаний</div>
+  </main>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1440,"height":960}}'>
+class Component extends DCLogic {
+  renderVals() { return {}; }
+}
+</script>
+</body>
+</html>

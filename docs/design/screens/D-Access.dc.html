@@ -1,0 +1,105 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<title>Учётка бэкапа и настройки способа</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<style>
+body{margin:0;background:#0F1418;color:#E8EDF1;font-family:-apple-system,"SF Pro Text","Segoe UI",Ubuntu,system-ui,sans-serif;-webkit-font-smoothing:antialiased}
+a{color:#7FB8F0;text-decoration:none}a:hover{color:#A9D0F7}
+button,input{font:inherit}button{cursor:pointer}
+input::placeholder{color:#6F7C88}
+code{font-family:ui-monospace,"SF Mono",Menlo,Consolas,monospace}
+</style>
+</helmet>
+<div style="min-height: 1000px; background: #0F1418; display: flex; flex-direction: column; align-items: center; padding: 40px 16px 60px; box-sizing: border-box">
+  <div style="width: 100%; max-width: 820px; display: flex; flex-direction: column; gap: 20px">
+
+    <div style="display: flex; align-items: center; gap: 6px; font-size: 13px; color: #9AA7B2">
+      <a href="D-Bases.dc.html">Базы</a><span>/</span><a href="D-Base.dc.html">zup_2024</a><span>/</span><span>Доступ к СУБД</span>
+    </div>
+
+    <header style="display: flex; flex-direction: column; gap: 6px">
+      <h1 style="margin: 0; font-size: 26px; font-weight: 700">Доступ к SQL Server для zup_2024</h1>
+      <span style="font-size: 15px; color: #B7C2CC">srv-sql01 → zup_2024 · без учётки бэкапа копия не снимется</span>
+    </header>
+
+    <div style="display: flex; gap: 12px; padding: 14px 16px; border-radius: 12px; background: #3A3012; border: 1px solid #5A4A1F">
+      <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="#E3B341" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" style="flex-shrink: 0; margin-top: 1px"><path d="M12 4l9 16H3l9-16z"/><path d="M12 10v4M12 17v.5"/></svg>
+      <span style="font-size: 14px; line-height: 20px; color: #E8EDF1">Последние 3 задачи упали: учётка не задана. Следующая копия по расписанию завтра в 03:00.</span>
+    </div>
+
+    <section style="display: flex; flex-direction: column; border-radius: 14px; background: #1A2128; border: 1px solid #27313A; overflow: hidden">
+      <div style="display: flex; flex-direction: column; gap: 4px; padding: 16px 20px; border-bottom: 1px solid #27313A">
+        <h2 style="margin: 0; font-size: 17px; font-weight: 700">Учётка бэкапа</h2>
+        <span style="font-size: 14px; color: #9AA7B2">Отдельная учётка SQL Server, не та, под которой работает 1С. Пароль хранится зашифрованным и никогда не показывается.</span>
+      </div>
+      <div style="display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; padding: 18px 20px">
+        <label style="display: flex; flex-direction: column; gap: 6px">
+          <span style="font-size: 13px; font-weight: 600; color: #D4DBE1">Логин</span>
+          <input type="text" value="archikon_bk" style="height: 44px; padding: 0 12px; border-radius: 10px; border: 1px solid #3A4752; background: #0F1418; color: #E8EDF1; font-size: 15px">
+        </label>
+        <label style="display: flex; flex-direction: column; gap: 6px">
+          <span style="font-size: 13px; font-weight: 600; color: #D4DBE1">Пароль</span>
+          <input type="password" placeholder="••••••••" style="height: 44px; padding: 0 12px; border-radius: 10px; border: 1px solid #3A4752; background: #0F1418; color: #E8EDF1; font-size: 15px">
+        </label>
+        <div style="grid-column: span 2; display: flex; gap: 12px; padding: 12px 14px; border-radius: 10px; background: #141A20; border: 1px solid #27313A">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="#9AA7B2" stroke-width="2.2" stroke-linecap="round" style="flex-shrink: 0; margin-top: 1px"><circle cx="12" cy="12" r="9"/><path d="M12 11v5M12 7.5v.5"/></svg>
+          <span style="font-size: 13px; line-height: 18px; color: #B7C2CC">Какие права нужны: роль <code>db_backupoperator</code> в базе и <code>VIEW SERVER STATE</code> на сервере. Для восстановления новой базой рядом ещё <code>dbcreator</code>.</span>
+        </div>
+        <div style="grid-column: span 2; display: flex; align-items: center; gap: 12px">
+          <button type="button" style="height: 40px; padding: 0 14px; border-radius: 10px; border: 1px solid #27313A; background: #222B34; color: #E8EDF1; font-weight: 600; font-size: 14px">Проверить подключение</button>
+          <span style="display: inline-flex; align-items: center; gap: 6px; font-size: 13px; color: #7BDCA3"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12.5l4.5 4.5L19 8"/></svg>подключилось · права достаточны</span>
+        </div>
+      </div>
+    </section>
+
+    <section style="display: flex; flex-direction: column; border-radius: 14px; background: #1A2128; border: 1px solid #27313A; overflow: hidden">
+      <div style="display: flex; flex-direction: column; gap: 4px; padding: 16px 20px; border-bottom: 1px solid #27313A">
+        <h2 style="margin: 0; font-size: 17px; font-weight: 700">Куда SQL Server пишет копию</h2>
+        <span style="font-size: 14px; color: #9AA7B2">Если SQL Server на этой же машине, что и Архикон, оставьте пустым: копия пишется напрямую.</span>
+      </div>
+      <div style="display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; padding: 18px 20px">
+        <label style="display: flex; flex-direction: column; gap: 6px">
+          <span style="font-size: 13px; font-weight: 600; color: #D4DBE1">Как каталог видит SQL Server</span>
+          <input type="text" placeholder="E:\Staging" style="height: 44px; padding: 0 12px; border-radius: 10px; border: 1px solid #3A4752; background: #0F1418; color: #E8EDF1; font-size: 15px">
+          <span style="font-size: 13px; color: #9AA7B2">Путь на машине srv-sql01.</span>
+        </label>
+        <label style="display: flex; flex-direction: column; gap: 6px">
+          <span style="font-size: 13px; font-weight: 600; color: #D4DBE1">Как его видит Архикон</span>
+          <input type="text" placeholder="\\srv-sql01\staging" style="height: 44px; padding: 0 12px; border-radius: 10px; border: 1px solid #3A4752; background: #0F1418; color: #E8EDF1; font-size: 15px">
+          <span style="font-size: 13px; color: #9AA7B2">Тот же каталог по сети с srv-1c-01.</span>
+        </label>
+        <label style="grid-column: span 2; display: flex; align-items: center; gap: 10px; font-size: 14px; color: #D4DBE1; cursor: pointer">
+          <input type="checkbox" checked style="width: 18px; height: 18px; accent-color: #4C9EEB; margin: 0">
+          <span>Сжимать копию средствами SQL Server <span style="color: #9AA7B2">· в 3–4 раза меньше, чуть дольше</span></span>
+        </label>
+      </div>
+    </section>
+
+    <section style="display: flex; flex-direction: column; border-radius: 14px; background: #1A2128; border: 1px dashed #3A4752; overflow: hidden; opacity: 0.7">
+      <div style="display: flex; flex-direction: column; gap: 4px; padding: 16px 20px">
+        <h2 style="margin: 0; font-size: 17px; font-weight: 700; color: #9AA7B2">Для PostgreSQL · каталог утилит</h2>
+        <span style="font-size: 14px; color: #9AA7B2">Показывается у баз на PostgreSQL вместо блока выше: путь к pg_dump и pg_restore, например <code>C:\Program Files\PostgreSQL\16\bin</code>.</span>
+      </div>
+    </section>
+
+    <div style="display: flex; align-items: center; gap: 12px; padding: 14px 0">
+      <button type="button" style="height: 48px; padding: 0 22px; border-radius: 12px; border: 0; background: #4C9EEB; color: #06121C; font-weight: 700; font-size: 15px">Сохранить</button>
+      <label style="display: flex; align-items: center; gap: 8px; font-size: 14px; color: #D4DBE1; cursor: pointer"><input type="checkbox" checked style="width: 16px; height: 16px; accent-color: #4C9EEB">и снять копию сразу</label>
+      <a href="D-Base.dc.html" style="margin-left: auto; font-size: 14px; font-weight: 600; color: #9AA7B2">Отмена</a>
+    </div>
+  </div>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1440,"height":1000}}'>
+class Component extends DCLogic {
+  renderVals() { return {}; }
+}
+</script>
+</body>
+</html>

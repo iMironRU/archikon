@@ -1,0 +1,139 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<title>Состояния экранов — загрузка, пусто, ошибка</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<style>
+body{margin:0;background:#0F1418;color:#E8EDF1;font-family:-apple-system,"SF Pro Text","Segoe UI",Ubuntu,system-ui,sans-serif;-webkit-font-smoothing:antialiased}
+a{color:#7FB8F0;text-decoration:none}a:hover{color:#A9D0F7}
+button{font:inherit;cursor:pointer}
+code{font-family:ui-monospace,"SF Mono",Menlo,Consolas,monospace;font-size:12px;color:#9AA7B2}
+</style>
+</helmet>
+<div style="width: 1440px; height: 1100px; box-sizing: border-box; background: #0F1418; padding: 40px 48px; display: flex; flex-direction: column; gap: 24px; overflow: hidden">
+
+  <header style="display: flex; align-items: baseline; gap: 16px">
+    <h1 style="margin: 0; font-size: 28px; font-weight: 700">Состояния экранов</h1>
+    <span style="font-size: 14px; color: #9AA7B2">загрузка · пусто · ничего по фильтру · ошибка сервера · наблюдатель</span>
+  </header>
+
+  <div style="display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 24px">
+
+    <section style="display: flex; flex-direction: column; gap: 10px">
+      <h2 style="margin: 0; font-size: 13px; font-weight: 600; letter-spacing: 0.04em; text-transform: uppercase; color: #9AA7B2">Загрузка Обзора</h2>
+      <div style="display: flex; flex-direction: column; gap: 10px; padding: 16px; border-radius: 16px; background: #141A20; border: 1px solid #27313A">
+        <div style="display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px">
+          <div style="padding: 14px; border-radius: 14px; background: #1A2128; display: flex; flex-direction: column; gap: 8px"><div style="height: 10px; width: 50%; border-radius: 5px; background: #27313A"></div><div style="height: 24px; width: 30%; border-radius: 6px; background: #27313A"></div></div>
+          <div style="padding: 14px; border-radius: 14px; background: #1A2128; display: flex; flex-direction: column; gap: 8px"><div style="height: 10px; width: 50%; border-radius: 5px; background: #27313A"></div><div style="height: 24px; width: 30%; border-radius: 6px; background: #27313A"></div></div>
+        </div>
+        <div style="height: 10px; width: 40%; border-radius: 5px; background: #27313A; margin-top: 6px"></div>
+        <div style="padding: 14px; border-radius: 14px; background: #1A2128; display: flex; flex-direction: column; gap: 8px"><div style="height: 14px; width: 45%; border-radius: 6px; background: #27313A"></div><div style="height: 12px; width: 85%; border-radius: 6px; background: #222B34"></div><div style="height: 12px; width: 60%; border-radius: 6px; background: #222B34"></div></div>
+        <div style="padding: 14px; border-radius: 14px; background: #1A2128; display: flex; flex-direction: column; gap: 8px"><div style="height: 14px; width: 35%; border-radius: 6px; background: #27313A"></div><div style="height: 12px; width: 70%; border-radius: 6px; background: #222B34"></div></div>
+      </div>
+      <code>скелет повторяет раскладку экрана, без спиннера · при обновлении данных скелет не показывается, старое остаётся на месте</code>
+    </section>
+
+    <section style="display: flex; flex-direction: column; gap: 10px">
+      <h2 style="margin: 0; font-size: 13px; font-weight: 600; letter-spacing: 0.04em; text-transform: uppercase; color: #9AA7B2">Базы · сканер выключен</h2>
+      <div style="display: flex; flex-direction: column; align-items: center; gap: 10px; padding: 28px 20px; border-radius: 16px; background: #141A20; border: 1px solid #27313A; text-align: center">
+        <svg width="36" height="36" viewBox="0 0 24 24" fill="none" stroke="#6F7C88" stroke-width="1.8" stroke-linecap="round"><ellipse cx="12" cy="6" rx="8" ry="3"/><path d="M4 6v12c0 1.7 3.6 3 8 3s8-1.3 8-3V6"/><path d="M4 12c0 1.7 3.6 3 8 3s8-1.3 8-3"/></svg>
+        <div style="font-size: 17px; font-weight: 700">Баз пока нет</div>
+        <div style="font-size: 14px; line-height: 20px; color: #B7C2CC">Их находит сканер, а он выключен: в настройках службы не задано, где искать.</div>
+        <div style="display: flex; flex-direction: column; gap: 6px; width: 100%; padding: 12px; border-radius: 10px; background: #1A2128; text-align: left">
+          <code style="color: #D4DBE1">ARCHIKON_SCAN_SRVINFO=1</code>
+          <code style="color: #D4DBE1">ARCHIKON_SCAN_DIRS="D:\Bases"</code>
+        </div>
+        <span style="font-size: 13px; color: #9AA7B2">Задайте переменные и перезапустите службу. Первый проход займёт до минуты.</span>
+        <a href="D-Settings.dc.html" style="font-size: 14px; font-weight: 600">Где искать базы · в настройках</a>
+      </div>
+      <code>если сканер включён, но ничего не нашёл: тот же экран, текст «проверено 4 мин назад, в указанных местах баз нет» и что проверить</code>
+    </section>
+
+    <section style="display: flex; flex-direction: column; gap: 10px">
+      <h2 style="margin: 0; font-size: 13px; font-weight: 600; letter-spacing: 0.04em; text-transform: uppercase; color: #9AA7B2">Ничего по фильтру</h2>
+      <div style="display: flex; flex-direction: column; gap: 10px; padding: 16px; border-radius: 16px; background: #141A20; border: 1px solid #27313A">
+        <div style="display: flex; gap: 8px">
+          <span style="height: 36px; padding: 0 14px; display: flex; align-items: center; border-radius: 999px; border: 1px solid #4C9EEB; background: #16283A; color: #A9D0F7; font-size: 13px; font-weight: 600">Проблемные</span>
+          <span style="height: 36px; padding: 0 14px; display: flex; align-items: center; border-radius: 999px; border: 1px solid #4C9EEB; background: #16283A; color: #A9D0F7; font-size: 13px; font-weight: 600">PostgreSQL</span>
+        </div>
+        <div style="display: flex; flex-direction: column; align-items: center; gap: 8px; padding: 22px 16px; text-align: center">
+          <div style="font-size: 16px; font-weight: 700">Проблемных баз на PostgreSQL нет</div>
+          <div style="font-size: 14px; color: #9AA7B2">Это хорошо. Всего баз 14, проблемных 3, на PostgreSQL 1.</div>
+          <button type="button" style="height: 40px; padding: 0 14px; border-radius: 10px; border: 1px solid #27313A; background: #222B34; color: #E8EDF1; font-weight: 600; font-size: 14px">Сбросить фильтры</button>
+        </div>
+      </div>
+      <code>пустой результат фильтра — не тревога: нейтральный тон, цифры по каждому фильтру, кнопка сброса</code>
+    </section>
+
+    <section style="display: flex; flex-direction: column; gap: 10px">
+      <h2 style="margin: 0; font-size: 13px; font-weight: 600; letter-spacing: 0.04em; text-transform: uppercase; color: #9AA7B2">Сервер перестал отвечать</h2>
+      <div style="display: flex; flex-direction: column; gap: 10px; padding: 16px; border-radius: 16px; background: #141A20; border: 1px solid #27313A; position: relative">
+        <div style="display: flex; align-items: center; gap: 10px; padding: 10px 12px; border-radius: 12px; background: #3A1F1F; border: 1px solid #5C2A28">
+          <span style="width: 8px; height: 8px; border-radius: 4px; background: #F0564E; flex-shrink: 0"></span>
+          <span style="font-size: 13px; line-height: 18px; color: #E8EDF1; flex: 1">Связь с сервером потеряна 40 с назад. Показаны данные на 02:14.</span>
+          <button type="button" style="height: 32px; padding: 0 10px; border-radius: 8px; border: 0; background: #F0564E; color: #1A0706; font-size: 13px; font-weight: 700">Повторить</button>
+        </div>
+        <div style="padding: 14px; border-radius: 14px; background: #1A2128; opacity: 0.6; display: flex; flex-direction: column; gap: 6px">
+          <div style="display: flex; align-items: center; gap: 8px"><span style="width: 10px; height: 10px; border-radius: 5px; background: #F0564E"></span><span style="font-size: 15px; font-weight: 700">buh_prod</span><span style="margin-left: auto; font-size: 12px; color: #FF8A82">Пропала</span></div>
+          <div style="font-size: 13px; color: #9AA7B2">последняя проверенная копия 03:02</div>
+        </div>
+        <div style="padding: 14px; border-radius: 14px; background: #1A2128; opacity: 0.6; display: flex; flex-direction: column; gap: 6px">
+          <div style="display: flex; align-items: center; gap: 8px"><span style="width: 10px; height: 10px; border-radius: 5px; background: #E3B341"></span><span style="font-size: 15px; font-weight: 700">zup_2024</span></div>
+          <div style="font-size: 13px; color: #9AA7B2">нет учётки</div>
+        </div>
+      </div>
+      <code>данные не стираются, а тускнеют с отметкой времени · кнопки действий выключены до восстановления связи · введённое в формы сохраняется</code>
+    </section>
+
+    <section style="display: flex; flex-direction: column; gap: 10px">
+      <h2 style="margin: 0; font-size: 13px; font-weight: 600; letter-spacing: 0.04em; text-transform: uppercase; color: #9AA7B2">Ошибка действия</h2>
+      <div style="display: flex; flex-direction: column; gap: 10px; padding: 16px; border-radius: 16px; background: #141A20; border: 1px solid #27313A">
+        <div style="display: flex; gap: 10px; padding: 12px 14px; border-radius: 12px; background: #241B1C; border: 1px solid #5C2A28">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="#FF8A82" stroke-width="2.2" stroke-linecap="round" style="flex-shrink: 0; margin-top: 1px"><circle cx="12" cy="12" r="9"/><path d="M12 7v6M12 16.5v.5"/></svg>
+          <div style="display: flex; flex-direction: column; gap: 4px">
+            <span style="font-size: 14px; font-weight: 700">Версия политики не сохранена</span>
+            <span style="font-size: 13px; line-height: 18px; color: #D4DBE1">Способ «Копия MS SQL» не подходит файловым базам: hrm_holding, demo_2023, ut_sklad_tver. Переведите их на другую политику или выберите «Снимок диска».</span>
+          </div>
+        </div>
+        <div style="display: flex; align-items: center; gap: 10px; padding: 12px 14px; border-radius: 12px; background: #222B34; border: 1px solid #27313A; box-shadow: 0 8px 24px rgba(0,0,0,0.4)">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="#FF8A82" stroke-width="2.2" stroke-linecap="round"><circle cx="12" cy="12" r="9"/><path d="M12 7v6M12 16.5v.5"/></svg>
+          <span style="font-size: 14px; flex: 1">Копия не поставлена в очередь: база пропала</span>
+          <a href="States.dc.html" style="font-size: 13px; font-weight: 600">К базе</a>
+        </div>
+      </div>
+      <code>ошибка формы — у формы, с именами баз из ответа сервера · ошибка действия из списка — тостом со ссылкой · никаких системных alert()</code>
+    </section>
+
+    <section style="display: flex; flex-direction: column; gap: 10px">
+      <h2 style="margin: 0; font-size: 13px; font-weight: 600; letter-spacing: 0.04em; text-transform: uppercase; color: #9AA7B2">Наблюдатель · только чтение</h2>
+      <div style="display: flex; flex-direction: column; gap: 10px; padding: 16px; border-radius: 16px; background: #141A20; border: 1px solid #27313A">
+        <div style="display: flex; align-items: center; gap: 8px; font-size: 12px; color: #9AA7B2">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M2 12s3.5-6 10-6 10 6 10 6-3.5 6-10 6S2 12 2 12z"/><circle cx="12" cy="12" r="3"/></svg>
+          <span>srv-1c-01 · наблюдатель · только просмотр</span>
+        </div>
+        <div style="padding: 14px; border-radius: 14px; background: #241B1C; border: 1px solid #5C2A28; display: flex; flex-direction: column; gap: 8px">
+          <div style="display: flex; align-items: center; gap: 8px"><span style="width: 10px; height: 10px; border-radius: 5px; background: #F0564E"></span><span style="font-size: 15px; font-weight: 700">buh_prod</span><span style="margin-left: auto; font-size: 12px; color: #FF8A82">Пропала</span></div>
+          <div style="font-size: 13px; line-height: 18px; color: #D4DBE1">Последняя проверенная копия — 03:02 (1,8 ГБ).</div>
+          <div style="font-size: 13px; color: #9AA7B2; display: flex; align-items: center; gap: 6px">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg>
+            Восстановить может оператор. Дежурный: ivanov, +7 ···
+          </div>
+        </div>
+      </div>
+      <code>кнопки действий не рисуются, а не выключаются · вместо них, кто может действовать · токены в настройках наблюдателю не показываются</code>
+    </section>
+  </div>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1440,"height":1100}}'>
+class Component extends DCLogic {
+  renderVals() { return {}; }
+}
+</script>
+</body>
+</html>
