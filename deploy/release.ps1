@@ -57,7 +57,8 @@ $tag = "v$Version"
 Push-Location $root
 try {
   if (git status --porcelain) { throw "В рабочем каталоге есть незакоммиченное — релиз собирается из чистого дерева" }
-  $prev = git describe --tags --abbrev=0 2>$null
+  # Прошлый релиз — последний тег v*; первого релиза тегов ещё нет.
+  $prev = git tag --list "v*" --sort=-v:refname | Select-Object -First 1
   git tag -a $tag -m "Архикон $Version"
   git push origin $tag
   $range = if ($prev) { "$prev..$tag" } else { $tag }
