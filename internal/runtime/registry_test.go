@@ -105,15 +105,15 @@ func TestRegistryCachesPlugin(t *testing.T) {
 
 func TestRegistryUnknownCases(t *testing.T) {
 	db := openDB(t)
-	addDestination(t, db, "dst-sftp", "sftp", `{"host":"backup-srv"}`)
+	addDestination(t, db, "dst-webdav", "webdav", `{"url":"https://dav.example.ru"}`)
 	reg := NewRegistry(db, stubSecrets{})
 	ctx := context.Background()
 
 	if _, _, err := reg.For(ctx, "dst-нет"); !errors.Is(err, ErrDestinationMissing) {
 		t.Fatalf("получено %v, ожидался ErrDestinationMissing", err)
 	}
-	// Тип известен модели, но реализации ещё нет — отказ внятный, не паника.
-	if _, _, err := reg.For(ctx, "dst-sftp"); !errors.Is(err, ErrUnknownPlugin) {
+	// Тип без реализации (плагина такого вида нет) — отказ внятный, не паника.
+	if _, _, err := reg.For(ctx, "dst-webdav"); !errors.Is(err, ErrUnknownPlugin) {
 		t.Fatalf("получено %v, ожидался ErrUnknownPlugin", err)
 	}
 }

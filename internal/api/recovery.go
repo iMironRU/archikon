@@ -105,6 +105,14 @@ func (s *Server) handleBootstrap(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// SFTP без ключа сервера — доверие при первом подключении и здесь: на
+	// чистом инстансе сохранённого ключа нет (v1.20). Отпечаток — в ответе.
+	endpoint, hostKey, err := runtime.PinHostKey(r.Context(), body.PluginType, body.Endpoint)
+	if err != nil {
+		writeError(w, http.StatusBadGateway, err.Error())
+		return
+	}
+	body.Endpoint = endpoint
 	storage, err := runtime.BuildStorage(body.PluginType, body.Endpoint)
 	if err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
@@ -121,7 +129,7 @@ func (s *Server) handleBootstrap(w http.ResponseWriter, r *http.Request) {
 	s.Instance.SetRecovery(storage, body.Credentials)
 	s.logf("DR-bootstrap: назначение %s, найдено самобэкапов %d", body.PluginType, len(backups))
 
-	writeJSON(w, http.StatusOK, map[string]any{"backups": backups})
+	writeJSON(w, http.StatusOK, map[string]any{"backups": backups, "host_key": hostKey})
 }
 
 // handleRecoveryRestore — расшифровывает выбранный самобэкап в отдельный файл.

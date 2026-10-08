@@ -61,7 +61,7 @@ function selfBackupTab(d) {
 
   const dst = destOf(st.destination_id);
   const info = st.destination_id ? kv(
-    ["Куда", dst ? `${dst.plugin_type === "local" ? "Папка" : "S3"} · ${dst.name}` : st.destination_id],
+    ["Куда", dst ? `${storageKind(dst.plugin_type)} · ${dst.name}` : st.destination_id],
     ["Период", `раз в ${fmtEvery(st.every)} · и сразу после смены passphrase`],
     ["Последний", st.last_at
       ? `${fmtShort(st.last_at)}${st.stored?.[0]?.size_bytes ? ` · ${fmtBytes(st.stored[0].size_bytes)}` : ""} · успешно`
@@ -96,7 +96,7 @@ function selfBackupTab(d) {
 function selfBackupForm(st, destinations) {
   const dest = el("select", {},
     el("option", { value: "" }, "— выключен —"),
-    ...destinations.map((x) => el("option", { value: x.id, selected: x.id === st.destination_id }, `${x.name} (${x.plugin_type === "local" ? "папка" : "S3"})`)));
+    ...destinations.map((x) => el("option", { value: x.id, selected: x.id === st.destination_id }, `${x.name} (${storageKind(x.plugin_type)})`)));
   const periods = [["1h", "каждый час"], ["6h", "каждые 6 часов"], ["12h", "каждые 12 часов"], ["24h", "раз в сутки"]];
   const every = el("select", {}, ...periods.map(([v, t]) => el("option", { value: v, selected: v === (periods.some(([p]) => p === st.every) ? st.every : "24h") }, t)));
   const err = el("div", { className: "err" });

@@ -300,7 +300,8 @@ function spaceLine(dst) {
   const pct = Math.round((used * 100) / sp.total_bytes);
   const freePct = 100 - pct;
   const tone = freePct < 10 ? "danger" : freePct < 20 ? "warn" : "ok";
-  const text = dst.plugin_type === "local"
+  // Папка и SFTP знают место на диске; у квоты — «занято из».
+  const text = (dst.plugin_type === "local" || dst.plugin_type === "sftp") && !dst.endpoint?.quota_bytes
     ? `свободно ${fmtBytes(sp.free_bytes)}`
     : `${fmtBytes(used)} из ${fmtBytes(sp.total_bytes)}`;
   return { text: text + speed, pct, tone };
@@ -312,7 +313,7 @@ function storagePanel(destinations, sb) {
     const line = spaceLine(dst);
     rows.push(el("a", { className: "store-row", href: "#/storage" },
       el("div", { className: "store-line" },
-        icon(dst.plugin_type === "local" ? "folder" : "cloud", 16, "muted"),
+        icon(storageIcon(dst.plugin_type), 16, "muted"),
         el("span", { className: "store-name" }, dst.name),
         el("span", { className: `store-right ${line.tone === "danger" ? "danger" : ""}`.trim() }, line.text)),
       line.pct != null ? progressBar(line.pct, line.tone) : ""));

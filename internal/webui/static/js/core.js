@@ -363,9 +363,25 @@ function pointState(p) {
 
 // keepKind — тип точки по флагам хранения: месячная важнее недельной.
 const keepKind = (p) => (p.keep?.monthly ? "месячная" : p.keep?.weekly ? "недельная" : p.keep?.daily ? "дневная" : "");
-// whereStored — хранилище точки коротко: «S3 backups-1c», «папка Архив».
-const whereStored = (p) => (p.destination_name
-  ? `${p.plugin_type === "local" ? "папка" : "S3"} ${p.destination_name}` : p.plugin_type === "local" ? "папка" : "S3");
+// Виды хранилищ (v1.20) — название для людей и значок.
+const STORAGE_KINDS = { local: "Папка", s3: "S3", sftp: "SFTP", ftp: "FTP", yandex_disk: "Яндекс Диск" };
+const storageKind = (t) => STORAGE_KINDS[t] || t;
+const storageIcon = (t) => (t === "local" ? "folder" : "cloud");
+// storageWhere — где лежит хранилище, по его описанию: путь, сервер, бакет.
+function storageWhere(x) {
+  const ep = x.endpoint || {};
+  const hostPort = (def) => (ep.host ? `${ep.host}${ep.port && ep.port !== def ? ":" + ep.port : ""}` : "");
+  switch (x.plugin_type) {
+    case "local": return `Папка · ${ep.path || ""}`;
+    case "s3": return ["S3", ep.endpoint && ep.endpoint.replace(/^https?:\/\//, ""), ep.bucket && `бакет ${ep.bucket}${ep.prefix ? "/" + ep.prefix : ""}`, ep.region].filter(Boolean).join(" · ");
+    case "sftp": return ["SFTP", hostPort(22), ep.path].filter(Boolean).join(" · ");
+    case "ftp": return [ep.tls ? "FTPS" : "FTP", hostPort(ep.tls === "implicit" ? 990 : 21), ep.path].filter(Boolean).join(" · ");
+    case "yandex_disk": return ["Яндекс Диск", ep.path || "disk:/Archikon"].join(" · ");
+  }
+  return storageKind(x.plugin_type);
+}
+// whereStored — хранилище точки коротко: «S3 backups-1c», «SFTP Архив».
+const whereStored = (p) => [storageKind(p.plugin_type), p.destination_name].filter(Boolean).join(" ");
 
 // ── Расписание и хранение словами ─────────────────────────────────────────
 

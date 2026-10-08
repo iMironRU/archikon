@@ -458,6 +458,7 @@ body.shell[data-route="base"] main:has(.has-sticky) { padding-bottom: calc(100px
 .chips.wrap { flex-wrap: wrap; margin: 0; padding: 0; overflow: visible; }
 .gfs-custom { display: flex; flex-wrap: wrap; gap: 10px 16px; }
 .num-input, .inline-field .num-input { width: 84px; }
+.mono-input { font-family: var(--font-mono); font-size: 13px; }
 .num-input.wide, .inline-row .num-input.wide { width: 200px; }
 
 .rcards { display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; }

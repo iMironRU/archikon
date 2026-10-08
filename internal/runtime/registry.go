@@ -19,8 +19,11 @@ import (
 	"github.com/archikon/archikon/internal/methods/mssql"
 	"github.com/archikon/archikon/internal/methods/pgdump"
 	"github.com/archikon/archikon/internal/methods/vss"
+	"github.com/archikon/archikon/internal/plugins/ftp"
 	"github.com/archikon/archikon/internal/plugins/local"
 	"github.com/archikon/archikon/internal/plugins/s3"
+	"github.com/archikon/archikon/internal/plugins/sftp"
+	"github.com/archikon/archikon/internal/plugins/yadisk"
 	"github.com/archikon/archikon/internal/throttle"
 	"github.com/archikon/archikon/pkg/sdk"
 )
@@ -60,6 +63,9 @@ func NewRegistry(db *sql.DB, secrets Secrets) *Registry {
 	}
 	r.factories[sdk.StorageLocal] = newLocalStorage
 	r.factories[sdk.StorageS3] = newS3Storage
+	r.factories[sdk.StorageSFTP] = newSFTPStorage
+	r.factories[sdk.StorageFTP] = newFTPStorage
+	r.factories[sdk.StorageYandexDisk] = newYandexDiskStorage
 	return r
 }
 
@@ -80,6 +86,12 @@ func BuildStorage(pluginType string, endpoint json.RawMessage) (sdk.StoragePlugi
 		return newLocalStorage(endpoint)
 	case sdk.StorageS3:
 		return newS3Storage(endpoint)
+	case sdk.StorageSFTP:
+		return newSFTPStorage(endpoint)
+	case sdk.StorageFTP:
+		return newFTPStorage(endpoint)
+	case sdk.StorageYandexDisk:
+		return newYandexDiskStorage(endpoint)
 	default:
 		return nil, fmt.Errorf("%w: %s", ErrUnknownPlugin, pluginType)
 	}
@@ -284,4 +296,68 @@ func methodFor(engine, methodClass, platform, stateDir string) (sdk.MethodStrate
 
 func newS3Storage(endpoint json.RawMessage) (sdk.StoragePlugin, error) {
 	return s3.New(endpoint)
+}
+
+func newSFTPStorage(endpoint json.RawMessage) (sdk.StoragePlugin, error) {
+	return sftp.New(endpoint)
+}
+
+func newFTPStorage(endpoint json.RawMessage) (sdk.StoragePlugin, error) {
+	return ftp.New(endpoint)
+}
+
+func newYandexDiskStorage(endpoint json.RawMessage) (sdk.StoragePlugin, error) {
+	return yadisk.New(endpoint)
+}
+
+// ValidateEndpoint проверяет описание назначения без побочных эффектов: при
+// создании хранилища кривой адрес, путь или схема — отказ сразу, а не первой
+// ночной копией (v1.20). Папку не создаём — только проверяем, что путь задан.
+func ValidateEndpoint(pluginType string, endpoint json.RawMessage) error {
+	if pluginType == sdk.StorageLocal {
+		var cfg struct {
+			Path string `json:"path"`
+		}
+		if err := json.Unmarshal(endpoint, &cfg); err != nil {
+			return fmt.Errorf("разобрать подключение папки: %w", err)
+		}
+		if strings.TrimSpace(cfg.Path) == "" {
+			return errors.New("для назначения-папки не задан путь")
+		}
+		return nil
+	}
+	_, err := BuildStorage(pluginType, endpoint)
+	return err
+}
+
+// PinHostKey — «доверие при первом подключении» для SFTP (design-doc v1.20):
+// ключ сервера не задан — узнаём его отпечаток сейчас и вписываем в описание,
+// дальше каждое подключение сверяет ключ с ним. Отпечаток отдаётся оператору:
+// сверить с администратором сервера. Для прочих типов описание не меняется.
+func PinHostKey(ctx context.Context, pluginType string, endpoint json.RawMessage) (json.RawMessage, string, error) {
+	if pluginType != sdk.StorageSFTP {
+		return endpoint, "", nil
+	}
+	var cfg map[string]any
+	if err := json.Unmarshal(endpoint, &cfg); err != nil {
+		return nil, "", fmt.Errorf("разобрать подключение SFTP: %w", err)
+	}
+	if key, _ := cfg["host_key"].(string); key != "" {
+		return endpoint, key, nil
+	}
+	host, _ := cfg["host"].(string)
+	port := 0
+	if p, ok := cfg["port"].(float64); ok {
+		port = int(p)
+	}
+	fingerprint, err := sftp.FetchHostKey(ctx, host, port)
+	if err != nil {
+		return nil, "", fmt.Errorf("узнать ключ SFTP-сервера %s: %w", host, err)
+	}
+	cfg["host_key"] = fingerprint
+	pinned, err := json.Marshal(cfg)
+	if err != nil {
+		return nil, "", err
+	}
+	return pinned, fingerprint, nil
 }

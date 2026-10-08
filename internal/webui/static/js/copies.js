@@ -59,7 +59,7 @@ function copiesToolbar(d, fill) {
       onclick: () => { CopyFilters.dest = key; drawChips(); fill(); },
     }, label);
     chips.replaceChildren(chip("Все хранилища", ""),
-      ...used.map((x) => chip(`${x.plugin_type === "local" ? "Папка" : "S3"} ${x.name}`, x.id)));
+      ...used.map((x) => chip(`${storageKind(x.plugin_type)} ${x.name}`, x.id)));
   };
   drawChips();
 

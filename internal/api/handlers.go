@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -14,6 +15,7 @@ import (
 	"github.com/archikon/archikon/internal/core"
 	"github.com/archikon/archikon/internal/crypto"
 	"github.com/archikon/archikon/internal/intent"
+	"github.com/archikon/archikon/internal/runtime"
 	"github.com/archikon/archikon/internal/scan"
 	"github.com/archikon/archikon/internal/throttle"
 	"github.com/archikon/archikon/pkg/sdk"
@@ -356,6 +358,24 @@ func (s *Server) handleCreateDestination(w http.ResponseWriter, r *http.Request)
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
+	body.Name = strings.TrimSpace(body.Name)
+	if body.Name == "" {
+		writeError(w, http.StatusBadRequest, "назовите хранилище — по имени его узнают в политиках")
+		return
+	}
+	// Описание проверяется сразу, а не первой ночной копией (v1.20).
+	if err := runtime.ValidateEndpoint(body.PluginType, body.Endpoint); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	// SFTP: ключ сервера запоминается при создании (доверие при первом
+	// подключении) — дальше подмена сервера будет отказом, а не утечкой.
+	endpoint, hostKey, err := runtime.PinHostKey(r.Context(), body.PluginType, body.Endpoint)
+	if err != nil {
+		writeError(w, http.StatusBadGateway, err.Error())
+		return
+	}
+	body.Endpoint = endpoint
 
 	id := uuid.NewString()
 	if err := s.recordIntent(r, intent.EntityDestination, id, intent.ActionCreate, intent.Destination{
@@ -381,7 +401,11 @@ func (s *Server) handleCreateDestination(w http.ResponseWriter, r *http.Request)
 	}
 
 	s.Registry.Invalidate(id)
-	writeJSON(w, http.StatusCreated, map[string]string{"id": id})
+	out := map[string]string{"id": id}
+	if hostKey != "" {
+		out["host_key"] = hostKey
+	}
+	writeJSON(w, http.StatusCreated, out)
 }
 
 // handleCatalog отдаёт витрину: что можно восстановить прямо сейчас (§10.1).

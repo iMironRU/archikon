@@ -36,8 +36,7 @@ async function renderPolicies(tab = "policies", { soft = false } = {}) {
     if (tab === "policies") {
       actions.push(button("Новая политика", { kind: "primary", size: "md", onclick: () => openPanel({ tab, kind: "policy", id: null }) }));
     } else {
-      actions.push(button("Папка", { size: "md", onclick: () => openPanel({ tab, kind: "folder" }) }));
-      actions.push(button("Хранилище S3", { kind: "primary", size: "md", onclick: () => openPanel({ tab, kind: "s3" }) }));
+      actions.push(button("Добавить хранилище", { kind: "primary", size: "md", onclick: () => openPanel({ tab, kind: "new" }) }));
     }
   }
 
@@ -71,8 +70,12 @@ function policyPanel(p, d) {
     case "policy": return policyEditor(d.policies.find((x) => x.id === p.id && x.active) || null, d);
     case "versions": return policyVersions(p.id, d);
     case "throttle": return throttleEditor(d.destinations.find((x) => x.id === p.id), d);
+    case "new": return storageChooser();
     case "folder": return folderEditor();
     case "s3": return s3Editor();
+    case "sftp": return sftpEditor();
+    case "ftp": return ftpEditor();
+    case "yadisk": return yadiskEditor();
     case "rename": return renameEditor(d.destinations.find((x) => x.id === p.id));
   }
   return null;
@@ -320,7 +323,7 @@ function policyEditor(current, d) {
   let dest = current?.destinations?.[0] || d.destinations[0]?.id || "";
   const dests = d.destinations.length
     ? el("div", { className: "rcards" }, ...d.destinations.map((x) =>
-        radioCard("dest", x.id, x.id === dest, `${x.plugin_type === "local" ? "Папка" : "S3"} · ${x.name}`, spaceLine(x).text, () => { dest = x.id; })))
+        radioCard("dest", x.id, x.id === dest, `${storageKind(x.plugin_type)} · ${x.name}`, spaceLine(x).text, () => { dest = x.id; })))
     : el("div", { className: "warn-note" }, "Хранилищ нет — копиям некуда ложиться. Заведите папку или S3 на вкладке «Хранилища».");
 
   const err = el("div", { className: "err" });
@@ -412,10 +415,8 @@ function storageCards(d) {
   return d.destinations.map((x) => {
     const sp = x.space;
     const state = !sp ? ["не проверялось", "neutral"] : sp.error ? ["нет доступа", "danger"] : ["доступно", "ok"];
-    const ep = x.endpoint || {};
-    const where = x.plugin_type === "local"
-      ? `Папка · ${ep.path || ""}`
-      : ["S3", ep.endpoint && ep.endpoint.replace(/^https?:\/\//, ""), ep.bucket && `бакет ${ep.bucket}${ep.prefix ? "/" + ep.prefix : ""}`, ep.region].filter(Boolean).join(" · ");
+    const where = storageWhere(x);
+    const diskLike = (x.plugin_type === "local" || x.plugin_type === "sftp") && !x.endpoint?.quota_bytes;
     const writers = d.policies.filter((p) => p.active && (p.destinations || []).includes(x.id)).map((p) => p.name);
     if (sbDest === x.id) writers.push("самобэкап");
     const pts = d.points.filter((p) => p.destination_id === x.id && p.artifact_state === "ALIVE").length;
@@ -428,8 +429,8 @@ function storageCards(d) {
       const line = spaceLine(x);
       return el("div", { className: "usage" },
         el("div", { className: "usage-line" },
-          el("span", {}, x.plugin_type === "local" ? "Занято на диске" : "Занято"),
-          el("span", {}, x.plugin_type === "local"
+          el("span", {}, diskLike ? "Занято на диске" : "Занято"),
+          el("span", {}, diskLike
             ? `${fmtBytes(used)} · свободно ${fmtBytes(sp.free_bytes)} из ${fmtBytes(sp.total_bytes)}`
             : `${fmtBytes(used)} из ${fmtBytes(sp.total_bytes)} квоты`)),
         progressBar(line.pct, line.tone));
@@ -456,7 +457,7 @@ function storageCards(d) {
     const open = PolicyUI.panel?.kind === "throttle" && PolicyUI.panel.id === x.id;
     return el("article", { className: `pcard${open ? " on" : ""}` },
       el("div", { className: "pcard-head" },
-        icon(x.plugin_type === "local" ? "folder" : "cloud", 18, "muted"),
+        icon(storageIcon(x.plugin_type), 18, "muted"),
         el("span", { className: "pcard-title" }, x.name), statusText(state[0], state[1])),
       brokenText(x.name) ? el("div", { className: "warn-note" }, "Имя испорчено кодировкой при создании — переименуйте хранилище.") : "",
       el("div", { className: "pcard-line mono-ish" }, where),
@@ -622,6 +623,16 @@ async function createDestination(body, err, btn) {
     try { checked = await api(`/destinations/${res.id}/check`, { method: "POST" }); } catch { /* проверим позже */ }
     toast(checked?.ok ? "Хранилище заведено, доступ есть" : "Хранилище заведено, но доступа нет — проверьте настройки");
     closePanel();
+    // SFTP: ключ сервера запомнен при создании (v1.20) — отпечаток надо
+    // сверить с администратором сервера, иначе доверие было слепым.
+    if (res.host_key) {
+      openDialog(el("div", { className: "dialog-body" },
+        el("div", { className: "dialog-title" }, "Ключ SFTP-сервера запомнен"),
+        el("div", { className: "dialog-text" }, "Сверьте отпечаток с администратором сервера. Если сервер подменят, Архикон откажется к нему подключаться."),
+        el("code", { className: "token-value" }, res.host_key),
+        el("div", { className: "dialog-actions" }, button("Понятно", { kind: "primary", onclick: () => document.querySelector(".overlay")?.remove() }))),
+        { label: "Ключ SFTP-сервера" });
+    }
   } catch (e) {
     err.textContent = e.message;
     btn.disabled = false;
@@ -643,6 +654,151 @@ function folderEditor() {
     field("Имя", name), field("Путь", path),
     field("Ограничение скорости", el("div", { className: "inline-row" }, throttle, el("span", { className: "muted" }, "Мбит/с"))),
     el("div", { className: "warn-note" }, "Папка на том же диске, что и базы, от отказа диска не спасёт — лучше другой диск или шара."),
+    err,
+    el("div", { className: "side-actions" }, save, button("Отмена", { kind: "ghost-plain", onclick: closePanel })),
+  );
+}
+
+// storageChooser — какое хранилище добавить (v1.20).
+function storageChooser() {
+  const choice = (kind, iconName, title, text) => el("button", { type: "button", className: "choice-card", onclick: () => openPanel({ tab: "storage", kind }) },
+    el("span", { className: "gate-mark small" }, icon(iconName, 22)),
+    el("span", { className: "choice-card-body" }, el("span", { className: "choice-card-title" }, title), el("span", { className: "choice-card-text" }, text)),
+    icon("chevronRight", 18, "muted"));
+  return el("section", { className: "side-panel" },
+    panelTitle("Добавить хранилище", "Куда класть копии. Лучше — не на тот же диск и не на тот же сервер, что и базы."),
+    el("div", { className: "choice-cards" },
+      choice("folder", "folder", "Папка", "Другой диск этой машины или сетевая папка (шара)."),
+      choice("s3", "cloud", "S3", "Бакет в S3: Яндекс Object Storage, MinIO, Garage, AWS."),
+      choice("sftp", "cloud", "SFTP", "Каталог на сервере по SSH: логин и пароль или ключ."),
+      choice("ftp", "cloud", "FTP", "Каталог на FTP-сервере, лучше с шифрованием (FTPS)."),
+      choice("yadisk", "cloud", "Яндекс Диск", "Папка на Диске, доступ по OAuth-токену.")),
+    el("div", { className: "side-actions" }, button("Отмена", { kind: "ghost-plain", onclick: closePanel })));
+}
+
+// optionalQuota — «Квота, ГБ»: если у хранилища есть свой предел, pre-flight
+// считает место от него.
+function quotaInput() {
+  return el("input", { type: "number", min: "0", placeholder: "ГБ, если есть предел", className: "num-input wide" });
+}
+const quotaBytes = (input) => (Number(input.value) > 0 ? Math.round(Number(input.value) * 1024 ** 3) : 0);
+
+// sftpEditor — каталог на SFTP-сервере (v1.20). Ключ сервера: пусто —
+// Архикон запомнит его при создании и покажет отпечаток сверить.
+function sftpEditor() {
+  const name = el("input", { type: "text", value: "SFTP" });
+  const host = el("input", { type: "text", placeholder: "backup.example.ru" });
+  const port = el("input", { type: "number", min: "1", max: "65535", value: "22", className: "num-input" });
+  const path = el("input", { type: "text", value: "/backups/archikon" });
+  const user = el("input", { type: "text", autocomplete: "off" });
+  const password = el("input", { type: "password", autocomplete: "new-password", placeholder: "пусто — входить ключом" });
+  const key = el("textarea", { placeholder: "-----BEGIN OPENSSH PRIVATE KEY-----", rows: 4, className: "mono-input" });
+  const passphrase = el("input", { type: "password", autocomplete: "new-password", placeholder: "если ключ под фразой" });
+  const hostKey = el("input", { type: "text", placeholder: "SHA256:… — пусто: запомнить при создании", className: "mono-input" });
+  const quota = quotaInput();
+  const throttle = throttleInput();
+  const err = el("div", { className: "err" });
+  const save = button("Создать и проверить", { kind: "primary", onclick: () => {
+    err.textContent = "";
+    if (!host.value.trim() || !path.value.trim() || !user.value.trim()) { err.textContent = "Нужны сервер, каталог и пользователь."; return; }
+    if (!password.value && !key.value.trim()) { err.textContent = "Нужен пароль или закрытый ключ."; return; }
+    const endpoint = { host: host.value.trim(), port: Number(port.value) || 22, path: path.value.trim() };
+    if (hostKey.value.trim()) endpoint.host_key = hostKey.value.trim();
+    if (quotaBytes(quota)) endpoint.quota_bytes = quotaBytes(quota);
+    const credentials = { user: user.value.trim() };
+    if (password.value) credentials.password = password.value;
+    if (key.value.trim()) credentials.private_key = key.value.trim();
+    if (passphrase.value) credentials.passphrase = passphrase.value;
+    createDestination({ name: name.value.trim(), plugin_type: "sftp", endpoint, credentials, throttle_bps: mbpsToBps(throttle.value) }, err, save);
+  } });
+  return el("section", { className: "side-panel" },
+    panelTitle("Новое хранилище: SFTP", "Пароль и ключ уходят в секреты под мастер-ключ и обратно не показываются."),
+    el("div", { className: "two" }, field("Имя", name), field("Сервер", host)),
+    el("div", { className: "two" }, field("Порт", port), field("Каталог на сервере", path)),
+    field("Пользователь", user),
+    field("Пароль", password),
+    field("Закрытый ключ (вместо пароля или вместе с ним)", key, passphrase),
+    field("Отпечаток ключа сервера", hostKey,
+      el("div", { className: "hint" }, "Пусто — Архикон запомнит ключ сервера при первом подключении и покажет отпечаток: сверьте его с администратором.")),
+    el("div", { className: "two" }, field("Квота, ГБ", quota), field("Ограничение скорости", el("div", { className: "inline-row" }, throttle, el("span", { className: "muted" }, "Мбит/с")))),
+    err,
+    el("div", { className: "side-actions" }, save, button("Отмена", { kind: "ghost-plain", onclick: closePanel })),
+  );
+}
+
+// ftpEditor — каталог на FTP-сервере (v1.20). Без TLS пароль идёт открытым
+// текстом — говорим об этом до кнопки.
+function ftpEditor() {
+  const name = el("input", { type: "text", value: "FTP" });
+  const host = el("input", { type: "text", placeholder: "ftp.example.ru" });
+  const port = el("input", { type: "number", min: "1", max: "65535", placeholder: "21", className: "num-input" });
+  const path = el("input", { type: "text", value: "/backups/archikon" });
+  const tls = el("select", {},
+    el("option", { value: "explicit" }, "FTPS — шифровать (AUTH TLS)"),
+    el("option", { value: "implicit" }, "FTPS — шифрованное подключение (порт 990)"),
+    el("option", { value: "" }, "Без шифрования"));
+  const insecure = el("input", { type: "checkbox" });
+  const user = el("input", { type: "text", autocomplete: "off" });
+  const password = el("input", { type: "password", autocomplete: "new-password" });
+  const quota = quotaInput();
+  const throttle = throttleInput();
+  const plainWarn = el("div", { className: "warn-note", hidden: true },
+    "Без шифрования пароль FTP идёт по сети открытым текстом. Сами копии зашифрованы Архиконом, но пароль от сервера — нет.");
+  tls.onchange = () => { plainWarn.hidden = tls.value !== ""; };
+  const err = el("div", { className: "err" });
+  const save = button("Создать и проверить", { kind: "primary", onclick: () => {
+    err.textContent = "";
+    if (!host.value.trim() || !path.value.trim() || !user.value.trim()) { err.textContent = "Нужны сервер, каталог и пользователь."; return; }
+    const endpoint = { host: host.value.trim(), path: path.value.trim() };
+    if (Number(port.value) > 0) endpoint.port = Number(port.value);
+    if (tls.value) endpoint.tls = tls.value;
+    if (tls.value && insecure.checked) endpoint.tls_insecure = true;
+    if (quotaBytes(quota)) endpoint.quota_bytes = quotaBytes(quota);
+    createDestination({
+      name: name.value.trim(), plugin_type: "ftp", endpoint,
+      credentials: { user: user.value.trim(), password: password.value }, throttle_bps: mbpsToBps(throttle.value),
+    }, err, save);
+  } });
+  return el("section", { className: "side-panel" },
+    panelTitle("Новое хранилище: FTP", "Пароль уходит в секреты под мастер-ключ и обратно не показывается."),
+    el("div", { className: "two" }, field("Имя", name), field("Сервер", host)),
+    el("div", { className: "two" }, field("Порт", port), field("Каталог на сервере", path)),
+    field("Шифрование", tls, el("label", { className: "check" }, insecure, "принимать самоподписанный сертификат")),
+    plainWarn,
+    el("div", { className: "two" }, field("Пользователь", user), field("Пароль", password)),
+    el("div", { className: "two" }, field("Квота, ГБ", quota), field("Ограничение скорости", el("div", { className: "inline-row" }, throttle, el("span", { className: "muted" }, "Мбит/с")))),
+    el("div", { className: "hint" }, "FTP не сообщает свободное место: задайте квоту, если она есть, — иначе pre-flight по месту не откажет."),
+    err,
+    el("div", { className: "side-actions" }, save, button("Отмена", { kind: "ghost-plain", onclick: closePanel })),
+  );
+}
+
+// yadiskEditor — папка на Яндекс Диске (v1.20), доступ по OAuth-токену.
+function yadiskEditor() {
+  const name = el("input", { type: "text", value: "Яндекс Диск" });
+  const path = el("input", { type: "text", value: "disk:/Архикон" });
+  const token = el("input", { type: "password", autocomplete: "new-password", placeholder: "OAuth-токен" });
+  const quota = quotaInput();
+  const throttle = throttleInput();
+  const err = el("div", { className: "err" });
+  const save = button("Создать и проверить", { kind: "primary", onclick: () => {
+    err.textContent = "";
+    if (!path.value.trim() || !token.value.trim()) { err.textContent = "Нужны папка и токен."; return; }
+    const endpoint = { path: path.value.trim() };
+    if (quotaBytes(quota)) endpoint.quota_bytes = quotaBytes(quota);
+    createDestination({
+      name: name.value.trim(), plugin_type: "yandex_disk", endpoint,
+      credentials: { token: token.value.trim() }, throttle_bps: mbpsToBps(throttle.value),
+    }, err, save);
+  } });
+  return el("section", { className: "side-panel" },
+    panelTitle("Новое хранилище: Яндекс Диск", "Токен уходит в секреты под мастер-ключ и обратно не показывается."),
+    field("Имя", name),
+    field("Папка на Диске", path, el("div", { className: "hint" }, "disk:/… — папка на Диске; app:/… — папка приложения.")),
+    field("OAuth-токен", token, el("div", { className: "hint" },
+      "Лучше отдельный аккаунт и приложение на oauth.yandex.ru с доступом только к папке приложения (app:/…): утёкший токен не откроет остальной Диск. Доступ ко всему Диску (чтение и запись) — только если нужна папка disk:/…. Токен живёт около года. Для пробы подойдёт отладочный токен из «Полигона» REST API Диска — но он даёт доступ ко всему Диску.")),
+    el("div", { className: "two" }, field("Квота, ГБ", quota), field("Ограничение скорости", el("div", { className: "inline-row" }, throttle, el("span", { className: "muted" }, "Мбит/с")))),
+    el("div", { className: "hint" }, "Без квоты место считается по свободному месту на Диске."),
     err,
     el("div", { className: "side-actions" }, save, button("Отмена", { kind: "ghost-plain", onclick: closePanel })),
   );

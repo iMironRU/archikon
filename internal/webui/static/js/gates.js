@@ -246,6 +246,52 @@ function renderRecoveryWizard() {
     keyId: el("input", { type: "text", autocomplete: "off", placeholder: "ключ доступа" }),
     secret: el("input", { type: "password", autocomplete: "off", placeholder: "секретный ключ" }),
     pass: el("input", { type: "password", autocomplete: "off", placeholder: "фраза с прежнего сервера" }),
+    // SFTP, FTP, Яндекс Диск (v1.20).
+    host: el("input", { type: "text", placeholder: "backup.example.ru" }),
+    port: el("input", { type: "number", min: "1", max: "65535", placeholder: "по умолчанию" }),
+    rpath: el("input", { type: "text", value: "/backups/archikon" }),
+    user: el("input", { type: "text", autocomplete: "off" }),
+    password: el("input", { type: "password", autocomplete: "off" }),
+    sshKey: el("textarea", { rows: 3, className: "mono-input", placeholder: "закрытый ключ, если входили ключом" }),
+    hostKey: el("input", { type: "text", className: "mono-input", placeholder: "SHA256:… — пусто: запомнить при подключении" }),
+    tls: el("select", {}, el("option", { value: "explicit" }, "FTPS (AUTH TLS)"), el("option", { value: "implicit" }, "FTPS, порт 990"), el("option", { value: "" }, "без шифрования")),
+    diskPath: el("input", { type: "text", value: "disk:/Архикон" }),
+    token: el("input", { type: "password", autocomplete: "off", placeholder: "OAuth-токен Яндекс Диска" }),
+  };
+  // drBody — запрос bootstrap для выбранного вида хранилища; ошибка — строкой.
+  const drBody = () => {
+    const v = (x) => x.value.trim();
+    const port = Number(f.port.value) > 0 ? { port: Number(f.port.value) } : {};
+    switch (st.kind) {
+      case "local":
+        return v(f.path) ? { plugin_type: "local", endpoint: { path: v(f.path) }, credentials: {} } : "Укажите путь.";
+      case "s3":
+        if (!v(f.endpoint) || !v(f.bucket)) return "Нужны адрес и бакет.";
+        return {
+          plugin_type: "s3",
+          endpoint: Object.fromEntries(Object.entries({ endpoint: v(f.endpoint), bucket: v(f.bucket), prefix: v(f.prefix), region: v(f.region) }).filter(([, x]) => x)),
+          credentials: { access_key_id: v(f.keyId), secret_access_key: f.secret.value },
+        };
+      case "sftp": {
+        if (!v(f.host) || !v(f.rpath) || !v(f.user)) return "Нужны сервер, каталог и пользователь.";
+        const creds = { user: v(f.user) };
+        if (f.password.value) creds.password = f.password.value;
+        if (v(f.sshKey)) creds.private_key = v(f.sshKey);
+        const endpoint = { host: v(f.host), path: v(f.rpath), ...port };
+        if (v(f.hostKey)) endpoint.host_key = v(f.hostKey);
+        return { plugin_type: "sftp", endpoint, credentials: creds };
+      }
+      case "ftp": {
+        if (!v(f.host) || !v(f.rpath) || !v(f.user)) return "Нужны сервер, каталог и пользователь.";
+        const endpoint = { host: v(f.host), path: v(f.rpath), ...port };
+        if (f.tls.value) endpoint.tls = f.tls.value;
+        return { plugin_type: "ftp", endpoint, credentials: { user: v(f.user), password: f.password.value } };
+      }
+      case "yandex_disk":
+        if (!v(f.diskPath) || !v(f.token)) return "Нужны папка и токен.";
+        return { plugin_type: "yandex_disk", endpoint: { path: v(f.diskPath) }, credentials: { token: v(f.token) } };
+    }
+    return "Выберите хранилище.";
   };
 
   const draw = () => {
@@ -270,29 +316,28 @@ function renderRecoveryWizard() {
       return el("label", { className: "rcard" }, r, el("span", { className: "rcard-body" },
         el("span", { className: "rcard-title" }, title), el("span", { className: "rcard-sub" }, sub)));
     };
-    const fields = st.kind === "local"
-      ? [gateField("Путь", f.path, "Как его видит эта машина: диск или сетевая папка.")]
-      : [el("div", { className: "two" }, gateField("Адрес", f.endpoint), gateField("Бакет", f.bucket)),
+    const server = [el("div", { className: "two" }, gateField("Сервер", f.host), gateField("Порт", f.port)),
+      gateField("Каталог на сервере", f.rpath),
+      el("div", { className: "two" }, gateField("Пользователь", f.user), gateField("Пароль", passwordField(f.password, "пароль")))];
+    const fields = {
+      local: [gateField("Путь", f.path, "Как его видит эта машина: диск или сетевая папка.")],
+      s3: [el("div", { className: "two" }, gateField("Адрес", f.endpoint), gateField("Бакет", f.bucket)),
         el("div", { className: "two" }, gateField("Префикс", f.prefix), gateField("Регион", f.region)),
-        el("div", { className: "two" }, gateField("Ключ доступа", f.keyId), gateField("Секретный ключ", passwordField(f.secret, "ключ")))];
+        el("div", { className: "two" }, gateField("Ключ доступа", f.keyId), gateField("Секретный ключ", passwordField(f.secret, "ключ")))],
+      sftp: [...server, gateField("Закрытый ключ", f.sshKey), gateField("Отпечаток ключа сервера", f.hostKey,
+        "Пусто — Архикон запомнит ключ при подключении и покажет его: сверьте с администратором.")],
+      ftp: [...server, gateField("Шифрование", f.tls)],
+      yandex_disk: [gateField("Папка на Диске", f.diskPath), gateField("OAuth-токен", passwordField(f.token, "токен"))],
+    }[st.kind] || [];
     const find = button("Найти самобэкапы", { kind: "primary" });
     find.onclick = async () => {
       err.hidden = true;
-      const body = st.kind === "local"
-        ? { plugin_type: "local", endpoint: { path: f.path.value.trim() }, credentials: {} }
-        : {
-            plugin_type: "s3",
-            endpoint: Object.fromEntries(Object.entries({
-              endpoint: f.endpoint.value.trim(), bucket: f.bucket.value.trim(), prefix: f.prefix.value.trim(), region: f.region.value.trim(),
-            }).filter(([, v]) => v)),
-            credentials: { access_key_id: f.keyId.value.trim(), secret_access_key: f.secret.value },
-          };
-      if (st.kind === "local" ? !body.endpoint.path : !body.endpoint.endpoint || !body.endpoint.bucket) {
-        err.hidden = false; err.textContent = st.kind === "local" ? "Укажите путь." : "Нужны адрес и бакет."; return;
-      }
+      const body = drBody();
+      if (typeof body === "string") { err.hidden = false; err.textContent = body; return; }
       find.disabled = true;
       try {
         const res = await api("/recovery/bootstrap", { method: "POST", body });
+        st.hostKey = res.host_key || "";
         st.backups = (res.backups || []).sort((a, b) => new Date(b.CreatedAt) - new Date(a.CreatedAt));
         st.pick = st.backups[0]?.Key || null;
         st.step = 2;
@@ -306,9 +351,12 @@ function renderRecoveryWizard() {
     return el("section", { className: "wizard-card" },
       el("h2", {}, "Где лежит самобэкап"),
       el("p", { className: "muted-2" }, "Доступ вводится вручную: сохранённых настроек у чистого экземпляра нет, и расшифровать их пока нечем."),
-      el("div", { className: "rcards two-col" }, kind("local", "Папка", "локальный диск или сетевая папка"), kind("s3", "Хранилище S3", "адрес, бакет и ключи доступа")),
+      el("div", { className: "rcards two-col" },
+        kind("local", "Папка", "локальный диск или сетевая папка"), kind("s3", "S3", "адрес, бакет и ключи доступа"),
+        kind("sftp", "SFTP", "сервер по SSH"), kind("ftp", "FTP", "FTP или FTPS"),
+        kind("yandex_disk", "Яндекс Диск", "папка и OAuth-токен")),
       ...fields,
-      st.kind === "s3" ? el("div", { className: "hint" }, "Ключи нужны только чтобы прочитать самобэкап. После восстановления Архикон возьмёт сохранённые настройки хранилища из него.") : "",
+      st.kind !== "local" ? el("div", { className: "hint" }, "Доступ нужен только чтобы прочитать самобэкап. После восстановления Архикон возьмёт сохранённые настройки хранилища из него.") : "",
       err,
       el("div", { className: "side-actions" }, find));
   };
@@ -336,6 +384,7 @@ function renderRecoveryWizard() {
     return el("section", { className: "wizard-card" },
       el("h2", {}, `Найдено ${st.backups.length} ${plural(st.backups.length, ["самобэкап", "самобэкапа", "самобэкапов"])}`),
       el("p", { className: "muted-2" }, "Обычно нужен самый свежий. Старый пригодится, если фраза с тех пор менялась."),
+      st.hostKey ? el("div", { className: "note" }, icon("key", 16, "muted"), el("span", {}, "Ключ SFTP-сервера: ", el("code", {}, st.hostKey), " — сверьте с администратором сервера.")) : "",
       el("div", { className: "rcards" }, ...rows),
       st.backups.length > shown.length ? el("div", { className: "hint" }, `… и ещё ${st.backups.length - shown.length}, с ${fmtDay(st.backups[st.backups.length - 1].CreatedAt)}`) : "",
       el("div", { className: "side-actions" },
