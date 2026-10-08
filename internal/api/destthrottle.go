@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"strings"
+	"unicode/utf8"
 
 	"github.com/archikon/archikon/internal/intent"
 	"github.com/archikon/archikon/internal/throttle"
@@ -94,4 +96,60 @@ func (s *Server) handleDestinationThrottle(w http.ResponseWriter, r *http.Reques
 	writeJSON(w, http.StatusOK, map[string]any{
 		"id": id, "throttle_bps": body.ThrottleBPS, "throttle_schedule": schedRaw,
 	})
+}
+
+// handleDestinationRename переименовывает хранилище (v1.16). Имя — ярлык для
+// людей: копии лежат по ключам, а не по имени, поэтому переименование ничего
+// не двигает. Как и скорость, это намерение с описанием назначения целиком.
+func (s *Server) handleDestinationRename(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Name string `json:"name"`
+	}
+	if err := decodeBody(r, &body); err != nil {
+		writeError(w, http.StatusBadRequest, "не разобрать запрос: "+err.Error())
+		return
+	}
+	name := strings.TrimSpace(body.Name)
+	if name == "" || utf8.RuneCountInString(name) > 100 {
+		writeError(w, http.StatusBadRequest, "имя хранилища — от 1 до 100 символов")
+		return
+	}
+
+	id := r.PathValue("id")
+	var (
+		pluginType, endpoint, capabilities string
+		bps                                sql.NullInt64
+		schedule                           sql.NullString
+	)
+	err := s.DB.QueryRowContext(r.Context(),
+		`SELECT plugin_type, connection_endpoint, capabilities_json, throttle_bps, throttle_schedule
+		   FROM R_Destinations WHERE id = ?`, id,
+	).Scan(&pluginType, &endpoint, &capabilities, &bps, &schedule)
+	if errors.Is(err, sql.ErrNoRows) {
+		writeError(w, http.StatusNotFound, "назначение не найдено")
+		return
+	}
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+
+	event := intent.Destination{
+		Name:         name,
+		PluginType:   pluginType,
+		Endpoint:     json.RawMessage(endpoint),
+		Capabilities: json.RawMessage(capabilities),
+	}
+	if bps.Valid && bps.Int64 > 0 {
+		event.ThrottleBPS = &bps.Int64
+	}
+	if schedule.Valid && schedule.String != "" {
+		event.ThrottleSchedule = json.RawMessage(schedule.String)
+	}
+	if err := s.recordIntent(r, intent.EntityDestination, id, intent.ActionUpdate, event); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	s.logf("роль %s: хранилище %s переименовано", roleOf(r.Context()), id)
+	writeJSON(w, http.StatusOK, map[string]string{"id": id, "name": name})
 }

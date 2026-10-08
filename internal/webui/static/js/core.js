@@ -398,6 +398,10 @@ function placeOf(s) {
   return { server, db: m[3], path: "", short: server };
 }
 
+// brokenText — в строке «�» вместо букв: так сохранялись имена, отправленные
+// не в UTF-8 до v1.16. Исходные буквы потеряны — показываем, что имя надо задать.
+const brokenText = (s) => typeof s === "string" && s.includes("\uFFFD");
+
 // ── Числа, размеры, время ─────────────────────────────────────────────────
 
 function plural(n, [one, few, many]) {

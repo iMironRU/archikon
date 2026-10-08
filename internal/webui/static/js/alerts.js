@@ -17,7 +17,14 @@ async function renderAlerts({ soft = false } = {}) {
   if (!soft) render(loading("Алерты"));
   let alerts, sources;
   try {
-    [alerts, sources] = await Promise.all([api("/alerts"), api("/sources")]);
+    let destinations;
+    [alerts, sources, destinations] = await Promise.all([api("/alerts"), api("/sources"), api("/destinations")]);
+    // Имя хранилища в алерте — то, что было на момент алерта; если оно с тех
+    // пор исправлено (было испорчено кодировкой), показываем нынешнее.
+    for (const a of alerts) {
+      const d = destinations.find((x) => x.id === a.payload?.destination_id);
+      if (d && brokenText(a.payload["хранилище"])) a.payload["хранилище"] = d.name;
+    }
   } catch (e) {
     return handleLoadError(e);
   }

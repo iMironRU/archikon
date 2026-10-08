@@ -1,13 +1,17 @@
 package api
 
 import (
+	"bytes"
 	"database/sql"
 	"encoding/json"
+	"errors"
+	"io"
 	"log"
 	"net/http"
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"github.com/archikon/archikon/internal/core"
 	"github.com/archikon/archikon/internal/crypto"
@@ -93,6 +97,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/v1/destinations", s.handleDestinations)
 	mux.HandleFunc("POST /api/v1/destinations", s.handleCreateDestination)
 	mux.HandleFunc("PUT /api/v1/destinations/{id}/throttle", s.handleDestinationThrottle)
+	mux.HandleFunc("PUT /api/v1/destinations/{id}/name", s.handleDestinationRename)
 	mux.HandleFunc("POST /api/v1/destinations/{id}/check", s.handleDestinationCheck)
 
 	mux.HandleFunc("GET /api/v1/catalog", s.handleCatalog)
@@ -213,8 +218,25 @@ func writeError(w http.ResponseWriter, status int, message string) {
 	writeJSON(w, status, map[string]string{"error": message})
 }
 
+// errBrokenText — тело не в UTF-8 или уже несёт «�» вместо букв (v1.16).
+// encoding/json молча заменяет неверные байты на U+FFFD, и имя сохранилось бы
+// вопросиками навсегда: журнал намерений forward-only.
+var errBrokenText = errors.New("в запросе испорченные символы: тело должно быть в UTF-8")
+
+// maxBody — тело запроса больше не бывает: это настройки, а не файлы.
+const maxBody = 1 << 20
+
 func decodeBody(r *http.Request, target any) error {
-	decoder := json.NewDecoder(r.Body)
+	raw, err := io.ReadAll(io.LimitReader(r.Body, maxBody))
+	if err != nil {
+		return err
+	}
+	// «�» приходит и готовым символом, и JSON-экранированием \ufffd.
+	if !utf8.Valid(raw) || bytes.ContainsRune(raw, utf8.RuneError) ||
+		bytes.Contains(bytes.ToLower(raw), []byte(`\ufffd`)) {
+		return errBrokenText
+	}
+	decoder := json.NewDecoder(bytes.NewReader(raw))
 	// Опечатка в имени поля не должна тихо превращаться в значение по
 	// умолчанию: настройка защиты — не то место, где угадывают.
 	decoder.DisallowUnknownFields()

@@ -71,6 +71,7 @@ function policyPanel(p, d) {
     case "throttle": return throttleEditor(d.destinations.find((x) => x.id === p.id), d);
     case "folder": return folderEditor();
     case "s3": return s3Editor();
+    case "rename": return renameEditor(d.destinations.find((x) => x.id === p.id));
   }
   return null;
 }
@@ -88,6 +89,7 @@ function policyCards(active, d) {
     return el("article", { className: `pcard${open ? " on" : ""}` },
       el("div", { className: "pcard-head" },
         el("span", { className: "pcard-title" }, p.name), pill(`версия ${p.version}`, "neutral")),
+      brokenText(p.name) ? el("div", { className: "warn-note" }, "Имя испорчено кодировкой при создании — задайте его в новой версии.") : "",
       el("div", { className: "pcard-line" }, `${methodCard(p.method_class)} · ${humanCron(p.cron_schedule, p.timezone)}`),
       el("div", { className: "pcard-line" }, `${PRESET_NAMES[p.retention_preset] || p.retention_preset} ${g.daily ?? 0}-${g.weekly ?? 0}-${g.monthly ?? 0} · ${(p.destinations || []).map(destName).join(", ") || "хранилище не задано"}`),
       el("div", { className: "pcard-meta" }, [
@@ -130,7 +132,8 @@ function policyVersions(id, d) {
 // policyChangeWords — что поменялось между версиями, словами и с «было → стало».
 function policyChangeWords(a, b, destName) {
   const out = [];
-  if (a.name !== b.name) out.push(`имя (${a.name} → ${b.name})`);
+  const shown = (n) => (brokenText(n) ? "испорченное имя" : n);
+  if (a.name !== b.name) out.push(`имя (${shown(a.name)} → ${shown(b.name)})`);
   if (a.cron_schedule !== b.cron_schedule || a.timezone !== b.timezone) {
     out.push(`расписание (${humanCron(a.cron_schedule, a.timezone)} → ${humanCron(b.cron_schedule, b.timezone)})`);
   }
@@ -453,6 +456,7 @@ function storageCards(d) {
       el("div", { className: "pcard-head" },
         icon(x.plugin_type === "local" ? "folder" : "cloud", 18, "muted"),
         el("span", { className: "pcard-title" }, x.name), statusText(state[0], state[1])),
+      brokenText(x.name) ? el("div", { className: "warn-note" }, "Имя испорчено кодировкой при создании — переименуйте хранилище.") : "",
       el("div", { className: "pcard-line mono-ish" }, where),
       usage,
       el("div", { className: "pcard-line" }, "Скорость сейчас: ", el("b", {}, fmtLimit(x.throttle_now_bps)),
@@ -463,7 +467,8 @@ function storageCards(d) {
         : "Сюда пока никто не пишет"),
       result,
       el("div", { className: "pcard-actions" }, checkBtn,
-        canOperate() ? button("Скорость", { size: "md", onclick: () => openPanel({ tab: "storage", kind: "throttle", id: x.id }) }) : ""),
+        canOperate() ? button("Скорость", { size: "md", onclick: () => openPanel({ tab: "storage", kind: "throttle", id: x.id }) }) : "",
+        canOperate() ? button("Переименовать", { kind: "outline", size: "md", onclick: () => openPanel({ tab: "storage", kind: "rename", id: x.id }) }) : ""),
     );
   });
 }
@@ -577,6 +582,31 @@ const mbpsToBps = (v) => (Number(v) > 0 ? Math.round(Number(v) * 1e6) : 0);
 const fmtMbps = (bps) => `${+(bps / 1e6).toFixed(2)} Мбит/с`;
 const fmtLimit = (bps) => (bps ? `до ${fmtMbps(bps)}` : "без ограничения");
 const DAY_NAMES = ["Пн", "Вт", "Ср", "Чт", "Пт", "Сб", "Вс"];
+
+// renameEditor — имя хранилища (v1.16): ярлык для людей, копии лежат по
+// ключам и никуда не двигаются.
+function renameEditor(x) {
+  if (!x) return null;
+  const name = el("input", { type: "text", value: brokenText(x.name) ? "" : x.name, maxLength: 100, autofocus: true });
+  const err = el("div", { className: "err" });
+  const save = button("Сохранить", { kind: "primary", onclick: async () => {
+    err.textContent = "";
+    if (!name.value.trim()) { err.textContent = "Введите имя."; return; }
+    save.disabled = true;
+    try {
+      await api(`/destinations/${x.id}/name`, { method: "PUT", body: { name: name.value.trim() } });
+      toast("Хранилище переименовано");
+      closePanel();
+    } catch (e) { err.textContent = e.message; save.disabled = false; }
+  } });
+  return el("section", { className: "side-panel" },
+    panelTitle(`Переименовать хранилище`, "Имя — для людей: копии лежат по ключам и никуда не двигаются, политики продолжат писать сюда же."),
+    brokenText(x.name) ? el("div", { className: "warn-note" }, "Прежнее имя испорчено кодировкой при создании: исходные буквы не сохранились.") : "",
+    field("Имя", name),
+    err,
+    el("div", { className: "side-actions" }, save, button("Отмена", { kind: "ghost-plain", onclick: closePanel })),
+  );
+}
 
 // ── Новое хранилище ───────────────────────────────────────────────────────
 
