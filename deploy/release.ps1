@@ -64,7 +64,8 @@ try {
   $range = if ($prev) { "$prev..$tag" } else { $tag }
   $notes = Join-Path $dist "notes.md"
   $log = git log $range --pretty="- %s" --no-merges
-  Set-Content -Path $notes -Value (@("Установка: распакуйте архив и запустите install.cmd. Обновление: update.cmd.", "") + $log) -Encoding UTF8
+  # Без BOM: Set-Content -Encoding UTF8 в PowerShell 5.1 пишет его, и он попадает в описание релиза.
+  [IO.File]::WriteAllLines($notes, [string[]](@("Установка: распакуйте архив и запустите install.cmd. Обновление: update.cmd.", "") + $log), (New-Object Text.UTF8Encoding $false))
   gh release create $tag $zip (Join-Path $dist "SHA256SUMS") --title "Архикон $Version" --notes-file $notes
   if ($LASTEXITCODE -ne 0) { throw "gh release create не прошёл" }
   Write-Host "+ Релиз $tag выложен"
