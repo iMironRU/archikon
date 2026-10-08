@@ -34,3 +34,30 @@ func spaceLoop(ctx context.Context, m *core.SpaceMonitor, every time.Duration) {
 		}
 	}
 }
+
+// readinessLoop — самопроверка защищаемых баз (мастер §11.6, v1.18): сможет
+// ли Архикон снять копию, — сразу после старта и дальше раз в every. Своя
+// горутина: probe ходит в СУБД и может ждать таймаута. Ноль — выключена.
+func readinessLoop(ctx context.Context, m *core.ReadinessMonitor, every time.Duration) {
+	if every <= 0 {
+		return
+	}
+	ticker := time.NewTicker(every)
+	defer ticker.Stop()
+	for {
+		reports, err := m.Pass(ctx)
+		if err != nil && ctx.Err() == nil {
+			log.Printf("archikon: самопроверка прервана: %v", err)
+		}
+		for _, r := range reports {
+			if !r.OK() {
+				log.Printf("archikon: копию источника %s снять не получится: %v", r.SourceID, r.Reasons)
+			}
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+		}
+	}
+}

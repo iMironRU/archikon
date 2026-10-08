@@ -138,6 +138,10 @@ function alertText(a, s) {
     case "INTEGRITY_FAILED":
     case "VERIFY_REGRESSION": return [pl(a, "ключ") ? `Копия ${shortKey(pl(a, "ключ"))}.` : "", reason || ""].filter(Boolean).join(" ");
     case "SELFBACKUP_FAILED": return `${reason ? reason + ". " : ""}Без самобэкапа после потери сервера восстанавливать нечего.`;
+    case "SOURCE_NOT_READY": return `${(pl(a, "reasons") || []).join("; ") || "Проверка перед копией не прошла."} Ночная копия упадёт, если не починить.`;
+    case "STORAGE_UNREACHABLE": return `${pl(a, "хранилище") ? pl(a, "хранилище") + ": " : ""}${reason || "нет доступа"}. Копиям некуда ложиться.`;
+    case "SELFBACKUP_NOT_CONFIGURED": return "После потери сервера восстановить Архикон будет не из чего: ни политик, ни ключей, ни списка копий.";
+    case "SCAN_SOURCE_FAILED": return `${pl(a, "provider") ? "Источник «" + pl(a, "provider") + "»: " : ""}${reason || "не читается"}. Новые и пропавшие базы там не будут замечены.`;
     case "COPY_DETECTED": return "Похожа на копию защищаемой базы: копия персональных данных оказалась в новом месте. Нужен ответ — самостоятельная это база или копия.";
     case "FORK_CREATED": return `Восстановлением появилась копия данных${pl(a, "координата") ? ` в ${pl(a, "координата")}` : ""}.`;
     case "DESTRUCTIVE_RESTORE_DONE": return `Копию восстановили поверх базы${pl(a, "координата") ? ` в ${pl(a, "координата")}` : ""}${pl(a, "инициатор") ? `; инициатор — ${pl(a, "инициатор")}` : ""}.`;
@@ -154,7 +158,10 @@ function alertLink(a, s) {
   switch (a.type) {
     case "COPY_DETECTED": return link("К вопросу о природе", "#/bases", "gov-soft");
     case "LOW_SPACE": return link("К хранилищам", "#/storage");
-    case "SELFBACKUP_FAILED": return link("К настройкам", "#/settings");
+    case "SELFBACKUP_FAILED":
+    case "SELFBACKUP_NOT_CONFIGURED": return link("К настройкам", "#/settings");
+    case "STORAGE_UNREACHABLE": return link("К хранилищам", "#/storage");
+    case "SCAN_SOURCE_FAILED": return link("Где искать базы", "#/settings/scan");
   }
   if (!a.source_ref || !s) return null;
   if (a.type === "BACKUP_FAILED" && needsCredentials(s) && canOperate()) {

@@ -61,19 +61,21 @@ func (s *Server) handleSources(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	query := `SELECT native_id, name, source_type, engine, role, status,
-	                 normalized_coordinate, data_category,
-	                 COALESCE(active_policy_id, ''), COALESCE(active_policy_version, 0),
-	                 COALESCE(method_settings, ''),
+	query := `SELECT s.native_id, s.name, s.source_type, s.engine, s.role, s.status,
+	                 s.normalized_coordinate, s.data_category,
+	                 COALESCE(s.active_policy_id, ''), COALESCE(s.active_policy_version, 0),
+	                 COALESCE(s.method_settings, ''),
 	                 EXISTS(SELECT 1 FROM S_Secrets k
-	                         WHERE k.scope = 'DB_BACKUP_USER' AND k.owner_ref = R_Sources.native_id)
-	            FROM R_Sources`
+	                         WHERE k.scope = 'DB_BACKUP_USER' AND k.owner_ref = s.native_id),
+	                 rd.status, COALESCE(rd.method, ''), COALESCE(rd.reasons_json, '[]'), rd.checked_at
+	            FROM R_Sources s
+	            LEFT JOIN S_SourceReadiness rd ON rd.source_ref = s.native_id`
 	var args []any
 	if status := r.URL.Query().Get("status"); status != "" {
-		query += ` WHERE status = ?`
+		query += ` WHERE s.status = ?`
 		args = append(args, status)
 	}
-	query += ` ORDER BY name`
+	query += ` ORDER BY s.name`
 
 	rows, err := s.DB.QueryContext(r.Context(), query, args...)
 	if err != nil {
@@ -104,6 +106,10 @@ func (s *Server) handleSources(w http.ResponseWriter, r *http.Request) {
 		NextRunAt     *time.Time `json:"next_run_at,omitempty"`
 		LastTask      *taskView  `json:"last_task,omitempty"`
 		Queued        bool       `json:"queued"`
+
+		// Readiness — последняя самопроверка (v1.18): сможет ли Архикон
+		// снять копию, не дожидаясь ночной задачи.
+		Readiness *readinessView `json:"readiness,omitempty"`
 	}
 
 	out := []source{}
@@ -111,10 +117,15 @@ func (s *Server) handleSources(w http.ResponseWriter, r *http.Request) {
 		var (
 			item     source
 			settings string
+			rdStatus sql.NullString
+			rdMethod string
+			rdWhy    string
+			rdAt     sql.NullTime
 		)
 		if err := rows.Scan(&item.NativeID, &item.Name, &item.Type, &item.Engine,
 			&item.Role, &item.Status, &item.Coordinate, &item.DataCategory,
-			&item.PolicyID, &item.PolicyVersion, &settings, &item.HasCredentials); err != nil {
+			&item.PolicyID, &item.PolicyVersion, &settings, &item.HasCredentials,
+			&rdStatus, &rdMethod, &rdWhy, &rdAt); err != nil {
 			writeError(w, http.StatusInternalServerError, err.Error())
 			return
 		}
@@ -131,9 +142,23 @@ func (s *Server) handleSources(w http.ResponseWriter, r *http.Request) {
 			item.LastTask = &task
 		}
 		_, item.Queued = act.Queued[item.NativeID]
+		if rdStatus.Valid {
+			item.Readiness = &readinessView{Status: rdStatus.String, OK: rdStatus.String == sdk.ProbeOK,
+				Method: rdMethod, Reasons: []string{}, CheckedAt: utcPtr(rdAt)}
+			_ = json.Unmarshal([]byte(rdWhy), &item.Readiness.Reasons)
+		}
 		out = append(out, item)
 	}
 	writeJSON(w, http.StatusOK, out)
+}
+
+// readinessView — итог самопроверки базы (v1.18).
+type readinessView struct {
+	Status    string     `json:"status"`
+	OK        bool       `json:"ok"`
+	Method    string     `json:"method,omitempty"`
+	Reasons   []string   `json:"reasons"`
+	CheckedAt *time.Time `json:"checked_at,omitempty"`
 }
 
 // handlePendingDecisions — счётчик и очередь вопросов, а не поток алертов:

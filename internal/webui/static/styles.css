@@ -315,6 +315,7 @@ body.shell[data-route="base"] main:has(.has-sticky) { padding-bottom: calc(100px
 .table td.wrap { white-space: normal; padding-top: 8px; padding-bottom: 8px; min-width: 200px; }
 .table td.cell-wrap { white-space: normal; min-width: 180px; max-width: 300px; padding-top: 8px; padding-bottom: 8px; }
 .table tr.row-danger { background: var(--row-danger); }
+.table tr.row-link { cursor: pointer; }
 .cell-name { color: var(--text); font-weight: 600; }
 .row-danger .cell-name { font-weight: 700; }
 .cell-place { max-width: 260px; overflow: hidden; text-overflow: ellipsis; color: var(--text-2); }

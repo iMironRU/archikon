@@ -53,6 +53,7 @@ type config struct {
 	listen                     string
 	spaceEvery                 time.Duration
 	lowSpacePct                int
+	checkEvery                 time.Duration
 }
 
 // errRestart — состояние восстановлено из самобэкапа, демону пора начать
@@ -69,6 +70,7 @@ func main() {
 	flag.StringVar(&cfg.listen, "listen", "127.0.0.1:8787", "адрес локального API")
 	flag.DurationVar(&cfg.spaceEvery, "space-every", 30*time.Minute, "как часто замерять место в хранилищах, 0 — не замерять")
 	flag.IntVar(&cfg.lowSpacePct, "low-space-pct", core.DefaultLowSpacePct, "свободно меньше этого процента — алерт о месте")
+	flag.DurationVar(&cfg.checkEvery, "check-every", time.Hour, "как часто проверять, сможет ли Архикон снять копию каждой базы, 0 — не проверять")
 	logPath := flag.String("log", "", "файл журнала; пусто — консоль, у службы Windows — archikond.log в каталоге состояния")
 	showVersion := flag.Bool("version", false, "показать версию и выйти")
 	flag.Parse()
@@ -268,10 +270,17 @@ func run(ctx context.Context, cfg config) error {
 		defer close(spaceDone)
 		spaceLoop(selfCtx, &core.SpaceMonitor{DB: db, Destinations: registry, LowPct: lowSpacePct}, spaceEvery)
 	}()
+	// Самопроверка — тоже своей горутиной (v1.18).
+	readyDone := make(chan struct{})
+	go func() {
+		defer close(readyDone)
+		readinessLoop(selfCtx, &core.ReadinessMonitor{DB: db, Methods: methods.For, Connections: connections}, cfg.checkEvery)
+	}()
 	defer func() {
 		selfStop()
 		<-selfDone
 		<-spaceDone
+		<-readyDone
 	}()
 
 	scanner := newScanRunner(db)

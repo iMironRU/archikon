@@ -180,6 +180,18 @@ function labeled(text, input) {
   return el("div", { className: "field" }, el("label", { htmlFor: id }, text), input);
 }
 
+// rowLink — вся строка таблицы ведёт по ссылке; кнопки и ссылки внутри
+// работают сами по себе, выделение текста мышью не считается кликом.
+function rowLink(tr, href) {
+  tr.classList.add("row-link");
+  tr.addEventListener("click", (e) => {
+    if (e.target.closest("button, a, input, select, label")) return;
+    if (String(getSelection()).length) return;
+    location.hash = href;
+  });
+  return tr;
+}
+
 // ── Диалог подтверждения (README дизайна п. 5: не confirm()/prompt()) ────
 
 // openDialog — модальное окно; на телефоне — шторка снизу. Возвращает close.
@@ -261,6 +273,10 @@ const alertTitle = (t) => ({
   COORDINATE_DRIFT: "База переехала",
   SELFBACKUP_FAILED: "Самобэкап не отработал",
   LOW_SPACE: "Мало места в хранилище",
+  SOURCE_NOT_READY: "Копию снять не получится",
+  STORAGE_UNREACHABLE: "Хранилище недоступно",
+  SELFBACKUP_NOT_CONFIGURED: "Самобэкап не настроен",
+  SCAN_SOURCE_FAILED: "Сканер не видит источник баз",
 }[t] || t);
 const severityWord = (s) => ({ HIGH: "важно", MEDIUM: "внимание", LOW: "к сведению" }[s] || s);
 
@@ -284,7 +300,7 @@ function baseState(s) {
     case "DEGRADED":
       return st("Копию снять нельзя", "warn", 1, needsCredentials(s)
         ? `Не задана учётка бэкапа для ${kindName(s)}.`
-        : (last?.status === "FAILED" && last.error) || "База видна, но копию снять не удаётся.");
+        : notReadyReason(s) || (last?.status === "FAILED" && last.error) || "База видна, но копию снять не удаётся.");
     case "PARKED":
       return st("Ждёт решения", "warn", 2, "Похожа на копию другой базы — нужен ответ оператора.");
     case "DISCOVERED":
@@ -297,6 +313,9 @@ function baseState(s) {
   if (!s.policy_id) return st("Без защиты", "neutral", 4);
   if (running) return st("Идёт копия", "neutral", 3);
   if (needsCredentials(s)) return st("Нет учётки", "warn", 1, `Не задана учётка бэкапа для ${kindName(s)} — копию снять нельзя.`);
+  // Самопроверка (v1.18): ночная копия не получится — видно заранее, а не
+  // по упавшей задаче.
+  if (notReadyReason(s)) return st("Копию снять нельзя", "warn", 1, notReadyReason(s));
   if (last?.status === "FAILED") return st("Копия упала", "warn", 1, last.error || "Последняя задача упала без причины.");
   const hours = s.last_success_at ? (Date.now() - new Date(s.last_success_at)) / 3600e3 : 0;
   if (hours > STALE_HOURS) {
@@ -305,6 +324,25 @@ function baseState(s) {
       "Копий давно нет, хотя по расписанию должны быть.");
   }
   return st("Защищена", "ok", 3);
+}
+
+// notReadyReason — причина, по которой самопроверка считает, что копию снять
+// не получится; пусто — готова или ещё не проверялась.
+function notReadyReason(s) {
+  const r = s.readiness;
+  if (!r || r.ok) return "";
+  return (r.reasons || []).join("; ") || "Проверка перед копией не прошла.";
+}
+
+// readinessLine — итог последней проверки словами: «копию снять можно ·
+// проверено 12 мин назад».
+function readinessLine(s) {
+  const r = s.readiness;
+  if (!r) return null;
+  const when = r.checked_at ? ` · проверено ${fmtAgo(r.checked_at)}` : "";
+  return r.ok
+    ? { tone: "ok", text: `копию снять можно${r.method ? " · " + r.method : ""}${when}` }
+    : { tone: "warn", text: `${notReadyReason(s)}${when}` };
 }
 
 // pointState — можно ли восстанавливаться из копии и почему (бриф §4).

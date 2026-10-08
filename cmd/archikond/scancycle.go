@@ -10,7 +10,9 @@ import (
 	"time"
 
 	"github.com/archikon/archikon/internal/api"
+	"github.com/archikon/archikon/internal/core"
 	"github.com/archikon/archikon/internal/scan"
+	"github.com/archikon/archikon/pkg/sdk"
 )
 
 // scanRunner периодически ищет базы и распознаёт их природу (§6.3).
@@ -103,6 +105,16 @@ func (r *scanRunner) maybeRun(ctx context.Context) {
 	for name, e := range report.Failures {
 		log.Printf("archikon: поставщик %s не отработал: %v", name, e)
 		failures[name] = e.Error()
+		// Не только в «Настройки → Где искать базы», но и алертом раз в
+		// сутки на поставщика: там базы перестали быть видны (v1.18).
+		if err := core.RaiseDailyBy(ctx, r.db, core.Alert{
+			Class:    sdk.ClassOperational,
+			Type:     core.AlertScanSourceFailed,
+			Severity: sdk.SeverityMedium,
+			Payload:  map[string]any{"provider": name, "reason": e.Error()},
+		}, "provider", name, time.Now()); err != nil {
+			log.Printf("archikon: алерт о сканере не записан: %v", err)
+		}
 	}
 	found := summarize(report)
 

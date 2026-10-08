@@ -104,7 +104,20 @@ func (m *SpaceMonitor) Pass(ctx context.Context) ([]SpaceReport, error) {
 		}
 		rep := MeasureSpace(ctx, m.DB, m.Destinations, d.id, m.now())
 		out = append(out, rep)
-		if rep.Err != "" || rep.Unlimited || rep.Free*100 >= rep.Total*int64(pct) {
+		if rep.Err != "" {
+			// Замер — заодно проверка доступа: не удался — копиям некуда
+			// ложиться, и это видно до ночи (мастер §11.6, v1.18).
+			if err := RaiseDailyBy(ctx, m.DB, Alert{
+				Class:    sdk.ClassOperational,
+				Type:     AlertStorageUnreachable,
+				Severity: sdk.SeverityHigh,
+				Payload:  map[string]any{"destination_id": d.id, "хранилище": d.name, "reason": rep.Err},
+			}, "destination_id", d.id, m.now()); err != nil {
+				return out, err
+			}
+			continue
+		}
+		if rep.Unlimited || rep.Free*100 >= rep.Total*int64(pct) {
 			continue
 		}
 		if err := m.raiseLow(ctx, d.id, d.name, rep, pct); err != nil {
@@ -118,17 +131,7 @@ func (m *SpaceMonitor) Pass(ctx context.Context) ([]SpaceReport, error) {
 // по источнику, а у хранилища его нет — поэтому своя проверка по полю
 // destination_id в данных алерта.
 func (m *SpaceMonitor) raiseLow(ctx context.Context, id, name string, rep SpaceReport, pct int) error {
-	var recent int
-	if err := m.DB.QueryRowContext(ctx,
-		`SELECT COUNT(*) FROM D_Alerts
-		  WHERE alert_type = ? AND json_extract(payload_json, '$.destination_id') = ? AND created_at > ?`,
-		AlertLowSpace, id, m.now().Add(-24*time.Hour).UTC().Format("2006-01-02 15:04:05")).Scan(&recent); err != nil {
-		return fmt.Errorf("проверить недавние алерты о месте: %w", err)
-	}
-	if recent > 0 {
-		return nil
-	}
-	return Raise(ctx, m.DB, Alert{
+	return RaiseDailyBy(ctx, m.DB, Alert{
 		Class:    sdk.ClassOperational,
 		Type:     AlertLowSpace,
 		Severity: sdk.SeverityMedium,
@@ -139,7 +142,7 @@ func (m *SpaceMonitor) raiseLow(ctx context.Context, id, name string, rep SpaceR
 			"всего":          rep.Total,
 			"порог_процент":  pct,
 		},
-	})
+	}, "destination_id", id, m.now())
 }
 
 func (m *SpaceMonitor) now() time.Time {

@@ -142,9 +142,17 @@ func (r *selfBackupRunner) maybeRun(ctx context.Context) {
 		return
 	}
 	if cfg.dest == "" {
-		// Самобэкап не настроен. Это отдельный операционный риск (сапожник без
-		// сапог), но навязывать назначение силой нельзя; экран «Настройки»
-		// показывает это прямо.
+		// Самобэкап не настроен. Навязывать назначение силой нельзя, но и
+		// молчать нельзя: после потери сервера восстанавливать будет не из
+		// чего — алерт раз в сутки (мастер §11.6, v1.18).
+		if err := core.RaiseOnce(ctx, r.db, core.Alert{
+			Class:    sdk.ClassOperational,
+			Type:     core.AlertSelfBackupNotConfigured,
+			Severity: sdk.SeverityHigh,
+			Payload:  map[string]any{"что_сделать": "выбрать хранилище в «Настройки → Самобэкап»"},
+		}, core.ReadinessDaily); err != nil {
+			log.Printf("archikon: алерт о самобэкапе не записан: %v", err)
+		}
 		return
 	}
 

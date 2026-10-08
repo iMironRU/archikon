@@ -190,7 +190,15 @@ function protectionPanel(s, st, policy, destinations, points) {
 function accessPanel(s) {
   // Проверка — то же, с чего начинается задача копии (probe стратегии), но
   // без копии: проблему видно до ночи, а не по упавшей задаче (v1.13).
+  // Итог последней проверки — сразу, без кнопки: фоновая самопроверка
+  // проходит раз в час (v1.18).
   const result = el("div", { className: "check-result", hidden: true });
+  const known = readinessLine(s);
+  if (known) {
+    result.hidden = false;
+    result.className = `check-result ${known.tone}`;
+    result.replaceChildren(icon(known.tone === "ok" ? "check" : "warning", 16), known.text);
+  }
   const file = s.type === "FILE";
   const check = async (btn) => {
     btn.disabled = true;

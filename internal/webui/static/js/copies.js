@@ -137,14 +137,14 @@ function copyGroup({ id, s, st, points }, d) {
         el("th", { className: i === 2 ? "num" : i === 6 ? "act" : "" }, h)))),
       el("tbody", {}, ...shown.map((p) => {
         const ps = pointState(p);
-        return el("tr", {},
+        return rowLink(el("tr", {},
           el("td", {}, fmtShort(p.created_at)),
           el("td", {}, methodShort(p.class)),
           el("td", { className: "num" }, fmtBytes(p.size_bytes)),
           el("td", {}, statusText(ps.word, ps.tone)),
           el("td", { className: "muted" }, whereStored(p)),
           el("td", { className: "muted" }, [p.keep_until ? fmtDay(p.keep_until) : "", keepKind(p)].filter(Boolean).join(" · ") || "—"),
-          el("td", { className: "act" }, copyAction(p, s, "sm")));
+          el("td", { className: "act" }, copyAction(p, s, "sm"))), routeHash("base", p.source_ref));
       })))),
     more,
   );

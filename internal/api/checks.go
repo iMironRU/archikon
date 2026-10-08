@@ -10,7 +10,6 @@ import (
 	"time"
 
 	"github.com/archikon/archikon/internal/core"
-	"github.com/archikon/archikon/pkg/sdk"
 )
 
 // spaceView — замер места и доступа к хранилищу (v1.13).
@@ -60,65 +59,26 @@ func (s *Server) handleDestinationCheck(w http.ResponseWriter, r *http.Request) 
 	writeJSON(w, http.StatusOK, map[string]any{"ok": rep.Err == "", "space": view})
 }
 
-// fittingClass — класс метода, которым базу этого движка вообще можно снять.
-func fittingClass(engine string) string {
-	switch engine {
-	case "NONE":
-		return sdk.ClassSnapshot
-	case "MSSQL":
-		return sdk.ClassPhysical
-	case "POSTGRESQL":
-		return sdk.ClassLogical
-	}
-	return ""
-}
-
-// handleSourceCheck — «проверить подключение» (v1.13): probe стратегии с
-// учёткой из секретов — то, с чего начинается задача, но без копии.
+// handleSourceCheck — «проверить» (v1.13): probe стратегии с учёткой из
+// секретов — то, с чего начинается задача, но без копии. Итог запоминается
+// там же, куда пишет фоновая самопроверка (v1.18): база и её страница
+// показывают последнюю проверку, чья бы она ни была.
 func (s *Server) handleSourceCheck(w http.ResponseWriter, r *http.Request) {
 	sourceID := r.PathValue("id")
-	source, err := s.loadSource(r.Context(), sourceID)
-	if errors.Is(err, errSourceNotFound) {
-		writeError(w, http.StatusNotFound, err.Error())
+	rep, err := core.ProbeSource(r.Context(), s.DB, s.Methods, s.Connections, sourceID, time.Now())
+	if errors.Is(err, core.ErrUnknownSource) {
+		writeError(w, http.StatusNotFound, errSourceNotFound.Error())
 		return
 	}
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
-
-	// Под защитой — метод её политики; иначе — подходящий движку.
-	class := fittingClass(source.Engine)
-	if source.Desired.ActivePolicyID != nil {
-		if err := s.DB.QueryRowContext(r.Context(),
-			`SELECT method_class FROM R_Policies WHERE id = ? AND version = ?`,
-			*source.Desired.ActivePolicyID, *source.Desired.ActivePolicyVersion).Scan(&class); err != nil &&
-			!errors.Is(err, sql.ErrNoRows) {
-			writeError(w, http.StatusInternalServerError, err.Error())
-			return
-		}
-	}
-	method, methodName, err := s.Methods(source.Engine, class)
-	if err != nil {
-		writeError(w, http.StatusUnprocessableEntity, err.Error())
-		return
-	}
-	conn, err := s.Connections(r.Context(), core.ProtectedSource{NativeID: sourceID, Engine: source.Engine})
-	if err != nil {
-		writeError(w, http.StatusInternalServerError, err.Error())
-		return
-	}
-
-	out := map[string]any{"method": methodName}
-	probe, err := method.Probe(r.Context(), conn)
-	switch {
-	case err != nil:
-		out["ok"], out["status"], out["reasons"] = false, "ERROR", []string{err.Error()}
-	default:
-		out["ok"], out["status"], out["reasons"] = probe.Status == sdk.ProbeOK, probe.Status, orEmptyList(probe.Reasons)
-	}
-	s.logf("роль %s: проверка подключения к источнику %s: %v", roleOf(r.Context()), sourceID, out["status"])
-	writeJSON(w, http.StatusOK, out)
+	s.logf("роль %s: проверка источника %s: %s", roleOf(r.Context()), sourceID, rep.Status)
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok": rep.OK(), "status": rep.Status, "reasons": orEmptyList(rep.Reasons),
+		"method": rep.Method, "checked_at": rep.CheckedAt,
+	})
 }
 
 // alertView — алерт с квитированием.

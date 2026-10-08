@@ -84,6 +84,23 @@ func TestSourceCheck(t *testing.T) {
 	if res.OK || res.Status != sdk.ProbeDegraded || len(res.Reasons) != 1 || res.Method != "mssql_native" {
 		t.Fatalf("проверка: %+v", res)
 	}
+
+	// Итог запомнен и виден в списке баз — как и итог фоновой самопроверки (v1.18).
+	rec = env.do(t, http.MethodGet, "/api/v1/sources", viewerToken, nil)
+	var readiness *readinessView
+	for _, s := range decode[[]struct {
+		NativeID  string         `json:"native_id"`
+		Readiness *readinessView `json:"readiness"`
+	}](t, rec) {
+		if s.NativeID == "src-1" {
+			readiness = s.Readiness
+		}
+	}
+	if readiness == nil || readiness.OK || readiness.Status != sdk.ProbeDegraded ||
+		len(readiness.Reasons) != 1 || readiness.Reasons[0] != "нет права BACKUP DATABASE" || readiness.CheckedAt == nil {
+		t.Fatalf("readiness в списке: %+v", readiness)
+	}
+
 	if rec := env.do(t, http.MethodPost, "/api/v1/sources/нет/check", operatorToken, nil); rec.Code != http.StatusNotFound {
 		t.Fatalf("чужой источник: код %d", rec.Code)
 	}

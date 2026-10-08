@@ -175,7 +175,7 @@ function basesTable(rows, ctx) {
       const pr = s.last_task?.progress;
       const place = placeOf(s);
       const lastFailed = s.last_task?.status === "FAILED";
-      return el("tr", { className: st.tone === "danger" ? "row-danger" : "" },
+      return rowLink(el("tr", { className: st.tone === "danger" ? "row-danger" : "" },
         el("td", { className: "cell-wrap" }, el("a", { className: "cell-name", href: routeHash("base", s.native_id) }, s.name),
           s.data_category === "PDN" ? el("span", { className: "tag-pdn" }, "ПДн") : ""),
         el("td", {}, st.running
@@ -189,7 +189,7 @@ function basesTable(rows, ctx) {
           lastFailed && !st.running ? el("span", { className: "danger-text" }, " · последняя упала") : ""),
         el("td", {}, nextWords(s, st)),
         el("td", { className: "act" }, baseAction(s, st, ctx.newest.get(s.native_id), "sm") || ""),
-      );
+      ), routeHash("base", s.native_id));
     })),
   );
 }
