@@ -319,12 +319,14 @@ function policyEditor(current, d) {
     radioCard("gfs", "LONG", preset === "LONG", "Долгая", "14-8-24 · два года назад", pick("LONG")),
     radioCard("gfs", "CUSTOM", preset === "CUSTOM", "Своя", "дневных · недельных · месячных", pick("CUSTOM")));
 
-  // Хранилище — одно, с местом рядом.
-  let dest = current?.destinations?.[0] || d.destinations[0]?.id || "";
+  // Хранилище — одно, с местом рядом. Новой политике по умолчанию —
+  // первое доступное: хранилище без доступа не должно выбираться молча.
+  const reachable = d.destinations.find((x) => !x.space?.error) || d.destinations[0];
+  let dest = current?.destinations?.[0] || reachable?.id || "";
   const dests = d.destinations.length
     ? el("div", { className: "rcards" }, ...d.destinations.map((x) =>
         radioCard("dest", x.id, x.id === dest, `${storageKind(x.plugin_type)} · ${x.name}`, spaceLine(x).text, () => { dest = x.id; })))
-    : el("div", { className: "warn-note" }, "Хранилищ нет — копиям некуда ложиться. Заведите папку или S3 на вкладке «Хранилища».");
+    : el("div", { className: "warn-note" }, "Хранилищ нет — копиям некуда ложиться. Заведите хранилище в разделе «Хранилища».");
 
   const err = el("div", { className: "err" });
   const next = current ? current.version + 1 : 1;
@@ -617,7 +619,29 @@ function renameEditor(x) {
 // показывает, что ключи и путь верные.
 async function createDestination(body, err, btn) {
   btn.disabled = true;
+  err.textContent = "";
   try {
+    // Проба до создания (v1.21): ошибка в пароле или адресе всплывает здесь,
+    // в форме, а не мёртвым хранилищем в списке. Сервер может быть просто
+    // выключен — тогда оператор создаёт всё равно.
+    if (!btn.dataset.force) {
+      const probe = await api("/destinations/probe", { method: "POST",
+        body: { plugin_type: body.plugin_type, endpoint: body.endpoint, credentials: body.credentials } });
+      if (!probe.ok) {
+        err.textContent = `Нет доступа: ${probe.space?.error || "причина неизвестна"}. Исправьте настройки — или создайте всё равно, если сервер сейчас просто недоступен.`;
+        const label = btn.textContent;
+        btn.dataset.force = "1";
+        btn.textContent = "Создать всё равно";
+        btn.closest("section")?.addEventListener("input", () => {
+          delete btn.dataset.force;
+          btn.textContent = label;
+        }, { once: true });
+        btn.disabled = false;
+        return;
+      }
+      // Ключ SFTP-сервера — тот, которому поверила проба.
+      if (probe.host_key && !body.endpoint.host_key) body.endpoint.host_key = probe.host_key;
+    }
     const res = await api("/destinations", { method: "POST", body });
     let checked = null;
     try { checked = await api(`/destinations/${res.id}/check`, { method: "POST" }); } catch { /* проверим позже */ }

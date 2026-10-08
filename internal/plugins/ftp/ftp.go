@@ -15,6 +15,7 @@ import (
 	"context"
 	"crypto/rand"
 	"crypto/tls"
+	"crypto/x509"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -648,7 +649,7 @@ func (p *Plugin) connect(ctx context.Context, raw []byte) (*session, error) {
 		if ctxErr := ctx.Err(); ctxErr != nil {
 			err = ctxErr
 		}
-		return nil, fmt.Errorf("подключиться к FTP-серверу %s: %w", p.addr, err)
+		return nil, fmt.Errorf("подключиться к FTP-серверу %s: %w", p.addr, tlsHint(err))
 	}
 	s.c = c
 	// Ответ сервера на вход пароля не содержит — его можно показывать.
@@ -657,9 +658,30 @@ func (p *Plugin) connect(ctx context.Context, raw []byte) (*session, error) {
 		if ctxErr := ctx.Err(); ctxErr != nil {
 			err = ctxErr
 		}
-		return nil, fmt.Errorf("войти на FTP-сервер %s: %w", p.addr, err)
+		return nil, fmt.Errorf("войти на FTP-сервер %s: %w", p.addr, tlsHint(err))
 	}
 	return s, nil
+}
+
+// tlsHint добавляет к отказу проверки сертификата, что с ним делать:
+// английское «x509: certificate signed by unknown authority» оператору
+// ничего не говорит (v1.21). Исходная ошибка сохраняется.
+func tlsHint(err error) error {
+	var (
+		unknown x509.UnknownAuthorityError
+		host    x509.HostnameError
+		invalid x509.CertificateInvalidError
+	)
+	switch {
+	case errors.As(err, &unknown):
+		return fmt.Errorf("сертификат сервера подписан неизвестным центром (самоподписанный?) — "+
+			"если доверяете серверу, включите «не проверять сертификат»: %w", err)
+	case errors.As(err, &host):
+		return fmt.Errorf("сертификат выдан на другое имя — укажите сервер так, как в сертификате: %w", err)
+	case errors.As(err, &invalid) && invalid.Reason == x509.Expired:
+		return fmt.Errorf("срок сертификата сервера истёк: %w", err)
+	}
+	return err
 }
 
 // arm даёт очередной команде свой срок: долгая передача данных срок

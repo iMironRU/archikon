@@ -10,6 +10,8 @@ import (
 	"time"
 
 	"github.com/archikon/archikon/internal/core"
+	"github.com/archikon/archikon/internal/runtime"
+	"github.com/archikon/archikon/pkg/sdk"
 )
 
 // spaceView — замер места и доступа к хранилищу (v1.13).
@@ -33,6 +35,53 @@ func newSpaceView(checked time.Time, free, total sql.NullInt64, errText string) 
 		v.Unlimited = true
 	}
 	return v
+}
+
+// handleDestinationProbe — проба хранилища до создания (v1.21): то же
+// описание, что у POST /destinations, но ничего не сохраняется — ни журнал,
+// ни секреты. Без неё ошибка в пароле оставляла заведённое хранилище без
+// доступа, которое потом не исправить. Ответ 200 и при неудаче; 400 —
+// кривое описание, как у создания.
+func (s *Server) handleDestinationProbe(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		PluginType  string          `json:"plugin_type"`
+		Endpoint    json.RawMessage `json:"endpoint"`
+		Credentials json.RawMessage `json:"credentials,omitempty"`
+	}
+	if err := decodeBody(r, &body); err != nil {
+		writeError(w, http.StatusBadRequest, "не разобрать хранилище: "+err.Error())
+		return
+	}
+	if err := runtime.ValidateEndpoint(body.PluginType, body.Endpoint); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), time.Minute)
+	defer cancel()
+
+	view := &spaceView{CheckedAt: time.Now().UTC()}
+	out := map[string]any{"space": view}
+	endpoint, hostKey, err := runtime.PinHostKey(ctx, body.PluginType, body.Endpoint)
+	if err == nil {
+		out["host_key"] = hostKey
+		var storage sdk.StoragePlugin
+		if storage, err = runtime.BuildStorage(body.PluginType, endpoint); err == nil {
+			var free, total int64
+			if free, total, err = storage.CheckQuota(ctx, body.Credentials); err == nil {
+				if total > 0 {
+					view.FreeBytes, view.TotalBytes = &free, &total
+				} else {
+					view.Unlimited = true
+				}
+			}
+		}
+	}
+	if err != nil {
+		view.Error = err.Error()
+	}
+	out["ok"] = err == nil
+	s.logf("роль %s: проба хранилища %s: %s", roleOf(r.Context()), body.PluginType, okOr(view.Error))
+	writeJSON(w, http.StatusOK, out)
 }
 
 // handleDestinationCheck — «проверить доступ» (v1.13): замер места сейчас.

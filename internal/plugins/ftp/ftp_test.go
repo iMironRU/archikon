@@ -519,8 +519,13 @@ func TestFTPS(t *testing.T) {
 	// Самоподписанный сертификат без явного согласия оператора — отказ.
 	srv := startServer(t, withTLS(cert, false))
 	p := srv.plugin(t, map[string]any{"tls": TLSExplicit})
-	if _, _, err := p.CheckQuota(context.Background(), goodCreds); err == nil || !strings.Contains(err.Error(), "certificate") {
+	_, _, err := p.CheckQuota(context.Background(), goodCreds)
+	if err == nil || !strings.Contains(err.Error(), "certificate") {
 		t.Fatalf("непроверенный сертификат принят: %v", err)
+	}
+	// Оператору — что делать, а не только английское «x509: …» (v1.21).
+	if !strings.Contains(err.Error(), "не проверять сертификат") {
+		t.Fatalf("отказ без подсказки: %v", err)
 	}
 }
 

@@ -84,7 +84,7 @@ func TestRecalculateKeepFlags(t *testing.T) {
 		seedPoint(t, db, fmt.Sprintf("pt-%d", i), at(10+i, 3))
 	}
 
-	if err := RecalculateKeepFlags(context.Background(), db, "src-1", GFS{Daily: 2}, "UTC"); err != nil {
+	if err := RecalculateKeepFlags(context.Background(), db, "src-1", "pol-1", 1, GFS{Daily: 2}, "UTC"); err != nil {
 		t.Fatal(err)
 	}
 
@@ -105,7 +105,7 @@ func TestRecalculateSkipsFrozenPoints(t *testing.T) {
 	seedPoint(t, db, "pt-свежая", at(20, 3))
 	mustExec(t, db, `UPDATE R_RecoveryPoints SET retention_frozen=1, is_monthly_keep=1 WHERE id='pt-старая'`)
 
-	if err := RecalculateKeepFlags(context.Background(), db, "src-1", GFS{Daily: 1}, "UTC"); err != nil {
+	if err := RecalculateKeepFlags(context.Background(), db, "src-1", "pol-1", 1, GFS{Daily: 1}, "UTC"); err != nil {
 		t.Fatal(err)
 	}
 
@@ -118,10 +118,84 @@ func TestRecalculateSkipsFrozenPoints(t *testing.T) {
 	}
 }
 
+// Смена политики не ретроактивна (§5.4, v1.21) — случай со стенда: база
+// с «Классики» перешла на «Простую», и первая же копия по новой политике
+// отняла у утренней точки дневной слот, а месячный и недельный пересчёт по
+// схеме без месяцев снял — точку вычистили. Теперь старая линия считается по
+// своей схеме и уходит, лишь когда новых копий наберётся на её окно.
+func TestRecalculateKeepsOtherPolicyLines(t *testing.T) {
+	db := openDB(t)
+	mustExec(t, db, `INSERT INTO R_Policies
+		(id, version, name, cron_schedule, timezone, method_class, retention_preset,
+		 retention_gfs, verification_rules, destinations_json, channels_json)
+		VALUES ('pol-1', 1, 'Классика', '0 3 * * *', 'UTC', 'PHYSICAL', 'GFS_CLASSIC',
+		        '{}', '{}', '[]', '[]')`)
+	mustExec(t, db, `INSERT INTO D_BackupTasks (id, source_ref, policy_id, policy_version, status)
+		VALUES ('task-new','src-1','pol-2',1,'SUCCESS')`)
+	seedNew := func(id string, created time.Time) {
+		seedPoint(t, db, id, created)
+		mustExec(t, db, `UPDATE R_RecoveryPoints SET task_ref='task-new' WHERE id=?`, id)
+	}
+	recalc := func() {
+		t.Helper()
+		if err := RecalculateKeepFlags(context.Background(), db, "src-1", "pol-2", 1, PresetSimple, "UTC"); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	seedPoint(t, db, "pt-вчера", at(9, 3))
+	seedPoint(t, db, "pt-утро", at(10, 3))
+	// Флаги утренней точки по старой схеме — как их оставила её задача.
+	mustExec(t, db, `UPDATE R_RecoveryPoints SET is_weekly_keep=1, is_monthly_keep=1 WHERE id='pt-утро'`)
+	seedNew("pt-новая", at(10, 19))
+	recalc()
+
+	if got := flagsOf(t, db, "pt-утро"); !got.Daily || !got.Weekly || !got.Monthly {
+		t.Fatalf("утренняя точка старой политики потеряла слоты: %+v", got)
+	}
+	if !flagsOf(t, db, "pt-новая").Daily {
+		t.Fatal("копия новой политики без дневного слота")
+	}
+	if !flagsOf(t, db, "pt-вчера").Daily {
+		t.Fatal("вчерашняя точка старой политики потеряла дневной слот в окне 7")
+	}
+
+	// Новые копии двигают окно: через 12 месяцев копий утренняя уходит по
+	// своей схеме 7-4-12.
+	for m := 1; m <= 12; m++ {
+		seedNew(fmt.Sprintf("pt-м%d", m), time.Date(2026, time.Month(7+m), 15, 3, 0, 0, 0, time.UTC))
+	}
+	recalc()
+	if got := flagsOf(t, db, "pt-утро"); got.Any() {
+		t.Fatalf("через 12 месяцев новых копий утренняя всё ещё держится: %+v", got)
+	}
+}
+
+// Схема прежней версии не читается — линию не трогаем: лучше лишняя точка,
+// чем вычищенная по чужой схеме.
+func TestRecalculateLeavesUnknownLines(t *testing.T) {
+	db := openDB(t)
+	mustExec(t, db, `INSERT INTO D_BackupTasks (id, source_ref, policy_id, policy_version, status)
+		VALUES ('task-new','src-1','pol-2',1,'SUCCESS')`)
+	seedPoint(t, db, "pt-старая", at(1, 3))
+	mustExec(t, db, `UPDATE R_RecoveryPoints SET is_monthly_keep=1 WHERE id='pt-старая'`)
+	for d := 2; d <= 20; d++ {
+		id := fmt.Sprintf("pt-%d", d)
+		seedPoint(t, db, id, at(d, 3))
+		mustExec(t, db, `UPDATE R_RecoveryPoints SET task_ref='task-new' WHERE id=?`, id)
+	}
+	if err := RecalculateKeepFlags(context.Background(), db, "src-1", "pol-2", 1, PresetSimple, "UTC"); err != nil {
+		t.Fatal(err)
+	}
+	if got := flagsOf(t, db, "pt-старая"); !got.Daily || !got.Monthly {
+		t.Fatalf("флаги точки неизвестной линии тронуты: %+v", got)
+	}
+}
+
 func TestRecalculateRefusesUnknownTimezone(t *testing.T) {
 	db := openDB(t)
 	seedPoint(t, db, "pt-0", at(10, 3))
-	if err := RecalculateKeepFlags(context.Background(), db, "src-1", GFS{Daily: 1}, "Мордор/Барад-Дур"); err == nil {
+	if err := RecalculateKeepFlags(context.Background(), db, "src-1", "pol-1", 1, GFS{Daily: 1}, "Мордор/Барад-Дур"); err == nil {
 		t.Fatal("неизвестная TZ принята — границы суток уехали бы молча")
 	}
 }

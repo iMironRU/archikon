@@ -100,6 +100,7 @@ func (s *Server) Handler() http.Handler {
 
 	mux.HandleFunc("GET /api/v1/destinations", s.handleDestinations)
 	mux.HandleFunc("POST /api/v1/destinations", s.handleCreateDestination)
+	mux.HandleFunc("POST /api/v1/destinations/probe", s.handleDestinationProbe)
 	mux.HandleFunc("PUT /api/v1/destinations/{id}/throttle", s.handleDestinationThrottle)
 	mux.HandleFunc("PUT /api/v1/destinations/{id}/name", s.handleDestinationRename)
 	mux.HandleFunc("POST /api/v1/destinations/{id}/check", s.handleDestinationCheck)

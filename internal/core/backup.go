@@ -230,9 +230,10 @@ func RunBackup(
 		return finish(err)
 	}
 
-	// Флаги проставляются один раз, по версии политики ЭТОЙ задачи (§5.4):
-	// смена политики не ретроактивна.
-	if err := RecalculateKeepFlags(ctx, db, req.SourceRef, req.GFS, orUTC(req.Timezone)); err != nil {
+	// Линия этой задачи — по версии её политики, прежние линии — по своим
+	// схемам (§5.4, v1.21): смена политики не ретроактивна.
+	if err := RecalculateKeepFlags(ctx, db, req.SourceRef, req.PolicyID, req.PolicyVersion,
+		req.GFS, orUTC(req.Timezone)); err != nil {
 		return finish(err)
 	}
 

@@ -62,25 +62,36 @@ func (k Keep) Any() bool { return k.Daily || k.Weekly || k.Monthly }
 // Границы слотов — календарные, в TZ политики.
 // TODO(открытый вопрос, мастер §15): календарные vs скользящие окна.
 func ComputeKeepFlags(points []Point, gfs GFS, loc *time.Location) map[string]Keep {
+	return ComputeLineKeepFlags(points, points, gfs, loc)
+}
+
+// ComputeLineKeepFlags — флаги линии точек одной версии политики (v1.21).
+//
+// Представитель слота — последняя копия линии в нём: копия другой политики
+// его не вытесняет, иначе смена политики отнимала бы у старых точек слоты
+// (§5.4: существующие доживают по своим флагам). Окно — N самых свежих
+// слотов, где есть копии базы любой линии (all): старые точки уходят, когда
+// новых копий наберётся на окно их схемы, а без новых копий не уходят вовсе.
+func ComputeLineKeepFlags(line, all []Point, gfs GFS, loc *time.Location) map[string]Keep {
 	if loc == nil {
 		loc = time.UTC
 	}
-	flags := make(map[string]Keep, len(points))
-	for _, p := range points {
+	flags := make(map[string]Keep, len(line))
+	for _, p := range line {
 		flags[p.ID] = Keep{}
 	}
 
-	markSlots(points, flags, gfs.Daily, loc, daySlot, func(k *Keep) { k.Daily = true })
-	markSlots(points, flags, gfs.Weekly, loc, weekSlot, func(k *Keep) { k.Weekly = true })
-	markSlots(points, flags, gfs.Monthly, loc, monthSlot, func(k *Keep) { k.Monthly = true })
+	markSlots(line, all, flags, gfs.Daily, loc, daySlot, func(k *Keep) { k.Daily = true })
+	markSlots(line, all, flags, gfs.Weekly, loc, weekSlot, func(k *Keep) { k.Weekly = true })
+	markSlots(line, all, flags, gfs.Monthly, loc, monthSlot, func(k *Keep) { k.Monthly = true })
 
 	return flags
 }
 
-// markSlots оставляет по одной копии на слот — последнюю — и отбирает
-// самые свежие window слотов.
+// markSlots оставляет по одной копии линии на слот — последнюю — и отмечает
+// тех, чей слот среди window самых свежих слотов базы.
 func markSlots(
-	points []Point,
+	line, all []Point,
 	flags map[string]Keep,
 	window int,
 	loc *time.Location,
@@ -95,16 +106,20 @@ func markSlots(
 	// она ближе всего к состоянию на конец слота.
 	// TODO(открытый вопрос, мастер §15): «последняя копия слота» при нескольких за день.
 	last := make(map[string]Point)
-	for _, p := range points {
+	for _, p := range line {
 		slot := slotOf(p.CreatedAt, loc)
 		if prev, ok := last[slot]; !ok || p.CreatedAt.After(prev.CreatedAt) {
 			last[slot] = p
 		}
 	}
 
-	slots := make([]string, 0, len(last))
-	for slot := range last {
-		slots = append(slots, slot)
+	seen := make(map[string]bool)
+	slots := make([]string, 0, len(all))
+	for _, p := range all {
+		if slot := slotOf(p.CreatedAt, loc); !seen[slot] {
+			seen[slot] = true
+			slots = append(slots, slot)
+		}
 	}
 	// Ключи слотов лексикографически возрастают вместе со временем,
 	// поэтому обратная сортировка даёт «самые свежие сверху».
@@ -114,7 +129,10 @@ func markSlots(
 		if i >= window {
 			break
 		}
-		p := last[slot]
+		p, ok := last[slot]
+		if !ok {
+			continue // слот занят копиями другой линии
+		}
 		k := flags[p.ID]
 		set(&k)
 		flags[p.ID] = k

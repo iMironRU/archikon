@@ -19,12 +19,17 @@ type Destinations interface {
 
 // RecalculateKeepFlags пересчитывает GFS-флаги точек источника.
 //
-// Зовётся один раз при закрытии ЗадачиБэкапа — по версии политики этой задачи.
+// Зовётся при закрытии ЗадачиБэкапа. Точки делятся на линии по версии
+// политики задачи, снявшей точку (v1.21): линия этой задачи — по схеме и
+// поясу из аргументов, прежние линии — по своим, из R_Policies. Смена
+// политики не ретроактивна (§5.4): копия новой политики не отнимает слоты у
+// старых точек, а лишь двигает окно — старые уходят по своей схеме.
+//
 // Замороженные (retention_frozen=1) не трогаются: источник списан или линия
 // поглощена, новых копий не будет, пересчитывать нечего — точки доживают по
 // флагам на момент отрыва (§10.5 мастера).
 func RecalculateKeepFlags(
-	ctx context.Context, db *sql.DB, sourceRef string, gfs GFS, tz string,
+	ctx context.Context, db *sql.DB, sourceRef, policyID string, policyVersion int, gfs GFS, tz string,
 ) error {
 	loc, err := time.LoadLocation(tz)
 	if err != nil {
@@ -34,28 +39,68 @@ func RecalculateKeepFlags(
 		return fmt.Errorf("часовой пояс политики %q: %w", tz, err)
 	}
 
+	type line struct {
+		gfs    GFS
+		loc    *time.Location
+		known  bool
+		points []Point
+	}
+	current := fmt.Sprintf("%s\x00%d", policyID, policyVersion)
+	lines := map[string]*line{current: {gfs: gfs, loc: loc, known: true}}
+
 	rows, err := db.QueryContext(ctx,
-		`SELECT id, created_at FROM R_RecoveryPoints
-		  WHERE source_ref = ? AND artifact_state = 'ALIVE' AND retention_frozen = 0
-		  ORDER BY created_at`, sourceRef)
+		`SELECT p.id, p.created_at, t.policy_id, t.policy_version,
+		        pol.retention_preset, pol.retention_gfs, pol.timezone
+		   FROM R_RecoveryPoints p
+		   JOIN D_BackupTasks t ON t.id = p.task_ref
+		   LEFT JOIN R_Policies pol ON pol.id = t.policy_id AND pol.version = t.policy_version
+		  WHERE p.source_ref = ? AND p.artifact_state = 'ALIVE' AND p.retention_frozen = 0
+		  ORDER BY p.created_at`, sourceRef)
 	if err != nil {
 		return fmt.Errorf("прочитать точки источника %s: %w", sourceRef, err)
 	}
 	defer rows.Close()
 
-	var points []Point
+	var all []Point
 	for rows.Next() {
-		var p Point
-		if err := rows.Scan(&p.ID, &p.CreatedAt); err != nil {
+		var (
+			p                 Point
+			linePolicy        string
+			lineVersion       int
+			preset, raw, zone sql.NullString
+		)
+		if err := rows.Scan(&p.ID, &p.CreatedAt, &linePolicy, &lineVersion, &preset, &raw, &zone); err != nil {
 			return fmt.Errorf("разобрать точку: %w", err)
 		}
-		points = append(points, p)
+		all = append(all, p)
+		key := fmt.Sprintf("%s\x00%d", linePolicy, lineVersion)
+		l, ok := lines[key]
+		if !ok {
+			// Схема прежней версии не читается — линию не трогаем: снять флаги
+			// по чужой схеме значило бы вычистить точки, которые ещё нужны.
+			l = &line{}
+			if g, err := retentionOf(preset.String, raw.String); err == nil && preset.Valid {
+				if lz, err := time.LoadLocation(orUTC(zone.String)); err == nil {
+					l.gfs, l.loc, l.known = g, lz, true
+				}
+			}
+			lines[key] = l
+		}
+		l.points = append(l.points, p)
 	}
 	if err := rows.Err(); err != nil {
 		return fmt.Errorf("прочитать точки источника %s: %w", sourceRef, err)
 	}
 
-	flags := ComputeKeepFlags(points, gfs, loc)
+	flags := make(map[string]Keep, len(all))
+	for _, l := range lines {
+		if !l.known {
+			continue
+		}
+		for id, k := range ComputeLineKeepFlags(l.points, all, l.gfs, l.loc) {
+			flags[id] = k
+		}
+	}
 
 	tx, err := db.BeginTx(ctx, nil)
 	if err != nil {

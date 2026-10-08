@@ -375,7 +375,9 @@ function storageWhere(x) {
     case "local": return `Папка · ${ep.path || ""}`;
     case "s3": return ["S3", ep.endpoint && ep.endpoint.replace(/^https?:\/\//, ""), ep.bucket && `бакет ${ep.bucket}${ep.prefix ? "/" + ep.prefix : ""}`, ep.region].filter(Boolean).join(" · ");
     case "sftp": return ["SFTP", hostPort(22), ep.path].filter(Boolean).join(" · ");
-    case "ftp": return [ep.tls ? "FTPS" : "FTP", hostPort(ep.tls === "implicit" ? 990 : 21), ep.path].filter(Boolean).join(" · ");
+    // Слабое место FTP видно на карточке, а не только в форме (v1.21).
+    case "ftp": return [ep.tls ? "FTPS" : "FTP", hostPort(ep.tls === "implicit" ? 990 : 21), ep.path,
+      !ep.tls ? "без шифрования" : ep.tls_insecure && "сертификат не проверяется"].filter(Boolean).join(" · ");
     case "yandex_disk": return ["Яндекс Диск", ep.path || "disk:/Archikon"].join(" · ");
   }
   return storageKind(x.plugin_type);
