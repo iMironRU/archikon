@@ -20,7 +20,8 @@ import (
 )
 
 func (s *Server) handleState(w http.ResponseWriter, r *http.Request) {
-	writeJSON(w, http.StatusOK, map[string]string{"mode": s.Instance.Mode()})
+	// Версия — для установщика: убедиться, что после обновления поднялась новая (v1.17).
+	writeJSON(w, http.StatusOK, map[string]string{"mode": s.Instance.Mode(), "version": s.version()})
 }
 
 func (s *Server) handleUnlock(w http.ResponseWriter, r *http.Request) {

@@ -1,8 +1,14 @@
 package api
 
 import (
+	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"net/http"
+	"strings"
+
+	"github.com/google/uuid"
 
 	"github.com/archikon/archikon/internal/runtime"
 	"github.com/archikon/archikon/internal/selfbackup"
@@ -18,6 +24,65 @@ func (s *Server) requireRecovery(w http.ResponseWriter) bool {
 		return false
 	}
 	return true
+}
+
+// handleRecoveryInitialize — новый экземпляр (v1.17): ключи под фразой
+// оператора и первый токен оператора, без перезапуска демона.
+//
+// Фраза не сохраняется нигде — после перезапуска инстанс в LOCKED (§12.2).
+// Токен — сначала: если ключи не заведутся, неиспользованный токен удаляем;
+// наоборот (ключи есть, токена нет) войти было бы нечем.
+func (s *Server) handleRecoveryInitialize(w http.ResponseWriter, r *http.Request) {
+	if !s.requireRecovery(w) {
+		return
+	}
+	var body struct {
+		Passphrase string `json:"passphrase"`
+		TokenName  string `json:"token_name"`
+	}
+	if err := decodeBody(r, &body); err != nil {
+		writeError(w, http.StatusBadRequest, "не разобрать запрос: "+err.Error())
+		return
+	}
+	if len([]rune(body.Passphrase)) < minPassphraseRunes {
+		writeError(w, http.StatusBadRequest, "passphrase — не короче 12 символов")
+		return
+	}
+	name := strings.TrimSpace(body.TokenName)
+	if name == "" {
+		name = "первый вход"
+	}
+	if len([]rune(name)) > 64 {
+		writeError(w, http.StatusBadRequest, "имя токена — до 64 символов")
+		return
+	}
+
+	raw := make([]byte, 24)
+	if _, err := rand.Read(raw); err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	token := "ark_" + hex.EncodeToString(raw)
+	id := uuid.NewString()
+	if _, err := s.DB.ExecContext(r.Context(),
+		`INSERT INTO S_ApiTokens (id, name, role, token_hash) VALUES (?,?,?,?)`,
+		id, name, RoleOperator, hashToken(token)); err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	if err := s.Instance.Initialize(r.Context(), body.Passphrase, s.KDF); err != nil {
+		_, _ = s.DB.ExecContext(r.Context(), `DELETE FROM S_ApiTokens WHERE id = ?`, id)
+		code := http.StatusInternalServerError
+		if errors.Is(err, ErrNotClean) {
+			code = http.StatusConflict
+		}
+		writeError(w, code, err.Error())
+		return
+	}
+	s.logf("новый экземпляр: ключи заведены, выпущен первый токен оператора «%s»", name)
+	writeJSON(w, http.StatusCreated, map[string]string{
+		"token": token, "token_id": id, "token_name": name, "mode": s.Instance.Mode(),
+	})
 }
 
 // handleBootstrap — шаг 0 DR: админ вручную вводит creds назначения.
@@ -99,8 +164,10 @@ func (s *Server) handleRecoveryRestore(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	s.logf("DR: состояние восстановлено из %s, требуется перезапуск", body.Key)
+	s.logf("DR: состояние восстановлено из %s, демон перезапускается", body.Key)
+	// Ответ уйдёт раньше остановки: Shutdown дожидается идущих запросов.
+	s.Instance.RequestRestart()
 	writeJSON(w, http.StatusOK, map[string]string{
-		"status": "восстановлено; перезапустите демон для загрузки состояния",
+		"status": "восстановлено; Архикон перезапустится сам и попросит фразу",
 	})
 }

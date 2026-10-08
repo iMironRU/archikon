@@ -45,6 +45,9 @@ type Server struct {
 	// Scanner — сканер баз: настройка и последний проход (v1.13).
 	Scanner Scanner
 
+	// Version — версия сборки (v1.17): /state и /me, установщику и интерфейсу.
+	Version string
+
 	// KDF — параметры вывода KEK при смене passphrase. Пусто — боевые
 	// (crypto.DefaultKDF); тесты ставят дешёвые.
 	KDF crypto.KDFParams
@@ -78,6 +81,7 @@ func (s *Server) Handler() http.Handler {
 	// DR: открыты в RECOVERY (сами обработчики проверяют режим).
 	mux.HandleFunc("POST /api/v1/recovery/bootstrap", s.handleBootstrap)
 	mux.HandleFunc("POST /api/v1/recovery/restore", s.handleRecoveryRestore)
+	mux.HandleFunc("POST /api/v1/recovery/initialize", s.handleRecoveryInitialize)
 
 	mux.HandleFunc("GET /api/v1/me", s.handleMe)
 	mux.HandleFunc("GET /api/v1/sources", s.handleSources)
@@ -241,4 +245,12 @@ func decodeBody(r *http.Request, target any) error {
 	// умолчанию: настройка защиты — не то место, где угадывают.
 	decoder.DisallowUnknownFields()
 	return decoder.Decode(target)
+}
+
+// version — версия сборки; без неё — «dev» (запуск из исходников).
+func (s *Server) version() string {
+	if s.Version == "" {
+		return "dev"
+	}
+	return s.Version
 }

@@ -136,11 +136,104 @@ function renderUnlock() {
     lostServerNote()));
 }
 
-// ── RECOVERY: мастер восстановления экземпляра (§12.3, §13.4) ─────────────
+// ── Чистый экземпляр: новый или восстановить (§12.2, v1.17) ──────────────
+
+// renderRecovery — первый экран чистого экземпляра: завести новый (фраза и
+// первый токен оператора задаются здесь, нигде не хранятся) или поднять
+// прежний из самобэкапа.
+function renderRecovery() {
+  setChrome(false);
+  const choice = (iconName, title, text, onclick) => el("button", { type: "button", className: "choice-card", onclick },
+    el("span", { className: "gate-mark small" }, icon(iconName, 24)),
+    el("span", { className: "choice-card-body" }, el("span", { className: "choice-card-title" }, title), el("span", { className: "choice-card-text" }, text)),
+    icon("chevronRight", 20, "muted"));
+  render(el("div", { className: "wizard" },
+    el("header", { className: "wizard-head" },
+      el("h1", {}, "Архикон установлен"),
+      el("p", {}, "Это чистый экземпляр: политик, ключей и копий в нём нет. С чего начнём?")),
+    el("div", { className: "choice-cards" },
+      choice("shield", "Новый экземпляр", "Первая установка: задать фразу шифрования копий и получить токен оператора.", renderNewInstance),
+      choice("restore", "Восстановить из самобэкапа", "Сервер потерян, а самобэкап Архикона остался в папке или в S3.", renderRecoveryWizard)),
+    el("div", { className: "wizard-foot" }, `Чистый экземпляр · ${host()} · кто первым завершит настройку, тот и станет оператором`)));
+}
+
+// renderNewInstance — фраза и первый токен оператора (v1.17).
+function renderNewInstance() {
+  setChrome(false);
+  const pass = el("input", { type: "password", autocomplete: "new-password", placeholder: "не короче 12 символов", autofocus: true });
+  const repeat = el("input", { type: "password", autocomplete: "new-password", placeholder: "повторите" });
+  const tokenName = el("input", { type: "text", value: "первый вход", maxLength: 64 });
+  const err = el("div", { className: "gate-error", hidden: true });
+  const create = button("Создать экземпляр", { kind: "primary" });
+  const fail = (text) => { err.hidden = false; err.textContent = text; };
+
+  create.onclick = async () => {
+    err.hidden = true;
+    if ([...pass.value].length < 12) return fail("Фраза — не короче 12 символов.");
+    if (pass.value !== repeat.value) return fail("Повтор не совпадает.");
+    create.disabled = true;
+    try {
+      const res = await api("/recovery/initialize", { method: "POST", body: { passphrase: pass.value, token_name: tokenName.value.trim() } });
+      pass.value = repeat.value = "";
+      showFirstToken(res);
+    } catch (e) {
+      create.disabled = false;
+      fail(e.status === 409 ? "Экземпляр уже заведён — обновите страницу." : e.message);
+    }
+  };
+
+  render(el("div", { className: "wizard" },
+    el("header", { className: "wizard-head" },
+      el("button", { type: "button", className: "back plain", onclick: renderRecovery }, icon("back", 18), "Назад"),
+      el("h1", {}, "Новый экземпляр"),
+      el("p", {}, "Задайте фразу шифрования. Ею открываются ключи всех копий этого Архикона.")),
+    el("section", { className: "wizard-card" },
+      el("div", { className: "two" }, gateField("Passphrase", passwordField(pass, "фразу")), gateField("Ещё раз", passwordField(repeat, "фразу"))),
+      el("ol", { className: "numbered" },
+        el("li", {}, "Фразу ", el("b", {}, "нельзя восстановить"), ": потеряете её — копии не расшифровать. Запишите в менеджер паролей."),
+        el("li", {}, "Фраза нигде не хранится. После перезапуска сервера Архикон встанет в режим «заблокирован» и попросит её снова — до этого копии не снимаются."),
+        el("li", {}, "Вместе с экземпляром выпускается токен оператора: им входят в интерфейс и разблокируют Архикон.")),
+      gateField("Имя токена", tokenName, "по нему токен узнают в списке, например «ноутбук админа»"),
+      err,
+      el("div", { className: "side-actions" }, create))));
+}
+
+// showFirstToken — токен показывается один раз; войти — после «сохранил».
+function showFirstToken(res) {
+  const code = el("code", { className: "token-value big" }, res.token);
+  const saved = el("input", { type: "checkbox" });
+  const enter = button("Войти в Архикон", { kind: "primary", disabled: true, onclick: () => {
+    App.token = res.token;
+    localStorage.setItem("archikon_token", res.token);
+    boot();
+  } });
+  saved.onchange = () => { enter.disabled = !saved.checked; };
+  render(el("div", { className: "wizard" },
+    el("header", { className: "wizard-head" },
+      el("h1", {}, "Экземпляр создан"),
+      el("p", {}, "Ключи заведены, Архикон работает. Осталось сохранить токен оператора.")),
+    el("section", { className: "wizard-card" },
+      el("div", { className: "form-label" }, `Токен «${res.token_name}» · оператор`),
+      code,
+      el("div", { className: "side-actions" },
+        button("Скопировать", { onclick: async () => {
+          try { await navigator.clipboard.writeText(res.token); toast("Скопировано"); }
+          catch {
+            const range = document.createRange(); range.selectNodeContents(code);
+            getSelection().removeAllRanges(); getSelection().addRange(range);
+            toast("Выделено — скопируйте вручную");
+          }
+        } })),
+      el("div", { className: "warn-note" }, "Токен показывается один раз. Он нужен, чтобы войти с другого браузера и чтобы разблокировать Архикон после перезапуска сервера. Сохраните его рядом с фразой."),
+      el("label", { className: "check" }, saved, "Я сохранил токен и фразу"),
+      el("div", { className: "side-actions" }, enter))));
+}
+
+// ── Мастер восстановления экземпляра из самобэкапа (§12.3, §13.4) ────────
 
 const RECOVERY_STEPS = ["Хранилище", "Самобэкап", "Passphrase", "Перезапуск"];
 
-function renderRecovery() {
+function renderRecoveryWizard() {
   setChrome(false);
   const st = { step: 1, kind: "s3", backups: [], pick: null };
   // Поля живут между шагами: «Назад» не должен стирать введённое.
@@ -162,6 +255,7 @@ function renderRecovery() {
     const body = [null, step1, step2, step3, step4][st.step]();
     render(el("div", { className: "wizard" },
       el("header", { className: "wizard-head" },
+        el("button", { type: "button", className: "back plain", onclick: renderRecovery }, icon("back", 18), "Назад"),
         el("h1", {}, "Восстановление Архикона"),
         el("p", {}, "Это чистый экземпляр: политик, ключей и списка копий в нём нет. Поднимем их из самобэкапа в хранилище. Четыре шага, каждый объяснён.")),
       bar, body,
@@ -284,15 +378,15 @@ function renderRecovery() {
     return el("section", { className: "wizard-card" },
       el("div", { className: "result-head" }, el("span", { className: "result-badge ok" }, icon("check", 22)),
         el("div", {}, el("h2", {}, "Состояние восстановлено"), el("div", { className: "result-sub" }, b ? `из самобэкапа от ${fmtShort(b.CreatedAt)}` : ""))),
-      el("div", { className: "form-label" }, "Что сделать на сервере"),
+      el("div", { className: "form-label" }, "Что дальше"),
       el("ol", { className: "numbered" },
-        el("li", {}, "Задайте службе ", el("code", {}, "ARCHIKON_PASSPHRASE"), " и источники сканера ", el("code", {}, "ARCHIKON_SCAN_*"), ", как было на прежнем сервере."),
-        el("li", {}, "Перезапустите службу archikond."),
-        el("li", {}, "После перезапуска откроется экран разблокировки или входа: копии продолжат сниматься по расписанию.")),
+        el("li", {}, "Архикон перезапустится сам через несколько секунд и попросит фразу — ту же, что на прежнем сервере."),
+        el("li", {}, "Войти можно токеном с прежнего сервера: токены восстановлены вместе с состоянием."),
+        el("li", {}, "Источники сканера задаются у службы (установщик, параметры сканера) — проверьте, что они как на прежнем сервере.")),
       el("div", { className: "note" }, icon("info", 16, "muted"),
         "Базы 1С на новом сервере могут лежать по другим адресам. После первого скана Архикон спросит про каждую, которая не нашлась на прежнем месте."),
       el("div", { className: "side-actions" },
-        button("Проверить, перезапущен ли сервер", { kind: "primary", onclick: boot }),
+        button("Продолжить", { kind: "primary", onclick: boot }),
         button("Начать заново", { kind: "ghost-plain", onclick: () => { st.step = 1; draw(); } })));
   };
 

@@ -42,7 +42,8 @@ async function renderSettings(tab, { soft = false } = {}) {
 
   render(el("div", { className: "screen settings" },
     screenHead("Настройки"), tabs, body,
-    el("div", { className: "settings-foot" }, `Часовой пояс браузера: ${Intl.DateTimeFormat().resolvedOptions().timeZone}`),
+    el("div", { className: "settings-foot" }, [`Архикон ${App.me?.version || "—"}`, App.me?.instance,
+      `часовой пояс браузера ${Intl.DateTimeFormat().resolvedOptions().timeZone}`].filter(Boolean).join(" · ")),
   ), { soft });
   if (tab === "selfbackup") scheduleRefresh(d.selfbackup.running);
 }

@@ -44,6 +44,11 @@ type Instance struct {
 	unlocked     chan struct{}
 	unlockedOnce sync.Once
 
+	// restart закрывается, когда состояние восстановлено из самобэкапа: демон
+	// перезапускает себя сам и подхватывает его (v1.17).
+	restart     chan struct{}
+	restartOnce sync.Once
+
 	// recovery — назначение, введённое при DR-bootstrap. Держим между
 	// вызовами: bootstrap ввёл creds и увидел список, restore выбирает архив.
 	recovery *recoverySession
@@ -63,7 +68,7 @@ type recoverySession struct {
 // Чистый инстанс — это RECOVERY: намерения нет, ключей нет, и предлагать ему
 // ввести passphrase бессмысленно — расшифровывать нечего.
 func NewInstance(ctx context.Context, db *sql.DB) (*Instance, error) {
-	inst := &Instance{db: db, mode: ModeRecovery, unlocked: make(chan struct{})}
+	inst := &Instance{db: db, mode: ModeRecovery, unlocked: make(chan struct{}), restart: make(chan struct{})}
 
 	var masters int
 	if err := db.QueryRowContext(ctx, `SELECT COUNT(*) FROM S_MasterKeys`).Scan(&masters); err != nil {
@@ -97,6 +102,30 @@ func (i *Instance) Unlock(ctx context.Context, passphrase string) error {
 	return nil
 }
 
+// Initialize заводит ключи чистого инстанса: RECOVERY → NORMAL (v1.17).
+// crypto.Initialize сам откажет, если мастер-ключ уже есть.
+func (i *Instance) Initialize(ctx context.Context, passphrase string, params crypto.KDFParams) error {
+	if params == (crypto.KDFParams{}) {
+		params = crypto.DefaultKDF
+	}
+	i.mu.Lock()
+	defer i.mu.Unlock()
+	if i.mode != ModeRecovery {
+		return ErrNotClean
+	}
+	keyring, err := crypto.Initialize(ctx, i.db, passphrase, params)
+	if err != nil {
+		return err
+	}
+	i.keyring = keyring
+	i.mode = ModeNormal
+	i.markUnlocked()
+	return nil
+}
+
+// ErrNotClean — инстанс уже заведён: новый экземпляр поверх не создаётся.
+var ErrNotClean = errors.New("инстанс уже заведён: новый экземпляр создаётся только на чистом")
+
 // Adopt принимает уже развёрнутую связку ключей — так демон, поднявший ключи
 // при старте, отдаёт их API, не заставляя вводить passphrase дважды.
 func (i *Instance) Adopt(keyring *crypto.Keyring) {
@@ -106,6 +135,12 @@ func (i *Instance) Adopt(keyring *crypto.Keyring) {
 	i.mode = ModeNormal
 	i.markUnlocked()
 }
+
+// RequestRestart — состояние восстановлено, демону пора перезапуститься (v1.17).
+func (i *Instance) RequestRestart() { i.restartOnce.Do(func() { close(i.restart) }) }
+
+// RestartRequested закрывается по RequestRestart.
+func (i *Instance) RestartRequested() <-chan struct{} { return i.restart }
 
 // Unlocked закрывается, когда ключи развёрнуты.
 func (i *Instance) Unlocked() <-chan struct{} { return i.unlocked }

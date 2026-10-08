@@ -1,0 +1,5 @@
+﻿# Установщик Windows: CRLF при любом клоне — cmd.exe и PowerShell 5.1 так надёжнее.
+deploy/windows/*.cmd text eol=crlf
+deploy/windows/*.ps1 text eol=crlf
+deploy/windows/*.txt text eol=crlf
+deploy/*.ps1 text eol=crlf

@@ -41,26 +41,104 @@ import (
 	"github.com/archikon/archikon/pkg/sdk"
 )
 
+// version — версия сборки: вшивается при сборке релиза
+// (-ldflags "-X main.version=0.1.0"), из исходников — «dev» (v1.17).
+var version = "dev"
+
+// config — флаги демона.
+type config struct {
+	dataDir                    string
+	interval, rpo, verifyAfter time.Duration
+	verifyBatch                int
+	listen                     string
+	spaceEvery                 time.Duration
+	lowSpacePct                int
+}
+
+// errRestart — состояние восстановлено из самобэкапа, демону пора начать
+// заново: закрыть базу и на новом старте внести восстановленный файл (v1.17).
+var errRestart = errors.New("перезапуск после восстановления состояния")
+
 func main() {
-	dataDir := flag.String("data", "var", "каталог состояния инстанса")
-	interval := flag.Duration("tick", time.Minute, "период тика планировщика")
-	rpo := flag.Duration("rpo", core.DefaultRPO, "через сколько без копии поднимать алерт")
-	verifyAfter := flag.Duration("verify-after", 7*24*time.Hour, "как часто перепроверять точку целиком")
-	verifyBatch := flag.Int("verify-batch", 5, "сколько точек проверять целиком за проход")
-	listen := flag.String("listen", "127.0.0.1:8787", "адрес локального API")
-	spaceEvery := flag.Duration("space-every", 30*time.Minute, "как часто замерять место в хранилищах, 0 — не замерять")
-	lowSpacePct := flag.Int("low-space-pct", core.DefaultLowSpacePct, "свободно меньше этого процента — алерт о месте")
+	var cfg config
+	flag.StringVar(&cfg.dataDir, "data", "var", "каталог состояния инстанса")
+	flag.DurationVar(&cfg.interval, "tick", time.Minute, "период тика планировщика")
+	flag.DurationVar(&cfg.rpo, "rpo", core.DefaultRPO, "через сколько без копии поднимать алерт")
+	flag.DurationVar(&cfg.verifyAfter, "verify-after", 7*24*time.Hour, "как часто перепроверять точку целиком")
+	flag.IntVar(&cfg.verifyBatch, "verify-batch", 5, "сколько точек проверять целиком за проход")
+	flag.StringVar(&cfg.listen, "listen", "127.0.0.1:8787", "адрес локального API")
+	flag.DurationVar(&cfg.spaceEvery, "space-every", 30*time.Minute, "как часто замерять место в хранилищах, 0 — не замерять")
+	flag.IntVar(&cfg.lowSpacePct, "low-space-pct", core.DefaultLowSpacePct, "свободно меньше этого процента — алерт о месте")
+	logPath := flag.String("log", "", "файл журнала; пусто — консоль, у службы Windows — archikond.log в каталоге состояния")
+	showVersion := flag.Bool("version", false, "показать версию и выйти")
 	flag.Parse()
 
-	if err := run(*dataDir, *interval, *rpo, *verifyAfter, *verifyBatch, *listen, *spaceEvery, *lowSpacePct); err != nil {
+	if *showVersion {
+		fmt.Println("archikond", version)
+		return
+	}
+
+	// Служба Windows (v1.17): консоли нет — журнал в файл, остановку
+	// присылает диспетчер служб, а не Ctrl+C.
+	service := isWindowsService()
+	if service && *logPath == "" {
+		*logPath = filepath.Join(cfg.dataDir, "archikond.log")
+	}
+	if *logPath != "" {
+		closeLog, err := logToFile(*logPath)
+		if err != nil {
+			log.Fatalf("archikond: журнал %s: %v", *logPath, err)
+		}
+		defer closeLog()
+	}
+	log.Printf("archikon: версия %s", version)
+
+	if service {
+		if err := runService(func(ctx context.Context) error { return runLoop(ctx, cfg) }); err != nil {
+			log.Fatalf("archikond: служба: %v", err)
+		}
+		return
+	}
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	if err := runLoop(ctx, cfg); err != nil {
 		log.Fatalf("archikond: %v", err)
 	}
 }
 
-func run(
-	dataDir string, interval, rpo, verifyAfter time.Duration, verifyBatch int, listen string,
-	spaceEvery time.Duration, lowSpacePct int,
-) error {
+// runLoop — run, начатый заново после восстановления из самобэкапа: в том же
+// процессе, одинаково для службы и консоли (v1.17).
+func runLoop(ctx context.Context, cfg config) error {
+	for {
+		err := run(ctx, cfg)
+		if !errors.Is(err, errRestart) {
+			return err
+		}
+		log.Print("archikon: состояние восстановлено из самобэкапа — начинаю заново")
+	}
+}
+
+// logToFile пишет журнал в файл. Больше 10 МБ — при старте прежний уходит в
+// .1: службе некому чистить журнал руками.
+func logToFile(path string) (func(), error) {
+	if info, err := os.Stat(path); err == nil && info.Size() > 10<<20 {
+		_ = os.Rename(path, path+".1")
+	}
+	if err := os.MkdirAll(filepath.Dir(path), 0o750); err != nil {
+		return nil, err
+	}
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o640)
+	if err != nil {
+		return nil, err
+	}
+	log.SetOutput(f)
+	return func() { _ = f.Close() }, nil
+}
+
+func run(ctx context.Context, cfg config) error {
+	dataDir, listen := cfg.dataDir, cfg.listen
+	interval, rpo, verifyAfter, verifyBatch := cfg.interval, cfg.rpo, cfg.verifyAfter, cfg.verifyBatch
+	spaceEvery, lowSpacePct := cfg.spaceEvery, cfg.lowSpacePct
 	stagingDir := filepath.Join(dataDir, "staging")
 	for _, dir := range []string{dataDir, stagingDir} {
 		if err := os.MkdirAll(dir, 0o750); err != nil {
@@ -88,19 +166,19 @@ func run(
 		return err
 	}
 
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	defer stop()
-
 	passphrase := os.Getenv("ARCHIKON_PASSPHRASE")
 
-	// Чистый инстанс без passphrase — это RECOVERY: восстанавливать с нуля.
-	// Ключей нет, планировать нечего; поднимаем только API с DR-мастером и ждём.
+	var keyring *crypto.Keyring
 	if !hasKeys && passphrase == "" {
-		return serveRecovery(ctx, db, restoredPath, listen)
-	}
-
-	keyring, err := unlockOrInitialize(db, hasKeys, passphrase)
-	if err != nil {
+		// Чистый инстанс без passphrase — RECOVERY: оператор в PWA либо
+		// заводит новый экземпляр, либо восстанавливает его из самобэкапа.
+		// Новый — работаем дальше без перезапуска; восстановленный —
+		// начинаем заново, чтобы внести файл состояния (v1.17).
+		if keyring, err = serveRecovery(ctx, db, restoredPath, listen); err != nil || keyring == nil {
+			return err
+		}
+		log.Print("archikon: новый экземпляр заведён из интерфейса")
+	} else if keyring, err = unlockOrInitialize(db, hasKeys, passphrase); err != nil {
 		return err
 	}
 	if keyring == nil {
@@ -229,37 +307,39 @@ func run(
 	}
 }
 
-// serveRecovery поднимает API чистого инстанса и ждёт DR или остановки.
-// Планировщика и ключей нет — восстанавливать пока нечего.
-func serveRecovery(ctx context.Context, db *sql.DB, restoredPath, listen string) error {
-	log.Printf("archikon: режим RECOVERY, API на %s — ожидаю восстановление", listen)
+// serveRecovery поднимает API чистого инстанса и ждёт, чем кончится. Новый
+// экземпляр — отдаёт ключи; восстановление из самобэкапа — errRestart;
+// остановка — nil, nil. Планировщика здесь нет: ключей ещё нет.
+func serveRecovery(ctx context.Context, db *sql.DB, restoredPath, listen string) (*crypto.Keyring, error) {
+	log.Printf("archikon: режим RECOVERY, API на %s — новый экземпляр или восстановление из самобэкапа", listen)
 
 	instance, err := api.NewInstance(ctx, db)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	instance.RestoredPath = restoredPath
 
-	server := &http.Server{
-		Addr:              listen,
-		Handler:           (&api.Server{DB: db, Instance: instance, WebUI: webui.Handler(), Log: log.Default()}).Handler(),
-		ReadHeaderTimeout: 10 * time.Second,
-	}
-	listener, err := net.Listen("tcp", listen)
+	server, err := serve(listen, &api.Server{
+		DB: db, Instance: instance, Tokens: envTokens(), Version: version, WebUI: webui.Handler(), Log: log.Default(),
+	})
 	if err != nil {
-		return fmt.Errorf("занять адрес %s: %w", listen, err)
+		return nil, err
 	}
-	go func() {
-		if err := server.Serve(listener); err != nil && !errors.Is(err, http.ErrServerClosed) {
-			log.Printf("archikon: API остановлен: %v", err)
-		}
+	defer func() {
+		// Ответ мастеру должен уйти до остановки: Shutdown его дождётся.
+		shutdownCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+		defer cancel()
+		_ = server.Shutdown(shutdownCtx)
 	}()
 
-	<-ctx.Done()
-	shutdownCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
-	defer cancel()
-	_ = server.Shutdown(shutdownCtx)
-	return nil
+	select {
+	case <-ctx.Done():
+		return nil, nil
+	case <-instance.RestartRequested():
+		return nil, errRestart
+	case <-instance.Unlocked():
+		return instance.Keyring()
+	}
 }
 
 // adoptRestored вносит восстановленное DR-мастером состояние на место рабочей
@@ -401,6 +481,7 @@ func startAPI(
 		Scanner:     scanner,
 		StagingDir:  stagingDir,
 		Tokens:      tokens,
+		Version:     version,
 		WebUI:       webui.Handler(),
 		Log:         log.Default(),
 	})
@@ -448,7 +529,7 @@ func waitUnlock(ctx context.Context, db *sql.DB, listen string) (*crypto.Keyring
 		return nil, err
 	}
 	server, err := serve(listen, &api.Server{
-		DB: db, Instance: instance, Tokens: envTokens(), WebUI: webui.Handler(), Log: log.Default(),
+		DB: db, Instance: instance, Tokens: envTokens(), Version: version, WebUI: webui.Handler(), Log: log.Default(),
 	})
 	if err != nil {
 		return nil, err

@@ -108,3 +108,58 @@ func waitFor(t *testing.T, ok func() bool) {
 	}
 	t.Fatal("не дождались")
 }
+
+// Чистый старт без фразы — RECOVERY; новый экземпляр, заведённый из PWA,
+// отдаёт ключи, и демон работает дальше без перезапуска (v1.17).
+func TestCleanStartInitializesFromUI(t *testing.T) {
+	db, err := store.Open(filepath.Join(t.TempDir(), "archikon.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+
+	addr := freeAddr(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	type result struct {
+		kr  *crypto.Keyring
+		err error
+	}
+	done := make(chan result, 1)
+	go func() {
+		kr, err := serveRecovery(ctx, db, filepath.Join(t.TempDir(), "restored"), addr)
+		done <- result{kr, err}
+	}()
+
+	base := "http://" + addr + "/api/v1"
+	waitFor(t, func() bool {
+		res, err := http.Get(base + "/state")
+		if err != nil {
+			return false
+		}
+		defer res.Body.Close()
+		return res.StatusCode == http.StatusOK
+	})
+
+	res, err := http.Post(base+"/recovery/initialize", "application/json",
+		strings.NewReader(`{"passphrase":"фраза нового экземпляра"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = res.Body.Close()
+	if res.StatusCode != http.StatusCreated {
+		t.Fatalf("новый экземпляр: код %d", res.StatusCode)
+	}
+
+	select {
+	case r := <-done:
+		if r.err != nil || r.kr == nil {
+			t.Fatalf("после нового экземпляра: ключи %v, ошибка %v", r.kr != nil, r.err)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("демон не узнал о новом экземпляре")
+	}
+	if has, err := hasMasterKeys(db); err != nil || !has {
+		t.Fatalf("мастер-ключ не заведён: %v %v", has, err)
+	}
+}

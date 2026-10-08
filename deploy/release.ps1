@@ -1,0 +1,70 @@
+﻿<#
+.SYNOPSIS
+  Собрать релиз Архикона для Windows и (с -Publish) выложить на GitHub.
+
+.DESCRIPTION
+  dist\archikon-windows-amd64.zip — archikond.exe с вшитой версией, установщик
+  и обновлятор (deploy\windows), README; dist\SHA256SUMS — контрольная сумма.
+  С -Publish: тег v<версия>, push тега, релиз на GitHub через gh. Имя архива
+  постоянное — обновлятор ищет его в последнем релизе (design-doc v1.17).
+
+.EXAMPLE
+  .\deploy\release.ps1 -Version 0.1.0
+  .\deploy\release.ps1 -Version 0.1.0 -Publish
+#>
+param(
+  [Parameter(Mandatory = $true)][string]$Version,
+  [switch]$Publish
+)
+
+$ErrorActionPreference = "Stop"
+$Version = $Version.TrimStart("v")
+if ($Version -notmatch '^\d+\.\d+\.\d+$') { throw "Версия — три числа: 0.1.0" }
+
+$root = Split-Path $PSScriptRoot -Parent
+$dist = Join-Path $root "dist"
+$stage = Join-Path $dist "stage"
+$zip = Join-Path $dist "archikon-windows-amd64.zip"
+
+$go = Join-Path $root "..\.tools\go\bin\go.exe"
+if (-not (Test-Path $go)) { $go = "go" }
+
+Remove-Item $stage -Recurse -Force -ErrorAction SilentlyContinue
+New-Item -ItemType Directory -Force -Path $stage | Out-Null
+
+Write-Host "» Сборка archikond.exe $Version"
+$env:GOOS = "windows"; $env:GOARCH = "amd64"; $env:CGO_ENABLED = "0"
+Push-Location $root
+try {
+  & $go build -trimpath -ldflags "-s -w -X main.version=$Version" -o (Join-Path $stage "archikond.exe") ./cmd/archikond
+  if ($LASTEXITCODE -ne 0) { throw "go build не прошёл" }
+} finally { Pop-Location }
+
+$built = & (Join-Path $stage "archikond.exe") -version
+if ($built -ne "archikond $Version") { throw "Собранный exe говорит «$built», ожидалось «archikond $Version»" }
+
+Copy-Item (Join-Path $root "deploy\windows\*") $stage
+Remove-Item $zip -ErrorAction SilentlyContinue
+Compress-Archive -Path (Join-Path $stage "*") -DestinationPath $zip
+$hash = (Get-FileHash $zip -Algorithm SHA256).Hash.ToLower()
+Set-Content -Path (Join-Path $dist "SHA256SUMS") -Value "$hash  archikon-windows-amd64.zip" -Encoding ASCII
+Write-Host "+ $zip"
+Write-Host "+ SHA256 $hash"
+
+if (-not $Publish) { return }
+
+$tag = "v$Version"
+Push-Location $root
+try {
+  if (git status --porcelain) { throw "В рабочем каталоге есть незакоммиченное — релиз собирается из чистого дерева" }
+  $prev = git describe --tags --abbrev=0 2>$null
+  git tag -a $tag -m "Архикон $Version"
+  git push origin $tag
+  $range = if ($prev) { "$prev..$tag" } else { $tag }
+  $notes = Join-Path $dist "notes.md"
+  $log = git log $range --pretty="- %s" --no-merges
+  Set-Content -Path $notes -Value (@("Установка: распакуйте архив и запустите install.cmd. Обновление: update.cmd.", "") + $log) -Encoding UTF8
+  gh release create $tag $zip (Join-Path $dist "SHA256SUMS") --title "Архикон $Version" --notes-file $notes
+  if ($LASTEXITCODE -ne 0) { throw "gh release create не прошёл" }
+  Write-Host "+ Релиз $tag выложен"
+} finally { Pop-Location }

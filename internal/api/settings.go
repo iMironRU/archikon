@@ -242,5 +242,6 @@ func (s *Server) handleMe(w http.ResponseWriter, r *http.Request) {
 		"role":       roleOf(r.Context()),
 		"token_name": s.actorName(r.Context()),
 		"mode":       s.Instance.Mode(),
+		"version":    s.version(),
 	})
 }
