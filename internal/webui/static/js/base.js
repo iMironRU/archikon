@@ -188,29 +188,38 @@ function protectionPanel(s, st, policy, destinations, points) {
 // accessPanel — как Архикон достаёт базу: учётка бэкапа, папка для копии,
 // утилиты. Учётку API не показывает — только факт, что задана (мастер §14).
 function accessPanel(s) {
-  if (s.type === "FILE") {
-    return panel("Где лежит", null, kv(["Каталог", el("span", { className: "mono" }, s.coordinate)],
-      ["Способ копии", "снимок тома (VSS): база не останавливается"]));
-  }
-
-  const ms = s.method_settings || {};
+  // Проверка — то же, с чего начинается задача копии (probe стратегии), но
+  // без копии: проблему видно до ночи, а не по упавшей задаче (v1.13).
   const result = el("div", { className: "check-result", hidden: true });
+  const file = s.type === "FILE";
   const check = async (btn) => {
     btn.disabled = true;
     result.hidden = false;
     result.className = "check-result";
-    result.textContent = "проверяю подключение…";
+    result.textContent = file ? "проверяю, можно ли снять копию…" : "проверяю подключение…";
     try {
       const r = await api(`/sources/${s.native_id}/check`, { method: "POST" });
       result.className = `check-result ${r.ok ? "ok" : "warn"}`;
       result.replaceChildren(icon(r.ok ? "check" : "warning", 16),
-        r.ok ? `подключение есть · ${r.method}` : (r.reasons || []).join("; ") || r.status);
+        r.ok ? (file ? `копию снять можно · ${r.method}` : `подключение есть · ${r.method}`) : (r.reasons || []).join("; ") || r.status);
     } catch (e) {
       result.className = "check-result danger";
       result.textContent = e.message;
     }
     btn.disabled = false;
   };
+
+  if (file) {
+    const checkBtn = button("Проверить", { kind: "outline", size: "md" });
+    checkBtn.onclick = () => check(checkBtn);
+    return panel("Где лежит", null,
+      kv(["Каталог", el("span", { className: "mono" }, s.coordinate)],
+        ["Способ копии", "снимок тома (VSS): база не останавливается; нужны права администратора — Архикон работает службой"]),
+      result,
+      canOperate() ? el("div", { className: "panel-actions wrap" }, checkBtn) : "");
+  }
+
+  const ms = s.method_settings || {};
 
   const creds = s.has_credentials
     ? el("span", { className: "with-icon" }, icon("check", 16, "ok"), "задана · пароль скрыт")

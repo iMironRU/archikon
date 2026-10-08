@@ -251,7 +251,7 @@ const methodShort = (c) => ({ SNAPSHOT: "Снимок", PHYSICAL: "MS SQL", LOGI
 const alertTitle = (t) => ({
   BACKUP_FAILED: "Задача бэкапа упала",
   NO_BACKUP_FOR_DAYS: "База давно не копировалась",
-  PREFLIGHT_REFUSED: "Отказ pre-flight",
+  PREFLIGHT_REFUSED: "Копию не начали: проверка перед копией не прошла",
   VERIFY_REGRESSION: "Копия перестала быть восстановимой",
   INTEGRITY_FAILED: "Файл копии побился или пропал",
   COPY_DETECTED: "Найдена копия защищаемых данных",

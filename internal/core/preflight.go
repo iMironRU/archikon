@@ -9,6 +9,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 
 	"github.com/archikon/archikon/pkg/sdk"
 )
@@ -74,8 +75,13 @@ type UnavailableError struct {
 	Reasons []string
 }
 
+// Error — причины словами стратегии: это текст для оператора в задаче и
+// алерте, а не отладочный дамп (статус probe — без «DEGRADED [...]»).
 func (e *UnavailableError) Error() string {
-	return fmt.Sprintf("%v: probe вернул %s %v", ErrSourceUnavailable, e.Status, e.Reasons)
+	if len(e.Reasons) == 0 {
+		return fmt.Sprintf("%v: проверка перед копией не прошла (%s)", ErrSourceUnavailable, e.Status)
+	}
+	return fmt.Sprintf("%v: %s", ErrSourceUnavailable, strings.Join(e.Reasons, "; "))
 }
 
 func (e *UnavailableError) Unwrap() error { return ErrSourceUnavailable }
