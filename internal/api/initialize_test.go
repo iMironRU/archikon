@@ -109,3 +109,13 @@ func TestStateShowsVersion(t *testing.T) {
 		t.Fatalf("/state: %v", st)
 	}
 }
+
+// На чистом инстансе данные — 423 «режим RECOVERY», а не 401: токенов здесь
+// ещё нет, и «нужен токен» только запутал бы (v1.19).
+func TestRecoveryAnswersLockedNotUnauthorized(t *testing.T) {
+	env := newCleanEnv(t)
+	rec := env.do(t, http.MethodGet, "/api/v1/catalog", "", nil)
+	if rec.Code != http.StatusLocked {
+		t.Fatalf("код %d, ожидался 423", rec.Code)
+	}
+}

@@ -47,8 +47,16 @@ type ProtectedSource struct {
 	Destinations   []string
 
 	LastSuccessAt sql.NullTime
+	// LastFailureAt — конец последней упавшей задачи по расписанию (v1.19):
+	// повтор после отказа — не раньше чем через ScheduleRetry.
+	LastFailureAt sql.NullTime
 	PolicyCreated time.Time
 }
+
+// ScheduleRetry — пауза перед повтором после упавшей задачи по расписанию
+// (v1.19). Без неё просроченный слот повторялся бы на каждом тике: упавшая
+// задача и алерт раз в минуту, пока не починят.
+const ScheduleRetry = time.Hour
 
 // Scheduler — периодический тик: снять что положено, вычистить что истекло,
 // пожаловаться на то, чего нет.
@@ -285,13 +293,15 @@ func (s *Scheduler) runLocked(ctx context.Context, src ProtectedSource, taskID, 
 			errors.Is(err, ErrSourceUnavailable) {
 			alertType = AlertPreflightRefused
 		}
-		_ = Raise(ctx, s.DB, Alert{
+		// Раз в сутки на базу (v1.19): повтор через час дал бы алерт на каждую
+		// попытку, а причина та же. Свежая причина видна в истории задач.
+		_ = RaiseOnce(ctx, s.DB, Alert{
 			Class:    sdk.ClassOperational,
 			Type:     alertType,
 			Severity: sdk.SeverityHigh,
 			SourceID: src.NativeID,
 			Payload:  map[string]any{"reason": err.Error(), "policy": src.PolicyID},
-		})
+		}, 24*time.Hour)
 		return err
 	}
 	return nil
@@ -360,13 +370,23 @@ func IsDue(src ProtectedSource, now time.Time) (bool, error) {
 
 // NextRun — ближайший слот расписания после последней удачной копии (или
 // после взятия под защиту), в часовом поясе политики. Слот в прошлом значит
-// «копия просрочена, снимется на ближайшем тике».
+// «копия просрочена, снимется на ближайшем тике». Упала задача по расписанию
+// после последней удачной — не раньше чем через ScheduleRetry (v1.19).
 func NextRun(src ProtectedSource) (time.Time, error) {
 	anchor := src.PolicyCreated
 	if src.LastSuccessAt.Valid {
 		anchor = src.LastSuccessAt.Time
 	}
-	return NextSlot(src.CronSchedule, src.Timezone, anchor)
+	next, err := NextSlot(src.CronSchedule, src.Timezone, anchor)
+	if err != nil {
+		return next, err
+	}
+	if src.LastFailureAt.Valid && src.LastFailureAt.Time.After(anchor) {
+		if retry := src.LastFailureAt.Time.Add(ScheduleRetry); retry.After(next) {
+			return retry, nil
+		}
+	}
+	return next, nil
 }
 
 // NextSlot — первый слот расписания после after, в поясе политики. Им же
@@ -443,7 +463,9 @@ func loadProtected(ctx context.Context, db *sql.DB, filter string, args ...any) 
 		        p.retention_preset, p.retention_gfs, p.naming_template,
 		        p.encryption_enabled, p.destinations_json, p.created_at,
 		        (SELECT MAX(t.end_time) FROM D_BackupTasks t
-		          WHERE t.source_ref = s.native_id AND t.status = 'SUCCESS')
+		          WHERE t.source_ref = s.native_id AND t.status = 'SUCCESS'),
+		        (SELECT MAX(t.end_time) FROM D_BackupTasks t
+		          WHERE t.source_ref = s.native_id AND t.status = 'FAILED' AND t.started_by = 'schedule')
 		   FROM R_Sources s
 		   JOIN R_Policies p
 		     ON p.id = s.active_policy_id AND p.version = s.active_policy_version
@@ -463,13 +485,14 @@ func loadProtected(ctx context.Context, db *sql.DB, filter string, args ...any) 
 			encryption int
 			// Агрегат MAX() драйвер отдаёт строкой, а не временем: разбираем сами.
 			lastSuccess sql.NullString
+			lastFailure sql.NullString
 		)
 		if err := rows.Scan(
 			&src.NativeID, &src.Name, &src.Engine, &src.Status, &src.Coordinate,
 			&src.Lineage, &src.DataCategory,
 			&src.PolicyID, &src.PolicyVersion, &src.PolicyName, &src.MethodClass,
 			&src.CronSchedule, &src.Timezone, &preset, &rawGFS, &src.NamingTemplate,
-			&encryption, &rawDests, &src.PolicyCreated, &lastSuccess,
+			&encryption, &rawDests, &src.PolicyCreated, &lastSuccess, &lastFailure,
 		); err != nil {
 			return nil, fmt.Errorf("разобрать защищаемый источник: %w", err)
 		}
@@ -486,6 +509,13 @@ func loadProtected(ctx context.Context, db *sql.DB, filter string, args ...any) 
 				return nil, fmt.Errorf("источник %s: %w", src.NativeID, err)
 			}
 			src.LastSuccessAt = sql.NullTime{Time: at, Valid: true}
+		}
+		if lastFailure.Valid {
+			at, err := parseSQLiteTime(lastFailure.String)
+			if err != nil {
+				return nil, fmt.Errorf("источник %s: %w", src.NativeID, err)
+			}
+			src.LastFailureAt = sql.NullTime{Time: at, Valid: true}
 		}
 		if err := json.Unmarshal([]byte(rawDests), &src.Destinations); err != nil {
 			return nil, fmt.Errorf("разобрать назначения политики %s: %w", src.PolicyID, err)

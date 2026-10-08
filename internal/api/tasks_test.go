@@ -202,8 +202,9 @@ func TestSourcesShowActivity(t *testing.T) {
 	if src.LastTask == nil || src.LastTask.ID != "task-2" || src.LastTask.Error != "обрыв связи" {
 		t.Fatalf("последняя задача: %+v", src.LastTask)
 	}
-	// Отсчёт — от удачной копии, а не от упавшей задачи: как у планировщика.
-	wantNext := time.Date(2026, 10, 5, 3, 0, 0, 0, time.UTC)
+	// Слот 03:00 — от удачной копии, но задача по расписанию упала в 03:01:
+	// повтор не раньше чем через час (v1.19), как у планировщика.
+	wantNext := time.Date(2026, 10, 5, 4, 1, 0, 0, time.UTC)
 	if src.NextRunAt == nil || !src.NextRunAt.Equal(wantNext) {
 		t.Fatalf("следующий слот: %v, ожидался %s", src.NextRunAt, wantNext)
 	}

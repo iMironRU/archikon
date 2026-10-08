@@ -373,3 +373,33 @@ func TestRaiseOnceNeverSuppressesGovernance(t *testing.T) {
 		t.Fatalf("governance-алертов %d из 3 — их заглушили", count)
 	}
 }
+
+// Упала задача по расписанию — повтор не раньше чем через час, а не на каждом
+// тике; алерт об отказе — раз в сутки (v1.19).
+func TestScheduleRetriesHourlyAfterFailure(t *testing.T) {
+	slot := time.Date(2026, 10, 5, 3, 0, 0, 0, time.UTC)
+	src := ProtectedSource{
+		CronSchedule: "0 3 * * *", Timezone: "UTC",
+		PolicyCreated: slot.Add(-48 * time.Hour),
+		LastSuccessAt: sql.NullTime{Time: slot.Add(-24 * time.Hour), Valid: true},
+		LastFailureAt: sql.NullTime{Time: slot.Add(time.Minute), Valid: true},
+	}
+	for _, tc := range []struct {
+		now  time.Time
+		want bool
+	}{
+		{slot.Add(2 * time.Minute), false},
+		{slot.Add(59 * time.Minute), false},
+		{slot.Add(61 * time.Minute), true},
+	} {
+		due, err := IsDue(src, tc.now)
+		if err != nil || due != tc.want {
+			t.Fatalf("в %s: пора %v (ошибка %v), ожидалось %v", tc.now.Format("15:04"), due, err, tc.want)
+		}
+	}
+	// Упавшая задача раньше удачной копии на расписание не влияет.
+	src.LastFailureAt = sql.NullTime{Time: slot.Add(-25 * time.Hour), Valid: true}
+	if due, _ := IsDue(src, slot.Add(time.Minute)); !due {
+		t.Fatal("старый отказ отложил слот")
+	}
+}

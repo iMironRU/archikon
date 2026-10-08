@@ -122,7 +122,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/v1/tokens", s.handleCreateToken)
 	mux.HandleFunc("DELETE /api/v1/tokens/{id}", s.handleRevokeToken)
 
-	apiHandler := s.authenticate(s.gate(mux))
+	apiHandler := s.recoveryGate(s.authenticate(s.gate(mux)))
 
 	// PWA-оболочка отдаётся вне контура авторизации и гейта: это статика, с
 	// которой пользователь как раз и вводит passphrase/токен. Данные она берёт
@@ -153,6 +153,20 @@ func (s *Server) gate(next http.Handler) http.Handler {
 		}
 		if mode := s.Instance.Mode(); mode != ModeNormal {
 			writeError(w, http.StatusLocked, "инстанс в режиме "+mode)
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
+// recoveryGate — на чистом инстансе (RECOVERY) токенов нет вовсе: всё, кроме
+// /state и /recovery/*, — честное 423 до проверки токена, а не 401 (§12.3,
+// v1.19). На LOCKED порядок прежний: анониму — 401, заблокированность тоже
+// сведения.
+func (s *Server) recoveryGate(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if s.Instance.Mode() == ModeRecovery && !alwaysOpen(r.URL.Path) {
+			writeError(w, http.StatusLocked, "инстанс в режиме "+ModeRecovery)
 			return
 		}
 		next.ServeHTTP(w, r)
