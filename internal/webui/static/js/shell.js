@@ -6,12 +6,14 @@
 // #/restore/<id>, #/policies, #/storage, #/alerts, #/settings, #/more. Хэш, а не путь: оболочка одна,
 // service worker держит её офлайн, сервер про маршруты ничего не знает.
 
-// Меню: на телефоне пять пунктов (README дизайна), остальное — в «Ещё».
+// Меню: на телефоне пять пунктов (README дизайна), остальное — в «Ещё». На
+// десктопе хранилища — отдельным пунктом: внутри «Политик» их не находили.
 const NAV = [
   { key: "overview", label: "Обзор", icon: "home", phone: true, desk: true },
   { key: "bases", label: "Базы", icon: "database", phone: true, desk: true },
   { key: "copies", label: "Копии", icon: "copies", phone: true, desk: true },
   { key: "policies", label: "Политики", icon: "policy", desk: true },
+  { key: "storage", label: "Хранилища", icon: "folder", desk: true },
   { key: "alerts", label: "Алерты", icon: "bell", phone: true, desk: true },
   { key: "settings", label: "Настройки", icon: "settings", desk: true },
   { key: "more", label: "Ещё", icon: "more", phone: true },
@@ -32,7 +34,7 @@ const ROUTES = {
 
 // Какой пункт меню подсвечен на маршруте. На телефоне политики и настройки
 // живут в «Ещё».
-const NAV_OF = { base: "bases", restore: "bases", storage: "policies" };
+const NAV_OF = { base: "bases", restore: "bases" };
 const PHONE_NAV_OF = { base: "bases", restore: "bases", policies: "more", storage: "more", settings: "more" };
 
 function parseRoute() {

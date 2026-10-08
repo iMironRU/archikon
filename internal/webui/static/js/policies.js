@@ -24,7 +24,9 @@ async function renderPolicies(tab = "policies", { soft = false } = {}) {
   const active = d.policies.filter((p) => p.active);
   if (PolicyUI.panel && PolicyUI.panel.tab !== tab) PolicyUI.panel = null;
 
-  const switcher = el("nav", { className: "segmented" },
+  // Переключатель — на телефоне: там оба раздела живут в «Ещё». На десктопе
+  // у каждого свой пункт меню.
+  const switcher = el("nav", { className: "segmented phone-only" },
     el("a", { href: "#/policies", ariaCurrent: tab === "policies" ? "page" : null }, `Политики · ${active.length}`),
     el("a", { href: "#/storage", ariaCurrent: tab === "storage" ? "page" : null }, `Хранилища · ${d.destinations.length}`));
   for (const a of switcher.children) if (!a.ariaCurrent) a.removeAttribute("aria-current");
