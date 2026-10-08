@@ -573,7 +573,14 @@ func (p *Plugin) connect(ctx context.Context, creds []byte) (*session, error) {
 		if hostKeyErr != nil {
 			return fail(hostKeyErr)
 		}
-		return fail(fmt.Errorf("подключиться к SFTP-серверу %s как %s: %w", p.addr, cfg.User, ctxCause(ctx, err)))
+		err = ctxCause(ctx, err)
+		// У x/crypto/ssh отказ входа — только текстом; оператору нужен смысл,
+		// а не «unable to authenticate» (v1.21).
+		if strings.Contains(err.Error(), "unable to authenticate") {
+			return fail(fmt.Errorf("подключиться к SFTP-серверу %s как %s: сервер не принял "+
+				"пользователя, пароль или ключ: %w", p.addr, cfg.User, err))
+		}
+		return fail(fmt.Errorf("подключиться к SFTP-серверу %s как %s: %w", p.addr, cfg.User, err))
 	}
 	client := ssh.NewClient(sc, chans, reqs)
 	sc2, err := pkgsftp.NewClient(client)

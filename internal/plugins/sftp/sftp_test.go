@@ -367,6 +367,10 @@ func TestWrongPasswordRefused(t *testing.T) {
 	if strings.Contains(err.Error(), "неверный-пароль") {
 		t.Fatalf("пароль попал в ошибку: %v", err)
 	}
+	// Оператору — что не так, а не только «ssh: unable to authenticate» (v1.21).
+	if !strings.Contains(err.Error(), "сервер не принял") {
+		t.Fatalf("отказ входа без подсказки: %v", err)
+	}
 	srv.waitIdle(t)
 }
 
