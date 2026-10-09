@@ -865,3 +865,8 @@ textarea { min-height: 84px; resize: vertical; }
   .split.with-panel .split-main { display: flex; }
   .rcards.four { grid-template-columns: repeat(4, minmax(0, 1fr)); }
 }
+
+/* Каналы уведомлений (v1.26) */
+.channel-row { align-items: flex-start; }
+.channel-row .row-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 8px; }
+.channel-row .check-result { margin-top: 6px; }

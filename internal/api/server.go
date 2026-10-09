@@ -98,6 +98,13 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/v1/policies", s.handleCreatePolicy)
 	mux.HandleFunc("POST /api/v1/policies/{id}/versions", s.handlePolicyVersion)
 
+	mux.HandleFunc("GET /api/v1/channels", s.handleChannels)
+	mux.HandleFunc("POST /api/v1/channels", s.handleCreateChannel)
+	mux.HandleFunc("POST /api/v1/channels/probe", s.handleChannelProbe)
+	mux.HandleFunc("PUT /api/v1/channels/{id}", s.handleUpdateChannel)
+	mux.HandleFunc("PUT /api/v1/channels/{id}/access", s.handleChannelAccess)
+	mux.HandleFunc("DELETE /api/v1/channels/{id}", s.handleDeleteChannel)
+	mux.HandleFunc("POST /api/v1/channels/{id}/test", s.handleChannelTest)
 	mux.HandleFunc("GET /api/v1/destinations", s.handleDestinations)
 	mux.HandleFunc("POST /api/v1/destinations", s.handleCreateDestination)
 	mux.HandleFunc("POST /api/v1/destinations/probe", s.handleDestinationProbe)

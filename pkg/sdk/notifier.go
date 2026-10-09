@@ -46,7 +46,25 @@ type Message struct {
 
 // NotifierPlugin — контракт канала уведомлений.
 // Упал → очередь ретрая; бэкап от этого не страдает.
+//
+// Плагин поднимается из описания канала без секретов (адрес сервера, чат,
+// получатели — JSON, как endpoint хранилища; проверяется при создании, без
+// сети), секреты (пароль SMTP, токен бота) приходят в Send из S_Secrets —
+// как креды хранилища (v1.26). Ни секреты, ни тело ответа сервера с ними
+// в текст ошибки не попадают.
 type NotifierPlugin interface {
 	Manifest() NotifierManifest
-	Send(ctx context.Context, msg Message, config []byte) error
+	Send(ctx context.Context, msg Message, creds []byte) error
 }
+
+// Поля Message.Payload, которые ядро заполняет всегда (v1.26): плагин может
+// рендерить из них, не разбирая BodyPlain.
+const (
+	PayloadType     = "type"     // код алерта (BACKUP_FAILED, …) или TEST
+	PayloadTitle    = "title"    // заголовок словами: «Копия не снялась»
+	PayloadClass    = "class"    // класс словами: «операционный» / «governance» / «инфо»
+	PayloadSeverity = "severity" // важность словами: «важно» / «внимание» / «к сведению»
+	PayloadSource   = "source"   // имя базы, если алерт о базе
+	PayloadInstance = "instance" // имя машины инстанса Архикона
+	PayloadAt       = "at"       // когда случилось, RFC 3339
+)

@@ -43,6 +43,10 @@ type Channel struct {
 	Name              string   `json:"name"`
 	PluginType        string   `json:"plugin_type"`
 	SubscribedClasses []string `json:"subscribed_classes"`
+	// Config — описание канала без секретов: SMTP-сервер и адреса, чат (v1.26).
+	Config json.RawMessage `json:"config,omitempty"`
+	// Disabled — канал выключен: не получает и не копит (v1.26).
+	Disabled bool `json:"disabled,omitempty"`
 }
 
 // SourceDesired — только desired-поля источника. Роль, статус, координата и
@@ -200,6 +204,11 @@ func projectDestination(ctx context.Context, tx *sql.Tx, e Event) error {
 
 func projectChannel(ctx context.Context, tx *sql.Tx, e Event) error {
 	if e.Action == ActionDelete {
+		// Очередь доставки канала уходит вместе с ним (v1.26).
+		if _, err := tx.ExecContext(ctx,
+			`DELETE FROM S_AlertDeliveries WHERE channel_ref = ?`, e.EntityID); err != nil {
+			return fmt.Errorf("убрать очередь канала %s: %w", e.EntityID, err)
+		}
 		if _, err := tx.ExecContext(ctx,
 			`DELETE FROM R_NotificationChannels WHERE id = ?`, e.EntityID); err != nil {
 			return fmt.Errorf("удалить канал %s: %w", e.EntityID, err)
@@ -215,14 +224,24 @@ func projectChannel(ctx context.Context, tx *sql.Tx, e Event) error {
 	if err != nil {
 		return fmt.Errorf("сериализовать подписки канала %s: %w", e.EntityID, err)
 	}
+	// subscribed_since — с какого момента канал получает алерты: при создании,
+	// смене подписки и включении. Иначе канал получил бы архив старого (v1.26).
 	_, err = tx.ExecContext(ctx,
-		`INSERT INTO R_NotificationChannels (id, name, plugin_type, subscribed_classes)
-		 VALUES (?,?,?,?)
+		`INSERT INTO R_NotificationChannels
+		     (id, name, plugin_type, subscribed_classes, config_json, enabled, subscribed_since)
+		 VALUES (?,?,?,?,?,?, CURRENT_TIMESTAMP)
 		 ON CONFLICT(id) DO UPDATE SET
+		     subscribed_since = CASE
+		         WHEN R_NotificationChannels.subscribed_classes <> excluded.subscribed_classes
+		           OR (R_NotificationChannels.enabled = 0 AND excluded.enabled = 1)
+		           OR R_NotificationChannels.subscribed_since IS NULL
+		         THEN CURRENT_TIMESTAMP ELSE R_NotificationChannels.subscribed_since END,
 		     name = excluded.name,
 		     plugin_type = excluded.plugin_type,
-		     subscribed_classes = excluded.subscribed_classes`,
-		e.EntityID, c.Name, c.PluginType, string(classes))
+		     subscribed_classes = excluded.subscribed_classes,
+		     config_json = excluded.config_json,
+		     enabled = excluded.enabled`,
+		e.EntityID, c.Name, c.PluginType, string(classes), rawOr(c.Config, "{}"), boolToInt(!c.Disabled))
 	if err != nil {
 		return fmt.Errorf("сохранить канал %s: %w", e.EntityID, err)
 	}

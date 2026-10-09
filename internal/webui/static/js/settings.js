@@ -12,13 +12,13 @@ async function renderSettings(tab, { soft = false } = {}) {
   if (!soft) render(loading("Настройки"));
   let d;
   try {
-    const [selfbackup, destinations, scan] = await Promise.all([
-      api("/settings/selfbackup"), api("/destinations"), api("/settings/scan").catch(() => null),
+    const [selfbackup, destinations, scan, channels] = await Promise.all([
+      api("/settings/selfbackup"), api("/destinations"), api("/settings/scan").catch(() => null), api("/channels").catch(() => null),
     ]);
     // Токены видит только оператор: наблюдателю API отвечает 403.
     let tokens = null;
     try { tokens = await api("/tokens"); } catch (e) { if (e.status !== 403) throw e; }
-    d = { selfbackup, destinations, scan, tokens };
+    d = { selfbackup, destinations, scan, tokens, channels };
   } catch (e) {
     return handleLoadError(e);
   }
@@ -27,7 +27,8 @@ async function renderSettings(tab, { soft = false } = {}) {
   const tabs = el("nav", { className: "tabs", role: "tablist" }, ...Object.entries(SETTINGS_TABS).map(([key, label]) => {
     const a = el("a", { href: routeHash("settings", key), role: "tab" }, label,
       key === "tokens" && d.tokens ? el("span", { className: "tab-count" }, String(activeTokens)) : "",
-      key === "selfbackup" && !d.selfbackup.destination_id ? dot("danger") : "");
+      key === "selfbackup" && !d.selfbackup.destination_id ? dot("danger") : "",
+      key === "notify" && d.channels && !d.channels.governance_covered ? dot("warn") : "");
     if (key === tab) a.setAttribute("aria-selected", "true");
     return a;
   }));
@@ -37,7 +38,7 @@ async function renderSettings(tab, { soft = false } = {}) {
     passphrase: () => passphraseTab(),
     tokens: () => tokensTab(d.tokens),
     scan: () => scanTab(d.scan),
-    notify: () => notifyTab(),
+    notify: () => notifyTab(d.channels),
   }[tab]();
 
   render(el("div", { className: "screen settings" },
@@ -387,11 +388,201 @@ function scanForm(scan) {
 
 // ── Уведомления ───────────────────────────────────────────────────────────
 
-function notifyTab() {
-  return el("section", { className: "panel pad-l" },
-    el("div", { className: "panel-head flat" }, el("h2", {}, "Уведомления"), pill("появится позже", "neutral")),
-    el("div", { className: "panel-text flush" }, "Каналы, в которые Архикон будет писать об алертах, и какие классы алертов туда отправлять. Пока алерты видны только в интерфейсе."),
-    el("div", { className: "list muted-list" }, ...["Почта", "Telegram", "MAX"].map((n) =>
-      el("div", { className: "item" }, el("span", { className: "grow item-title" }, n), el("span", { className: "muted" }, "не подключено")))),
+// Каналы уведомлений (мастер §11, v1.26): почта, Telegram, MAX. Канал
+// подписан на классы алертов; рассылает ядро, повторяет при сбоях.
+const NotifyUI = { form: null }; // null | { kind: "new" | "email" | "telegram" | "max" | "edit", id? }
+const CHANNEL_KINDS = { email: "Почта", telegram: "Telegram", max: "MAX" };
+const CLASS_WORDS = [["OPERATIONAL", "Операционные", "сломалось или скоро сломается — дежурному"],
+  ["GOVERNANCE", "Governance", "данные оказались там, где их не было, — ответственному за ПДн и ИБ"],
+  ["INFO", "Инфо", "факты без действий — админу"]];
+
+function notifyTab(data) {
+  const head = el("div", { className: "panel-head flat" }, el("h2", {}, "Уведомления"),
+    canOperate() && !NotifyUI.form ? button("Добавить канал", { kind: "primary", size: "md", onclick: () => { NotifyUI.form = { kind: "new" }; reroute({ soft: true }); } }) : "");
+  if (!data) return el("section", { className: "panel pad-l" }, head, el("div", { className: "hint" }, "Список каналов недоступен."));
+  const channels = data.channels || [];
+  const form = NotifyUI.form ? channelForm(NotifyUI.form, channels) : null;
+  return el("section", { className: "panel pad-l" }, head,
+    el("div", { className: "panel-text flush" }, "Куда Архикон пишет об алертах. Канал подписан на классы: дежурному — операционные, ответственному за ИБ — governance. Сбой доставки — повтор позже; копии от этого не страдают."),
+    !data.governance_covered ? el("div", { className: "warn-note" },
+      "События governance — копия персональных данных в новом месте, база затёрта восстановлением — сейчас никому не уходят. Подпишите на них канал ответственного за ИБ.") : "",
+    form || "",
+    channels.length ? el("div", { className: "list" }, ...channels.map(channelRow))
+      : !form ? el("div", { className: "hint" }, "Каналов пока нет: алерты видны только в интерфейсе.") : "",
   );
+}
+
+function channelWhere(c) {
+  const cfg = c.config || {};
+  switch (c.plugin_type) {
+    case "email": return `${(cfg.to || []).join(", ")} · через ${cfg.host || "?"}${cfg.tls === "none" ? " · без шифрования" : ""}`;
+    case "telegram": return `чат ${cfg.chat_id ?? "?"}${cfg.thread_id ? ` · тема ${cfg.thread_id}` : ""}${cfg.api_url ? ` · ${cfg.api_url}` : ""}`;
+    case "max": return cfg.chat_id != null ? `чат ${cfg.chat_id}` : `пользователь ${cfg.user_id}`;
+  }
+  return "";
+}
+
+function channelRow(c) {
+  const d = c.delivery || {};
+  const tone = !c.enabled ? "neutral" : d.failed || d.last_error ? "warn" : "ok";
+  const subs = CLASS_WORDS.filter(([k]) => (c.subscribed_classes || []).includes(k)).map(([, w]) => w);
+  const result = el("div", { className: "check-result flush", hidden: true });
+  const act = (label, onclick, kind = "outline") => button(label, { kind, size: "sm", onclick });
+  const test = act("Проверить", async () => {
+    result.hidden = false; result.className = "check-result flush"; result.textContent = "отправляю проверочное…";
+    try {
+      const r = await api(`/channels/${c.id}/test`, { method: "POST" });
+      result.className = `check-result flush ${r.ok ? "ok" : "danger"}`;
+      result.replaceChildren(icon(r.ok ? "check" : "error", 16), r.ok ? "проверочное сообщение отправлено — посмотрите, дошло ли" : r.error);
+    } catch (e) { result.className = "check-result flush danger"; result.textContent = e.message; }
+  });
+  const toggle = act(c.enabled ? "Выключить" : "Включить", async () => {
+    try {
+      await api(`/channels/${c.id}`, { method: "PUT", body: { name: c.name, config: c.config, subscribed_classes: c.subscribed_classes, enabled: !c.enabled } });
+      toast(c.enabled ? "Канал выключен" : "Канал включён — получит алерты с этого момента");
+      reroute({ soft: true });
+    } catch (e) { toast(e.message, true); }
+  });
+  const del = act("Удалить", async () => {
+    const ok = await confirmDialog({ title: `Удалить канал «${c.name}»?`, text: "Алерты перестанут туда уходить, секреты канала сотрутся.", ok: "Удалить", danger: true });
+    if (!ok) return;
+    try { await api(`/channels/${c.id}`, { method: "DELETE" }); toast("Канал удалён"); reroute({ soft: true }); } catch (e) { toast(e.message, true); }
+  }, "ghost-plain");
+  return el("div", { className: "item channel-row" },
+    dot(tone, true),
+    el("span", { className: "grow" },
+      el("span", { className: "item-title wrap" }, `${c.name} · ${CHANNEL_KINDS[c.plugin_type] || c.plugin_type}`, c.enabled ? "" : " (выключен)"),
+      el("span", { className: "item-sub" }, channelWhere(c)),
+      el("span", { className: "item-sub" }, subs.length ? `Получает: ${subs.join(", ")}` : "Ни на что не подписан"),
+      el("span", { className: "item-sub" }, [`за сутки отправлено ${d.sent_24h || 0}`, d.pending ? `ждут повтора ${d.pending}` : "", d.failed ? `не доставлено ${d.failed}` : "",
+        d.last_sent_at ? `последнее — ${fmtAgo(d.last_sent_at)}` : ""].filter(Boolean).join(" · ")),
+      d.last_error ? el("span", { className: "item-sub warn-text" }, `Ошибка доставки: ${d.last_error}`) : "",
+      result,
+      canOperate() ? el("span", { className: "row-actions" }, test,
+        act("Изменить", () => { NotifyUI.form = { kind: "edit", id: c.id }; reroute({ soft: true }); }), toggle, del) : ""));
+}
+
+// channelForm — новый канал (выбор вида, затем поля) или правка.
+function channelForm(f, channels) {
+  const close = () => { NotifyUI.form = null; reroute({ soft: true }); };
+  if (f.kind === "new") {
+    const choice = (kind, text) => el("button", { type: "button", className: "choice-card", onclick: () => { NotifyUI.form = { kind }; reroute({ soft: true }); } },
+      el("span", { className: "choice-card-body" }, el("span", { className: "choice-card-title" }, CHANNEL_KINDS[kind]), el("span", { className: "choice-card-text" }, text)),
+      icon("chevronRight", 18, "muted"));
+    return el("div", { className: "inline-form" },
+      el("div", { className: "choice-cards" }, choice("email", "SMTP-сервер: свой, Яндекс, Mail.ru, корпоративный"),
+        choice("telegram", "бот пишет в чат, группу или канал"), choice("max", "бот мессенджера MAX пишет в чат")),
+      el("div", { className: "side-actions" }, button("Отмена", { kind: "ghost-plain", size: "md", onclick: close })));
+  }
+  const existing = f.kind === "edit" ? channels.find((c) => c.id === f.id) : null;
+  const kind = existing ? existing.plugin_type : f.kind;
+  const cfg = existing?.config || {};
+  const text = (value = "", placeholder = "", cls = "") => el("input", { type: "text", value: value ?? "", placeholder, className: cls, autocomplete: "off" });
+  const pw = (placeholder) => el("input", { type: "password", autocomplete: "new-password", placeholder: existing ? "без изменений" : placeholder });
+  const name = text(existing?.name || { email: "Почта дежурного", telegram: "Telegram дежурного", max: "MAX дежурного" }[kind]);
+  const subs = CLASS_WORDS.map(([k, w, hint]) => {
+    const box = el("input", { type: "checkbox", checked: existing ? (existing.subscribed_classes || []).includes(k) : k === "OPERATIONAL" });
+    box.dataset.cls = k;
+    return { box, node: el("label", { className: "check" }, box, `${w} — ${hint}`) };
+  });
+
+  let fields = [], config = () => ({}), creds = () => null;
+  if (kind === "email") {
+    const host = text(cfg.host, "smtp.yandex.ru"), port = el("input", { type: "number", min: "1", max: "65535", value: cfg.port || "", placeholder: "по умолчанию", className: "num-input" });
+    const tls = el("select", {}, ...[["starttls", "STARTTLS (порт 587)"], ["tls", "TLS сразу (порт 465)"], ["none", "без шифрования (только внутри сети, без пароля)"]]
+      .map(([v, t]) => el("option", { value: v, selected: (cfg.tls || "starttls") === v }, t)));
+    const insecure = el("input", { type: "checkbox", checked: !!cfg.tls_insecure });
+    const from = text(cfg.from, "archikon@example.ru"), to = el("textarea", { rows: 2, value: (cfg.to || []).join("\n"), placeholder: "дежурный@example.ru" });
+    const user = text("", existing ? "без изменений" : "логин SMTP (часто — сам адрес)"), password = pw("пароль приложения");
+    fields = [el("div", { className: "two" }, field("SMTP-сервер", host), field("Порт", port)), field("Шифрование", tls, el("label", { className: "check" }, insecure, "принимать самоподписанный сертификат")),
+      field("От кого", from), field("Кому — по одному в строке", to), el("div", { className: "two" }, field("Логин", user), field("Пароль", password)),
+      el("div", { className: "hint" }, "Для Яндекса и Mail.ru нужен пароль приложения, а не пароль от ящика.")];
+    config = () => {
+      const c = { host: host.value.trim(), tls: tls.value, from: from.value.trim(), to: to.value.split(/\r?\n/).map((s) => s.trim()).filter(Boolean) };
+      if (Number(port.value) > 0) c.port = Number(port.value);
+      if (tls.value !== "none" && insecure.checked) c.tls_insecure = true;
+      return c;
+    };
+    creds = () => (user.value.trim() || password.value ? { user: user.value.trim(), password: password.value } : null);
+  } else if (kind === "telegram") {
+    const chat = text(cfg.chat_id, "-1001234567890 или @channel"), thread = el("input", { type: "number", min: "0", value: cfg.thread_id || "", className: "num-input", placeholder: "нет" });
+    const apiURL = text(cfg.api_url, "https://api.telegram.org"), silent = el("input", { type: "checkbox", checked: !!cfg.silent });
+    const token = pw("123456:ABC… от @BotFather");
+    fields = [field("Токен бота", token, el("div", { className: "hint" }, "Создайте бота у @BotFather, добавьте его в чат и напишите в чат что-нибудь.")),
+      el("div", { className: "two" }, field("Чат", chat), field("Тема форума", thread)),
+      field("Адрес Bot API", apiURL, el("div", { className: "hint" }, "Пусто — api.telegram.org. Если он недоступен из сети сервера — свой Bot API-сервер или прокси.")),
+      el("label", { className: "check" }, silent, "без звука")];
+    config = () => {
+      const c = { chat_id: chat.value.trim() };
+      if (Number(thread.value) > 0) c.thread_id = Number(thread.value);
+      if (apiURL.value.trim()) c.api_url = apiURL.value.trim();
+      if (silent.checked) c.silent = true;
+      return c;
+    };
+    creds = () => (token.value.trim() ? { token: token.value.trim() } : null);
+  } else if (kind === "max") {
+    const target = el("select", {}, el("option", { value: "chat", selected: cfg.user_id == null }, "в чат"), el("option", { value: "user", selected: cfg.user_id != null }, "пользователю"));
+    const id = el("input", { type: "number", value: cfg.chat_id ?? cfg.user_id ?? "", className: "num-input wide", placeholder: "идентификатор" });
+    const apiURL = text(cfg.api_url, "https://platform-api2.max.ru"), token = pw("токен бота MAX");
+    fields = [field("Токен бота", token), el("div", { className: "two" }, field("Куда", target), field("Идентификатор чата или пользователя", id)),
+      field("Адрес Bot API", apiURL, el("div", { className: "hint" }, "Пусто — platform-api2.max.ru. На сервере Архикона нужен корневой сертификат НУЦ Минцифры, иначе подключение не пройдёт проверку."))];
+    config = () => {
+      const c = {};
+      c[target.value === "user" ? "user_id" : "chat_id"] = Number(id.value);
+      if (apiURL.value.trim()) c.api_url = apiURL.value.trim();
+      return c;
+    };
+    creds = () => (token.value.trim() ? { token: token.value.trim() } : null);
+  }
+
+  const err = el("div", { className: "err" });
+  const result = el("div", { className: "check-result flush", hidden: true });
+  const classes = () => subs.filter((s) => s.box.checked).map((s) => s.box.dataset.cls);
+  const probe = button("Отправить проверочное", { size: "md", onclick: async () => {
+    err.textContent = "";
+    const c = creds();
+    if (!c && existing) {
+      // Секреты уже сохранены — проверяем канал как есть (правки описания ещё не сохранены).
+      result.hidden = false; result.className = "check-result flush"; result.textContent = "отправляю…";
+      try {
+        const r = await api(`/channels/${existing.id}/test`, { method: "POST" });
+        result.className = `check-result flush ${r.ok ? "ok" : "danger"}`;
+        result.replaceChildren(icon(r.ok ? "check" : "error", 16), r.ok ? "отправлено (с сохранённым описанием) — посмотрите, дошло ли" : r.error);
+      } catch (e) { result.className = "check-result flush danger"; result.textContent = e.message; }
+      return;
+    }
+    result.hidden = false; result.className = "check-result flush"; result.textContent = "отправляю…";
+    try {
+      const r = await api("/channels/probe", { method: "POST", body: { plugin_type: kind, config: config(), credentials: c } });
+      result.className = `check-result flush ${r.ok ? "ok" : "danger"}`;
+      result.replaceChildren(icon(r.ok ? "check" : "error", 16), r.ok ? "отправлено — посмотрите, дошло ли" : r.error);
+    } catch (e) { result.className = "check-result flush danger"; result.textContent = e.message; }
+  } });
+  const save = button("Сохранить", { kind: "primary", size: "md", onclick: async () => {
+    err.textContent = "";
+    const body = { name: name.value.trim(), plugin_type: kind, config: config(), subscribed_classes: classes() };
+    const c = creds();
+    if (!existing && !c && kind !== "email") { err.textContent = "Нужен токен бота."; return; }
+    save.disabled = true;
+    try {
+      if (existing) {
+        body.enabled = existing.enabled;
+        await api(`/channels/${existing.id}`, { method: "PUT", body });
+        if (c) await api(`/channels/${existing.id}/access`, { method: "PUT", body: { credentials: c } });
+        toast("Канал сохранён");
+      } else {
+        body.credentials = c;
+        await api("/channels", { method: "POST", body });
+        toast("Канал заведён — получит алерты с этого момента");
+      }
+      close();
+    } catch (e) { err.textContent = e.message; save.disabled = false; }
+  } });
+  return el("div", { className: "inline-form" },
+    el("h3", {}, existing ? `Канал «${existing.name}»` : `Новый канал: ${CHANNEL_KINDS[kind]}`),
+    field("Имя", name),
+    field("Что отправлять", ...subs.map((s) => s.node)),
+    ...fields,
+    err, result,
+    el("div", { className: "side-actions" }, save, probe, button("Отмена", { kind: "ghost-plain", size: "md", onclick: close })));
 }

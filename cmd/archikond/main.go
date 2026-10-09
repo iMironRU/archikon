@@ -284,11 +284,19 @@ func run(ctx context.Context, cfg config) error {
 		defer close(readyDone)
 		readinessLoop(selfCtx, &core.ReadinessMonitor{DB: db, Methods: methods.For, Connections: connections}, cfg.checkEvery)
 	}()
+	// Доставка уведомлений — своей горутиной (v1.26): алерт не ждёт, пока
+	// главный цикл закончит ночные копии; сбой канала бэкап не задевает.
+	notifyDone := make(chan struct{})
+	go func() {
+		defer close(notifyDone)
+		notifyLoop(selfCtx, db, runtime.Notifiers{DB: db, Secrets: keyring})
+	}()
 	defer func() {
 		selfStop()
 		<-selfDone
 		<-spaceDone
 		<-readyDone
+		<-notifyDone
 	}()
 
 	scanner := newScanRunner(db)
