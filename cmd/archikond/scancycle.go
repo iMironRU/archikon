@@ -3,6 +3,8 @@ package main
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
+	"errors"
 	"log"
 	"os"
 	"strings"
@@ -11,89 +13,171 @@ import (
 
 	"github.com/archikon/archikon/internal/api"
 	"github.com/archikon/archikon/internal/core"
+	"github.com/archikon/archikon/internal/intent"
 	"github.com/archikon/archikon/internal/scan"
 	"github.com/archikon/archikon/pkg/sdk"
 )
 
 // scanRunner периодически ищет базы и распознаёт их природу (§6.3).
 //
-// Настройка — переменными окружения (пути обычно машинно-зависимы, в аргументах
-// им тесно):
+// Настройка — намерение InstanceSetting «scan» (v1.24), правится на экране
+// «Где искать базы». Пока её не сохраняли — переменные окружения службы:
 //
 //	ARCHIKON_SCAN_EVERY    период (например 15m); по умолчанию 15m, 0 — выключить
 //	ARCHIKON_SCAN_DIRS     каталоги обхода за *.1CD, через ';'
 //	ARCHIKON_SCAN_SRVINFO  '1' — стандартные пути srvinfo; иначе список через ';'
 //	ARCHIKON_SCAN_V8I      '1' — читать клиентские списки ibases.v8i
 //
-// Экран настроек показывает настройку и последний проход только для чтения
-// (Status, v1.13).
+// Настройка перечитывается на каждом проходе: перезапуск службы не нужен.
 type scanRunner struct {
-	db        *sql.DB
-	providers []scan.Provider
-	kinds     map[string]bool // типы, которые реально сканируем (для пометки пропавших)
-	every     time.Duration
-	last      time.Time
-	now       func() time.Time
+	db  *sql.DB
+	env *intent.ScanSetting // из окружения; nil — окружение ничего не задаёт
+	now func() time.Time
 
-	// config — то же, что providers, словами для экрана настроек.
-	config []api.ScanProvider
+	// wake — «искать сейчас» (v1.24): будит цикл демона, не дожидаясь тика.
+	wake chan struct{}
 
 	mu       sync.Mutex
+	last     time.Time
+	force    bool
+	running  bool
 	lastErr  string
 	found    *api.ScanSummary
 	failures map[string]string
 }
 
+const defaultScanEvery = 15 * time.Minute
+
 func newScanRunner(db *sql.DB) *scanRunner {
-	runner := &scanRunner{db: db, kinds: map[string]bool{}, every: 15 * time.Minute, now: time.Now}
-
-	if raw := os.Getenv("ARCHIKON_SCAN_EVERY"); raw != "" {
-		if every, err := time.ParseDuration(raw); err == nil {
-			runner.every = every
-		} else {
-			log.Printf("archikon: не разобрал ARCHIKON_SCAN_EVERY=%q, беру 15m", raw)
-		}
-	}
-
-	if dirs := splitList(os.Getenv("ARCHIKON_SCAN_DIRS")); len(dirs) > 0 {
-		runner.providers = append(runner.providers, &scan.FileWalkProvider{Roots: dirs})
-		runner.kinds[scan.KindFile] = true
-		runner.config = append(runner.config, api.ScanProvider{Kind: "dirs", Paths: dirs})
-	}
-	if srvinfo := os.Getenv("ARCHIKON_SCAN_SRVINFO"); srvinfo != "" {
-		provider := &scan.SrvInfoProvider{}
-		view := api.ScanProvider{Kind: "srvinfo", Default: true}
-		if srvinfo != "1" {
-			provider.Roots = splitList(srvinfo)
-			view = api.ScanProvider{Kind: "srvinfo", Paths: provider.Roots}
-		}
-		runner.providers = append(runner.providers, provider)
-		runner.kinds[scan.KindClientServer] = true
-		runner.config = append(runner.config, view)
-	}
-	if os.Getenv("ARCHIKON_SCAN_V8I") == "1" {
-		// v8i приносит и файловые, и клиент-серверные — но как подсказку.
-		// Для пометки пропавших ненадёжен, типы отсюда в kinds не добавляем.
-		runner.providers = append(runner.providers, &scan.V8iProvider{})
-		runner.config = append(runner.config, api.ScanProvider{Kind: "v8i", Default: true})
-	}
-	return runner
+	return &scanRunner{db: db, env: scanFromEnv(), now: time.Now, wake: make(chan struct{}, 1)}
 }
 
-func (r *scanRunner) enabled() bool { return r.every > 0 && len(r.providers) > 0 }
-
-func (r *scanRunner) maybeRun(ctx context.Context) {
-	if !r.enabled() {
-		return
+// scanFromEnv — настройка из ARCHIKON_SCAN_*; nil, если не задано ничего.
+func scanFromEnv() *intent.ScanSetting {
+	every := os.Getenv("ARCHIKON_SCAN_EVERY")
+	dirs := splitList(os.Getenv("ARCHIKON_SCAN_DIRS"))
+	srvinfo := os.Getenv("ARCHIKON_SCAN_SRVINFO")
+	v8i := os.Getenv("ARCHIKON_SCAN_V8I") == "1"
+	if every == "" && len(dirs) == 0 && srvinfo == "" && !v8i {
+		return nil
 	}
-	if !r.last.IsZero() && r.now().Sub(r.last) < r.every {
-		return
+	s := &intent.ScanSetting{Every: every, Dirs: dirs, V8i: v8i}
+	if every != "" && every != "0" {
+		if d, err := time.ParseDuration(every); err != nil || d <= 0 {
+			log.Printf("archikon: не разобрал ARCHIKON_SCAN_EVERY=%q, беру 15m", every)
+			s.Every = ""
+		}
+	}
+	if srvinfo != "" {
+		s.SrvInfo = true
+		if srvinfo != "1" {
+			s.SrvInfoPaths = splitList(srvinfo)
+		}
+	}
+	return s
+}
+
+// scanPlan — настройка, разложенная для прохода.
+type scanPlan struct {
+	setting   intent.ScanSetting
+	source    string // setting | env | none
+	every     time.Duration
+	providers []scan.Provider
+	kinds     map[string]bool // типы, которые сканируем (для пометки пропавших)
+	fileRoots []string
+	view      []api.ScanProvider
+}
+
+func (p scanPlan) enabled() bool { return p.every > 0 && len(p.providers) > 0 }
+
+// plan — действующая настройка: сохранённая в журнале главнее окружения.
+func (r *scanRunner) plan(ctx context.Context) scanPlan {
+	p := scanPlan{source: "none"}
+	var raw string
+	err := r.db.QueryRowContext(ctx,
+		`SELECT value FROM R_InstanceSettings WHERE key = ?`, intent.SettingScan).Scan(&raw)
+	switch {
+	case err == nil:
+		if jerr := json.Unmarshal([]byte(raw), &p.setting); jerr != nil {
+			log.Printf("archikon: не разобрал настройку поиска баз: %v", jerr)
+		} else {
+			p.source = "setting"
+		}
+	case errors.Is(err, sql.ErrNoRows):
+	default:
+		log.Printf("archikon: не прочитал настройку поиска баз: %v", err)
+	}
+	if p.source == "none" && r.env != nil {
+		p.setting, p.source = *r.env, "env"
+	}
+
+	switch p.setting.Every {
+	case "0":
+	case "":
+		p.every = defaultScanEvery
+	default:
+		if d, err := time.ParseDuration(p.setting.Every); err == nil && d > 0 {
+			p.every = d
+		} else {
+			p.every = defaultScanEvery
+		}
+	}
+
+	p.kinds = map[string]bool{}
+	s := p.setting
+	if len(s.Dirs) > 0 {
+		p.providers = append(p.providers, &scan.FileWalkProvider{Roots: s.Dirs})
+		p.kinds[scan.KindFile] = true
+		p.fileRoots = s.Dirs
+		p.view = append(p.view, api.ScanProvider{Kind: "dirs", Paths: s.Dirs})
+	}
+	if s.SrvInfo {
+		p.providers = append(p.providers, &scan.SrvInfoProvider{Roots: s.SrvInfoPaths})
+		p.kinds[scan.KindClientServer] = true
+		p.view = append(p.view, api.ScanProvider{Kind: "srvinfo", Paths: s.SrvInfoPaths, Default: len(s.SrvInfoPaths) == 0})
+	}
+	if s.V8i {
+		// v8i приносит и файловые, и клиент-серверные — но как подсказку.
+		// Для пометки пропавших ненадёжен, типы отсюда в kinds не добавляем.
+		p.providers = append(p.providers, &scan.V8iProvider{})
+		p.view = append(p.view, api.ScanProvider{Kind: "v8i", Default: true})
+	}
+	return p
+}
+
+// RunNow — «искать сейчас» (v1.24): проход на ближайшем витке цикла демона.
+func (r *scanRunner) RunNow(ctx context.Context) error {
+	if !r.plan(ctx).enabled() {
+		return api.ErrScanOff
 	}
 	r.mu.Lock()
-	r.last = r.now()
+	r.force = true
 	r.mu.Unlock()
+	select {
+	case r.wake <- struct{}{}:
+	default: // уже разбужен
+	}
+	return nil
+}
 
-	report, err := scan.Cycle(ctx, r.db, r.providers...)
+func (r *scanRunner) maybeRun(ctx context.Context) {
+	p := r.plan(ctx)
+	r.mu.Lock()
+	due := p.enabled() && (r.force || r.last.IsZero() || r.now().Sub(r.last) >= p.every)
+	if due {
+		r.last, r.force, r.running = r.now(), false, true
+	}
+	r.mu.Unlock()
+	if !due {
+		return
+	}
+	defer func() {
+		r.mu.Lock()
+		r.running = false
+		r.mu.Unlock()
+	}()
+
+	report, err := scan.Cycle(ctx, r.db, p.providers...)
 	if err != nil {
 		log.Printf("archikon: скан прерван: %v", err)
 		r.remember(nil, err.Error(), nil)
@@ -102,9 +186,21 @@ func (r *scanRunner) maybeRun(ctx context.Context) {
 
 	// Сбой поставщика — не пустота парка, а слепое пятно: сообщаем громко.
 	failures := map[string]string{}
+	kinds := map[string]bool{}
+	for k, v := range p.kinds {
+		kinds[k] = v
+	}
 	for name, e := range report.Failures {
 		log.Printf("archikon: поставщик %s не отработал: %v", name, e)
 		failures[name] = e.Error()
+		// Не прочитанный реестр — не «базы исчезли» (v1.24): этот тип в
+		// проходе не помечаем пропавшим, иначе копии всех его баз встали бы.
+		switch {
+		case strings.HasPrefix(name, scan.ProviderSrvInfo):
+			delete(kinds, scan.KindClientServer)
+		case strings.HasPrefix(name, scan.ProviderFileWalk):
+			delete(kinds, scan.KindFile)
+		}
 		// Не только в «Настройки → Где искать базы», но и алертом раз в
 		// сутки на поставщика: там базы перестали быть видны (v1.18).
 		if err := core.RaiseDailyBy(ctx, r.db, core.Alert{
@@ -118,7 +214,7 @@ func (r *scanRunner) maybeRun(ctx context.Context) {
 	}
 	found := summarize(report)
 
-	missing, err := scan.MarkMissing(ctx, r.db, report, r.kinds)
+	missing, err := scan.MarkMissing(ctx, r.db, report, kinds, p.fileRoots)
 	if err != nil {
 		log.Printf("archikon: пометка пропавших: %v", err)
 		r.remember(&found, "пометка пропавших: "+err.Error(), failures)
@@ -137,20 +233,28 @@ func (r *scanRunner) remember(found *api.ScanSummary, errText string, failures m
 	r.found, r.lastErr, r.failures = found, errText, failures
 }
 
-// Status — настройка сканера и последний проход (v1.13).
-func (r *scanRunner) Status() api.ScanStatus {
+// Status — настройка сканера и последний проход (v1.13, настройка — v1.24).
+func (r *scanRunner) Status(ctx context.Context) api.ScanStatus {
+	p := r.plan(ctx)
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	st := api.ScanStatus{
-		Enabled:   r.enabled(),
-		Source:    "env",
-		Providers: append([]api.ScanProvider{}, r.config...),
-		LastError: r.lastErr,
-		LastFound: r.found,
-		Failures:  r.failures,
+	cfg := p.setting
+	if cfg.Every == "" {
+		cfg.Every = fmtEvery(defaultScanEvery)
 	}
-	if r.every > 0 {
-		st.Every = fmtEvery(r.every)
+	st := api.ScanStatus{
+		Enabled:         p.enabled(),
+		Source:          p.source,
+		Providers:       append([]api.ScanProvider{}, p.view...),
+		Config:          cfg,
+		SrvInfoDefaults: scan.DefaultSrvInfoRoots,
+		Running:         r.running || r.force,
+		LastError:       r.lastErr,
+		LastFound:       r.found,
+		Failures:        r.failures,
+	}
+	if p.every > 0 {
+		st.Every = fmtEvery(p.every)
 	}
 	if !r.last.IsZero() {
 		at := r.last.UTC()

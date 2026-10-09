@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
+	"strings"
 )
 
 // Cycle — один проход обнаружения: собрать кандидатов поставщиками и провести
@@ -68,7 +69,12 @@ func Cycle(ctx context.Context, db *sql.DB, providers ...Provider) (CycleReport,
 // не искал. Поэтому помечаем только источники тех типов, что реально
 // сканировались в этом проходе, и только видимые ранее (OK/DEGRADED).
 // parked/ignored/absorbed/displaced не трогаем: их состояние осмысленно.
-func MarkMissing(ctx context.Context, db *sql.DB, report CycleReport, scannedKinds map[string]bool) ([]string, error) {
+//
+// Файловая база помечается, только если её каталог лежит под одним из
+// fileRoots (v1.24): каталог убрали из поиска — там перестали искать, а не
+// базы пропали. Вызывающий исключает из scannedKinds типы, чей поставщик в
+// этом проходе упал: не прочитанный реестр — не «базы исчезли».
+func MarkMissing(ctx context.Context, db *sql.DB, report CycleReport, scannedKinds map[string]bool, fileRoots []string) ([]string, error) {
 	if len(scannedKinds) == 0 {
 		return nil, nil
 	}
@@ -79,9 +85,23 @@ func MarkMissing(ctx context.Context, db *sql.DB, report CycleReport, scannedKin
 			seen[o.SourceID] = true
 		}
 	}
+	var roots []string
+	for _, root := range fileRoots {
+		if norm, _ := NormalizePath(root); norm != "" {
+			roots = append(roots, norm)
+		}
+	}
+	underRoots := func(coordinate string) bool {
+		for _, root := range roots {
+			if coordinate == root || strings.HasPrefix(coordinate, strings.TrimSuffix(root, "/")+"/") {
+				return true
+			}
+		}
+		return false
+	}
 
 	rows, err := db.QueryContext(ctx,
-		`SELECT native_id, source_type FROM R_Sources WHERE status IN ('OK','DEGRADED')`)
+		`SELECT native_id, source_type, normalized_coordinate FROM R_Sources WHERE status IN ('OK','DEGRADED')`)
 	if err != nil {
 		return nil, fmt.Errorf("выбрать видимые источники: %w", err)
 	}
@@ -89,11 +109,14 @@ func MarkMissing(ctx context.Context, db *sql.DB, report CycleReport, scannedKin
 
 	var missing []string
 	for rows.Next() {
-		var id, kind string
-		if err := rows.Scan(&id, &kind); err != nil {
+		var id, kind, coordinate string
+		if err := rows.Scan(&id, &kind, &coordinate); err != nil {
 			return nil, fmt.Errorf("разобрать источник: %w", err)
 		}
 		if seen[id] || !scannedKinds[kind] {
+			continue
+		}
+		if kind == KindFile && !underRoots(coordinate) {
 			continue
 		}
 		missing = append(missing, id)

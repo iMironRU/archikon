@@ -120,6 +120,8 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("PUT /api/v1/settings/selfbackup", s.handleSelfBackupSettings)
 	mux.HandleFunc("POST /api/v1/settings/selfbackup/run", s.handleSelfBackupRun)
 	mux.HandleFunc("GET /api/v1/settings/scan", s.handleScanStatus)
+	mux.HandleFunc("PUT /api/v1/settings/scan", s.handleScanSettings)
+	mux.HandleFunc("POST /api/v1/settings/scan/run", s.handleScanRun)
 	mux.HandleFunc("PUT /api/v1/instance/passphrase", s.handlePassphrase)
 	mux.HandleFunc("GET /api/v1/tokens", s.handleTokens)
 	mux.HandleFunc("POST /api/v1/tokens", s.handleCreateToken)

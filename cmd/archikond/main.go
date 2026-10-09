@@ -292,8 +292,8 @@ func run(ctx context.Context, cfg config) error {
 	}()
 
 	scanner := newScanRunner(db)
-	if scanner.enabled() {
-		log.Printf("archikon: скан включён, период %s, поставщиков %d", scanner.every, len(scanner.providers))
+	if p := scanner.plan(ctx); p.enabled() {
+		log.Printf("archikon: скан включён (%s), период %s, поставщиков %d", p.source, p.every, len(p.providers))
 	}
 
 	server, err := startAPI(ctx, db, keyring, registry, methods, connections, jobs, selfBackup, progress, scanner, stagingDir, restoredPath, listen)
@@ -315,11 +315,18 @@ func run(ctx context.Context, cfg config) error {
 	for {
 		scanner.maybeRun(ctx)
 		tick(ctx, scheduler, verifier, verifyAfter, verifyBatch)
-		select {
-		case <-ctx.Done():
-			log.Print("archikon: остановка")
-			return nil
-		case <-ticker.C:
+	wait:
+		for {
+			select {
+			case <-ctx.Done():
+				log.Print("archikon: остановка")
+				return nil
+			case <-ticker.C:
+				break wait
+			case <-scanner.wake:
+				// «Искать сейчас» (v1.24) — проход сразу, тик своим чередом.
+				scanner.maybeRun(ctx)
+			}
 		}
 	}
 }

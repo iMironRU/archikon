@@ -105,7 +105,7 @@ func TestMarkMissingRespectsScannedKinds(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	missing, err := MarkMissing(ctx, db, report, map[string]bool{KindFile: true})
+	missing, err := MarkMissing(ctx, db, report, map[string]bool{KindFile: true}, []string{filepath.Dir(fileDir)})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -143,5 +143,38 @@ func TestCycleWithFileWalkProvider(t *testing.T) {
 	// Метка легла рядом с базой — повторный скан узнает её.
 	if _, ok, _ := ReadMarker(baseDir); !ok {
 		t.Fatal("метка не записана рядом с файловой базой")
+	}
+}
+
+// Каталог убрали из поиска — его базы не «пропали», там просто перестали
+// искать (v1.24): файловая база вне обходимых каталогов не помечается.
+func TestMarkMissingOnlyUnderScannedRoots(t *testing.T) {
+	db := openDB(t)
+	ctx := context.Background()
+	inside, outside := t.TempDir(), t.TempDir()
+	var ids []string
+	for _, dir := range []string{inside, outside} {
+		coord, _ := NormalizePath(dir)
+		res, err := Ingest(ctx, db, fileCandidate("База "+dir, coord, dir), "", dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		ids = append(ids, res.SourceID)
+	}
+	mustExec(t, db, `UPDATE R_Sources SET status='OK'`)
+
+	report, err := Cycle(ctx, db) // никого не нашли
+	if err != nil {
+		t.Fatal(err)
+	}
+	missing, err := MarkMissing(ctx, db, report, map[string]bool{KindFile: true}, []string{inside})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(missing) != 1 || missing[0] != ids[0] {
+		t.Fatalf("пропавшие %v, ожидалась только база под обходимым каталогом %s", missing, ids[0])
+	}
+	if sourceField(t, db, ids[1], "status") != "OK" {
+		t.Fatal("база вне обходимых каталогов помечена пропавшей")
 	}
 }

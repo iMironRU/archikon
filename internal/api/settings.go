@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"os"
 	"strings"
@@ -186,16 +187,26 @@ func (s *Server) handlePassphrase(w http.ResponseWriter, r *http.Request) {
 
 // Scanner — сканер баз глазами оператора (v1.13). Пусто — не запущен.
 type Scanner interface {
-	Status() ScanStatus
+	Status(ctx context.Context) ScanStatus
+	// RunNow просит пройти сейчас, не дожидаясь периода (v1.24).
+	RunNow(ctx context.Context) error
 }
 
+// ErrScanOff — сканер выключен: искать нечем или период «0».
+var ErrScanOff = errors.New("сканер выключен: не задан ни один источник или период «0»")
+
 // ScanStatus — что сканер ищет и чем кончился последний проход. Настройка —
-// переменные окружения службы, экран показывает её только для чтения.
+// из журнала намерений (v1.24) или, пока её нет, из окружения службы.
 type ScanStatus struct {
 	Enabled   bool           `json:"enabled"`
 	Every     string         `json:"every,omitempty"`
-	Source    string         `json:"source"` // env
+	Source    string         `json:"source"` // setting | env | none
 	Providers []ScanProvider `json:"providers"`
+	// Config — действующая настройка в виде формы (v1.24).
+	Config intent.ScanSetting `json:"config"`
+	// SrvInfoDefaults — где ищется реестр кластера, если пути не заданы.
+	SrvInfoDefaults []string `json:"srvinfo_defaults"`
+	Running         bool     `json:"running"`
 
 	LastRunAt *time.Time   `json:"last_run_at,omitempty"`
 	LastError string       `json:"last_error,omitempty"`
@@ -230,7 +241,103 @@ func (s *Server) handleScanStatus(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusServiceUnavailable, "сканер не запущен")
 		return
 	}
-	writeJSON(w, http.StatusOK, s.Scanner.Status())
+	writeJSON(w, http.StatusOK, s.Scanner.Status(r.Context()))
+}
+
+// minScanEvery — чаще раза в минуту сканер ходить не должен: обход каталогов
+// и чтение реестра — не бесплатные, а тик демона всё равно минутный.
+const minScanEvery = time.Minute
+
+// handleScanSettings — где и как часто искать базы (v1.24). Настройка идёт в
+// журнал намерений и с этого момента главнее окружения службы.
+func (s *Server) handleScanSettings(w http.ResponseWriter, r *http.Request) {
+	var body intent.ScanSetting
+	if err := decodeBody(r, &body); err != nil {
+		writeError(w, http.StatusBadRequest, "не разобрать настройку: "+err.Error())
+		return
+	}
+	body.Every = strings.TrimSpace(body.Every)
+	if body.Every != "0" {
+		every, err := time.ParseDuration(body.Every)
+		if err != nil || every <= 0 {
+			writeError(w, http.StatusBadRequest, "период — длительность вида 15m или 1h; «0» — выключить")
+			return
+		}
+		if every < minScanEvery {
+			writeError(w, http.StatusBadRequest, "искать базы не чаще раза в минуту")
+			return
+		}
+	}
+	var err error
+	if body.Dirs, err = cleanScanPaths(body.Dirs); err != nil {
+		writeError(w, http.StatusBadRequest, "каталоги: "+err.Error())
+		return
+	}
+	if body.SrvInfoPaths, err = cleanScanPaths(body.SrvInfoPaths); err != nil {
+		writeError(w, http.StatusBadRequest, "каталог кластера: "+err.Error())
+		return
+	}
+	if !body.SrvInfo {
+		body.SrvInfoPaths = nil
+	}
+	if err := s.recordIntent(r, intent.EntityInstanceSetting, intent.SettingScan, intent.ActionUpdate, body); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	s.logf("роль %s: поиск баз — период %s, реестр кластера %v (%d путей), списки клиентов %v, каталогов %d",
+		roleOf(r.Context()), body.Every, body.SrvInfo, len(body.SrvInfoPaths), body.V8i, len(body.Dirs))
+	if s.Scanner == nil {
+		writeJSON(w, http.StatusOK, body)
+		return
+	}
+	writeJSON(w, http.StatusOK, s.Scanner.Status(r.Context()))
+}
+
+// cleanScanPaths — пути без пустых и повторов; только абсолютные и UNC:
+// относительный путь у службы считался бы от её каталога, а не от того,
+// что имел в виду оператор.
+func cleanScanPaths(paths []string) ([]string, error) {
+	const maxPaths = 50
+	var out []string
+	seen := map[string]bool{}
+	for _, p := range paths {
+		p = strings.TrimSpace(p)
+		if p == "" {
+			continue
+		}
+		unc := strings.HasPrefix(p, `\\`) || strings.HasPrefix(p, "//")
+		drive := len(p) >= 3 && p[1] == ':' && (p[2] == '\\' || p[2] == '/')
+		if !unc && !drive && !strings.HasPrefix(p, "/") {
+			return nil, fmt.Errorf("%q — не полный путь: нужен диск (D:\\Bases) или шара (\\\\nas\\1c)", p)
+		}
+		key := strings.ToLower(strings.TrimRight(strings.ReplaceAll(p, `\`, "/"), "/"))
+		if seen[key] {
+			continue
+		}
+		seen[key] = true
+		out = append(out, p)
+	}
+	if len(out) > maxPaths {
+		return nil, fmt.Errorf("не больше %d путей", maxPaths)
+	}
+	return out, nil
+}
+
+// handleScanRun — «искать сейчас» (v1.24).
+func (s *Server) handleScanRun(w http.ResponseWriter, r *http.Request) {
+	if s.Scanner == nil {
+		writeError(w, http.StatusServiceUnavailable, "сканер не запущен")
+		return
+	}
+	switch err := s.Scanner.RunNow(r.Context()); {
+	case err == nil:
+		s.logf("роль %s: поиск баз по требованию", roleOf(r.Context()))
+		writeJSON(w, http.StatusAccepted, map[string]string{"status": "запрошен"})
+	case errors.Is(err, ErrScanOff):
+		writeError(w, http.StatusConflict, err.Error())
+	default:
+		writeError(w, http.StatusInternalServerError, err.Error())
+	}
 }
 
 // handleMe — кто пришёл и куда (v1.14): шапке нужны имя машины инстанса,

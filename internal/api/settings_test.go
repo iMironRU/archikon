@@ -2,8 +2,10 @@ package api
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 
@@ -242,5 +244,47 @@ func TestMe(t *testing.T) {
 	}
 	if strings.Contains(rec.Body.String(), viewerToken) {
 		t.Fatal("в ответе сам токен")
+	}
+}
+
+// Настройка поиска баз (v1.24): кривой период, частый проход и неполный
+// путь — 400; верная уходит в журнал без повторов путей.
+func TestScanSettings(t *testing.T) {
+	env := newEnv(t, true)
+	put := func(body map[string]any) *httptest.ResponseRecorder {
+		t.Helper()
+		return env.do(t, http.MethodPut, "/api/v1/settings/scan", operatorToken, body)
+	}
+	for name, body := range map[string]map[string]any{
+		"кривой период":    {"every": "часто", "srvinfo": true},
+		"чаще минуты":      {"every": "30s", "srvinfo": true},
+		"неполный путь":    {"every": "15m", "dirs": []string{`Bases\1C`}},
+		"неполный кластер": {"every": "15m", "srvinfo": true, "srvinfo_paths": []string{"srvinfo"}},
+	} {
+		if rec := put(body); rec.Code != http.StatusBadRequest {
+			t.Fatalf("%s: код %d, ожидался 400", name, rec.Code)
+		}
+	}
+	rec := put(map[string]any{"every": "30m", "srvinfo": true, "v8i": true,
+		"dirs": []string{`D:\Bases`, `d:/bases/`, `\\nas\1c`, " "}})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("верная настройка: код %d: %s", rec.Code, rec.Body)
+	}
+	var raw string
+	if err := env.db.QueryRow(`SELECT value FROM R_InstanceSettings WHERE key = 'scan'`).Scan(&raw); err != nil {
+		t.Fatal(err)
+	}
+	var saved intent.ScanSetting
+	if err := json.Unmarshal([]byte(raw), &saved); err != nil {
+		t.Fatal(err)
+	}
+	if saved.Every != "30m" || !saved.SrvInfo || !saved.V8i || len(saved.Dirs) != 2 {
+		t.Fatalf("сохранено: %+v", saved)
+	}
+	if rec := put(map[string]any{"every": "0"}); rec.Code != http.StatusOK {
+		t.Fatalf("выключить: код %d", rec.Code)
+	}
+	if rec := env.do(t, http.MethodPut, "/api/v1/settings/scan", viewerToken, map[string]any{"every": "0"}); rec.Code != http.StatusForbidden {
+		t.Fatalf("viewer: код %d", rec.Code)
 	}
 }

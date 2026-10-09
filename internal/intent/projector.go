@@ -326,6 +326,19 @@ func nullableJSON(raw json.RawMessage) any {
 // Ключи настроек инстанса.
 const SettingSelfBackup = "selfbackup"
 
+// SettingScan — ключ настройки поиска баз (v1.24).
+const SettingScan = "scan"
+
+// ScanSetting — где и как часто искать базы (v1.24). Every = "0" — сканер
+// выключен. Пустые SrvInfoPaths — стандартные места каталога кластера.
+type ScanSetting struct {
+	Every        string   `json:"every"`
+	SrvInfo      bool     `json:"srvinfo"`
+	SrvInfoPaths []string `json:"srvinfo_paths,omitempty"`
+	V8i          bool     `json:"v8i"`
+	Dirs         []string `json:"dirs,omitempty"`
+}
+
 // SelfBackupSetting — куда и как часто самобэкап (v1.11). Пустое назначение —
 // самобэкап выключен оператором.
 type SelfBackupSetting struct {

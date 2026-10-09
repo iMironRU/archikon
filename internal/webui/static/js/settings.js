@@ -279,57 +279,109 @@ async function revokeToken(t) {
 
 // ── Где искать базы ───────────────────────────────────────────────────────
 
-// Сканер в интерфейсе только читается: источники заданы ARCHIKON_SCAN_* у
-// службы (README дизайна).
+// Сканер настраивается здесь (v1.24): настройка уходит в журнал намерений и
+// главнее окружения службы (ARCHIKON_SCAN_* — пока настройку не сохраняли).
 function scanTab(scan) {
-  const head = el("div", { className: "panel-head flat" }, el("h2", {}, "Где искать базы"), el("span", { className: "muted" }, "задано окружением службы"));
+  const SOURCE = { setting: "настроено здесь", env: "задано окружением службы", none: "не настроено" };
+  const head = el("div", { className: "panel-head flat" }, el("h2", {}, "Где искать базы"),
+    scan ? el("span", { className: "muted" }, SOURCE[scan.source] || scan.source) : "");
   if (!scan) return el("section", { className: "panel pad-l" }, head, el("div", { className: "hint" }, "Состояние сканера недоступно."));
-  if (!scan.enabled) {
-    return el("section", { className: "panel pad-l" }, head,
-      el("div", { className: "warn-note" }, "Сканер выключен: базы сами не найдутся."),
-      el("div", { className: "panel-text flush" }, "Задайте у службы хотя бы один источник и перезапустите её:"),
-      el("ul", { className: "env-list" },
-        el("li", {}, el("code", {}, "ARCHIKON_SCAN_SRVINFO=1"), " — реестр кластера 1С (клиент-серверные базы)"),
-        el("li", {}, el("code", {}, "ARCHIKON_SCAN_DIRS=D:\\Bases;E:\\1C"), " — каталоги с файловыми базами"),
-        el("li", {}, el("code", {}, "ARCHIKON_SCAN_V8I=1"), " — списки баз клиентов 1С (подсказка)")));
-  }
+
   const found = scan.last_found;
-  const summary = [`Сканер ищет базы раз в ${fmtEvery(scan.every)}.`,
-    scan.last_run_at ? `Последний проход — ${fmtAgo(scan.last_run_at)}${found ? `, видно баз: ${found.seen}` : ""}.` : "Проходов ещё не было.",
-    "Источники меняются в конфигурации службы."].join(" ");
+  const lastRun = scan.last_run_at
+    ? `Последний проход — ${fmtAgo(scan.last_run_at)}${found ? `, видно баз: ${found.seen}` : ""}.`
+    : "Проходов ещё не было.";
+  const summary = !scan.enabled
+    ? el("div", { className: "warn-note" }, "Сканер выключен: новые базы сами не найдутся.")
+    : el("div", { className: "panel-text flush" }, [scan.running ? "Ищу базы прямо сейчас." : `Сканер ищет базы раз в ${fmtEvery(scan.every)}.`, lastRun].join(" "));
 
   const KIND = {
-    srvinfo: ["Реестр кластера 1С (srvinfo)", "ARCHIKON_SCAN_SRVINFO", "клиент-серверные базы"],
-    dirs: ["Каталоги с файловыми базами", "ARCHIKON_SCAN_DIRS", "обход за *.1CD"],
-    v8i: ["Списки баз клиентов 1С (ibases.v8i)", "ARCHIKON_SCAN_V8I", "подсказка, не инвентарь"],
+    srvinfo: ["Реестр кластера 1С (srvinfo)", "клиент-серверные базы"],
+    dirs: ["Каталоги с файловыми базами", "обход за *.1CD"],
+    v8i: ["Списки баз клиентов 1С (ibases.v8i)", "подсказка, не инвентарь"],
   };
+  const PROVIDER = { srvinfo: "srvinfo", dirs: "обход каталогов", v8i: "ibases.v8i" };
   const failures = scan.failures || {};
   const rows = [];
   const shown = new Set();
   for (const p of scan.providers || []) {
-    const [title, env, sub] = KIND[p.kind] || [p.kind, "", ""];
+    const [title, sub] = KIND[p.kind] || [p.kind, ""];
     const paths = p.default ? ["стандартные пути"] : p.paths || [];
-    const failed = Object.entries(failures).filter(([k]) => k === p.kind || paths.includes(k));
+    const failed = Object.entries(failures).filter(([k]) => k.startsWith(PROVIDER[p.kind] || p.kind) || paths.includes(k));
     for (const [k] of failed) shown.add(k);
     rows.push(el("div", { className: "item scan-row" },
       dot(failed.length ? "warn" : "ok", true),
       el("span", { className: "grow" },
         el("span", { className: "item-title wrap" }, title),
         el("span", { className: "item-sub" }, [sub, paths.join(", ")].filter(Boolean).join(" · ")),
-        ...failed.map(([k, v]) => el("span", { className: "item-sub warn-text" }, `${k === p.kind ? "" : k + ": "}${v}`))),
-      el("code", { className: "env-code" }, env)));
+        ...failed.map(([, v]) => el("span", { className: "item-sub warn-text" }, v)))));
   }
   // Сбой, который не приписать ни одному источнику, — всё равно слепое пятно.
   for (const [k, v] of Object.entries(failures).filter(([k]) => !shown.has(k))) {
     rows.push(el("div", { className: "item scan-row" }, dot("warn", true),
       el("span", { className: "grow" }, el("span", { className: "item-title wrap" }, k), el("span", { className: "item-sub warn-text" }, v))));
   }
-  return el("section", { className: "panel pad-l" }, head,
-    el("div", { className: "panel-text flush" }, summary),
+
+  const status = el("section", { className: "panel pad-l" }, head,
+    summary,
     scan.last_error ? el("div", { className: "check-result flush danger" }, icon("error", 16), scan.last_error) : "",
     found ? el("div", { className: "hint" }, `Последний проход: новых ${found.new}, копий ${found.copies}, переездов ${found.moves}, перезаписей ${found.overwrites}, вопросов ${found.questions}, пропало ${found.missing}.`) : "",
-    el("div", { className: "list" }, ...rows),
-    el("div", { className: "hint" }, "Если реестр кластера не удалось разобрать, сканер скажет об этом здесь и алертом, а не покажет «баз не найдено»."),
+    rows.length ? el("div", { className: "list" }, ...rows) : "",
+    el("div", { className: "hint" }, "Если реестр кластера не удалось разобрать, сканер скажет об этом здесь и алертом — и не объявит базы кластера пропавшими."),
+    canOperate() && scan.enabled ? el("div", { className: "side-actions" }, button("Искать сейчас", { size: "md", onclick: async () => {
+      try {
+        await api("/settings/scan/run", { method: "POST" });
+        toast("Ищу базы");
+        setTimeout(() => reroute({ soft: true }), 2500);
+      } catch (e) { toast(e.message, true); }
+    } })) : "",
+  );
+  return el("div", { className: "settings-grid" }, status, canOperate() ? scanForm(scan) : "");
+}
+
+// scanForm — где и как часто искать (v1.24). Пути — по одному в строке.
+function scanForm(scan) {
+  const c = scan.config || {};
+  const lines = (a) => (a || []).join("\n");
+  const parse = (ta) => ta.value.split(/\r?\n/).map((s) => s.trim()).filter(Boolean);
+  const periods = [["5m", "каждые 5 минут"], ["15m", "каждые 15 минут"], ["30m", "каждые 30 минут"], ["1h", "каждый час"], ["6h", "каждые 6 часов"], ["0", "выключен"]];
+  if (c.every && !periods.some(([v]) => v === c.every)) periods.unshift([c.every, `раз в ${fmtEvery(c.every)}`]);
+  const every = el("select", {}, ...periods.map(([v, label]) => el("option", { value: v, selected: v === (c.every || "15m") }, label)));
+  const srvinfo = el("input", { type: "checkbox", checked: !!c.srvinfo });
+  const srvPaths = el("textarea", { rows: 2, className: "mono-input", value: lines(c.srvinfo_paths),
+    placeholder: "пусто — стандартные места:\n" + (scan.srvinfo_defaults || []).join("\n") });
+  const v8i = el("input", { type: "checkbox", checked: !!c.v8i });
+  const dirs = el("textarea", { rows: 3, className: "mono-input", value: lines(c.dirs), placeholder: "D:\\Bases\n\\\\nas\\1c" });
+  const err = el("div", { className: "err" });
+  const prevSrv = lines(c.srvinfo_paths);
+  const srvWarn = el("div", { className: "warn-note", hidden: true },
+    "Сменили каталог кластера — базы прежнего кластера сканер перестанет видеть и пометит пропавшими (копии встанут на паузу), если они больше нигде не найдутся.");
+  srvPaths.addEventListener("input", () => { srvWarn.hidden = !srvinfo.checked || srvPaths.value.trim() === prevSrv.trim(); });
+
+  const save = button("Сохранить", { kind: "primary", size: "md", onclick: async () => {
+    err.textContent = "";
+    const body = { every: every.value, srvinfo: srvinfo.checked, srvinfo_paths: srvinfo.checked ? parse(srvPaths) : [], v8i: v8i.checked, dirs: parse(dirs) };
+    if (body.every !== "0" && !body.srvinfo && !body.v8i && !body.dirs.length) { err.textContent = "Отметьте хотя бы один источник — или выберите «выключен»."; return; }
+    save.disabled = true;
+    try {
+      await api("/settings/scan", { method: "PUT", body });
+      toast(body.every === "0" ? "Поиск баз выключен" : "Настройка поиска сохранена — действует со следующего прохода");
+      reroute({ soft: true });
+    } catch (e) { err.textContent = e.message; save.disabled = false; }
+  } });
+
+  return el("section", { className: "panel pad-l" },
+    el("div", { className: "panel-head flat" }, el("h2", {}, "Настройка")),
+    scan.source === "env" ? el("div", { className: "hint" }, "Сейчас действует окружение службы (ARCHIKON_SCAN_*). Сохранённая здесь настройка заменит его; перезапуск не нужен.") : "",
+    labeled("Как часто", every),
+    el("label", { className: "check" }, srvinfo, "Реестр кластера 1С — клиент-серверные базы"),
+    field("Каталог данных кластера (srvinfo)", srvPaths, el("div", { className: "hint" }, "По одному пути в строке. Нужен доступ к каталогу: Архикон на сервере 1С или каталог открыт шарой.")),
+    srvWarn,
+    el("label", { className: "check" }, v8i, "Списки баз клиентов 1С (ibases.v8i) — подсказка: сразу видно пути файловых баз"),
+    field("Каталоги с файловыми базами", dirs, el("div", { className: "hint" },
+      "По одному в строке: диск или шара. Обход ищет *.1CD. Убрали каталог — его базы не объявляются пропавшими: там просто перестали искать.")),
+    err,
+    el("div", { className: "side-actions" }, save),
   );
 }
 
