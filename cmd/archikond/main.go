@@ -147,6 +147,14 @@ func run(ctx context.Context, cfg config) error {
 			return fmt.Errorf("создать каталог %s: %w", dir, err)
 		}
 	}
+	// Staging задач, оборванных падением демона (v1.22, инв. 23): ни одна
+	// задача ещё не идёт, всё в нём — брошенное. Сразу, даже до LOCKED:
+	// там бывает снимок состояния открытым текстом.
+	if removed, err := core.SweepStagingDir(stagingDir); err != nil {
+		log.Printf("archikon: staging убран не весь: %v", err)
+	} else if len(removed) > 0 {
+		log.Printf("archikon: убраны временные файлы прерванных задач: %d", len(removed))
+	}
 
 	dbPath := filepath.Join(dataDir, "archikon.db")
 	restoredPath := dbPath + ".restored"

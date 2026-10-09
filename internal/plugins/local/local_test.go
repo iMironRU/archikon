@@ -258,3 +258,35 @@ func (f *failingReader) Read(p []byte) (int, error) {
 	f.after -= n
 	return n, nil
 }
+
+// Недописанное упавшим процессом убирается под префиксом; готовые ключи и
+// чужие каталоги не трогаются (v1.22).
+func TestSweepPartials(t *testing.T) {
+	p := newTestPlugin(t)
+	put(t, p, "sources/src-1/a.bin", "готово")
+	for _, key := range []string{"sources/src-1/a.bin.part-0123456789abcdef", "sources/src-2/b.bin.part-0123456789abcdef"} {
+		full := filepath.Join(p.BaseDir, filepath.FromSlash(key))
+		if err := os.MkdirAll(filepath.Dir(full), 0o750); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(full, []byte("обрубок"), 0o640); err != nil {
+			t.Fatal(err)
+		}
+	}
+	n, err := p.SweepPartials(context.Background(), "sources/src-1/", nil)
+	if err != nil || n != 1 {
+		t.Fatalf("убрано %d, ошибка %v; ожидался 1", n, err)
+	}
+	if _, err := os.Stat(filepath.Join(p.BaseDir, "sources", "src-1", "a.bin.part-0123456789abcdef")); !os.IsNotExist(err) {
+		t.Fatal("недописанный под префиксом остался")
+	}
+	if _, err := os.Stat(filepath.Join(p.BaseDir, "sources", "src-2", "b.bin.part-0123456789abcdef")); err != nil {
+		t.Fatal("тронут недописанный другой базы")
+	}
+	if _, err := os.Stat(filepath.Join(p.BaseDir, "sources", "src-1", "a.bin")); err != nil {
+		t.Fatal("тронут готовый артефакт")
+	}
+	if n, err := p.SweepPartials(context.Background(), "sources/нет/", nil); err != nil || n != 0 {
+		t.Fatalf("пустой каталог: %d %v", n, err)
+	}
+}

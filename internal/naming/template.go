@@ -45,6 +45,10 @@ const SelfPrefix = "__archikon_self__/"
 // базы, даёт эффективный list(префикс) при DR.
 const SourcesPrefix = "sources/"
 
+// SourceDir — каталог артефактов базы в хранилище: всё, что ядро пишет о ней,
+// лежит под ним.
+func SourceDir(nativeID string) string { return SourcesPrefix + nativeID + "/" }
+
 // Ошибки валидации шаблона.
 var (
 	ErrEmptyTemplate = errors.New("шаблон именования пуст")
@@ -172,7 +176,7 @@ func ArtifactKey(tmpl string, f Fields) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	prefix := SourcesPrefix + f.NativeID + "/"
+	prefix := SourceDir(f.NativeID)
 	key := prefix + name + ArtifactExt
 	if len(key) > MaxKeyLen {
 		// Режем только человеческую часть: префикс и расширение неприкосновенны,

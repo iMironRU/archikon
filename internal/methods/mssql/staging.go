@@ -6,7 +6,10 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
+	"regexp"
 	"strings"
+	"time"
 )
 
 // ErrStagingRequired — staging не задан, а сам он не выводится: SQL Server на
@@ -15,6 +18,40 @@ import (
 var ErrStagingRequired = errors.New(
 	"не задан staging: SQL Server на другой машине — укажите, куда он пишет копию " +
 		"(sql_server_path) и как этот каталог видит Архикон (local_path, обычно UNC-шара)")
+
+// stagingFilePattern — имя, которое даёт копии stagingFileName. Уборка
+// узнаёт по нему только свой мусор: чужие .bak в общем каталоге не трогаем.
+var stagingFilePattern = regexp.MustCompile(`^archikon_[A-Za-z0-9_-]+_\d{8}T\d{6}Z\.bak$`)
+
+// staleStagingAfter — с какого возраста своя копия в staging брошенная.
+// Задача сама убирает её сразу после заливки (инв. 23), а сутки BACKUP с
+// заливкой не идут; общий каталог могут делить другие базы и инстансы —
+// поэтому возраст, а не «сейчас никто не пишет».
+const staleStagingAfter = 24 * time.Hour
+
+// sweepStaleStaging убирает свои копии, брошенные задачами, которых убили
+// между BACKUP и заливкой (v1.22). Ошибки не поднимаются: мусор — не повод
+// валить задачу.
+func sweepStaleStaging(dir string, now time.Time) int {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return 0
+	}
+	removed := 0
+	for _, e := range entries {
+		if e.IsDir() || !stagingFilePattern.MatchString(e.Name()) {
+			continue
+		}
+		info, err := e.Info()
+		if err != nil || now.Sub(info.ModTime()) < staleStagingAfter {
+			continue
+		}
+		if os.Remove(filepath.Join(dir, e.Name())) == nil {
+			removed++
+		}
+	}
+	return removed
+}
 
 // resolveStaging — где BACKUP DATABASE оставит файл и где Архикон его заберёт.
 //

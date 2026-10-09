@@ -93,6 +93,11 @@ func Create(ctx context.Context, deps Deps, now time.Time) (string, error) {
 	if err != nil {
 		return "", err
 	}
+	// Недописанное прошлым самобэкапом, убитым посреди заливки (v1.22):
+	// самобэкап один, значит, всё временное под его префиксом — брошенное.
+	if sweeper, ok := deps.Storage.(sdk.PartialSweeper); ok && !deps.Storage.Manifest().IsImmutable {
+		_, _ = sweeper.SweepPartials(ctx, naming.SelfPrefix, deps.Creds)
+	}
 	key := naming.SelfBackupKey(now)
 	size, sum, err := encryptAndPut(ctx, deps, kek, snapshotPath, key)
 	if err != nil {

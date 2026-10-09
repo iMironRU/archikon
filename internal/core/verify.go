@@ -234,7 +234,7 @@ func (v *Verifier) materialize(
 	if err := os.MkdirAll(dir, 0o750); err != nil {
 		return sdk.ArtifactSource{}, nil, cleanup, fmt.Errorf("создать каталог staging: %w", err)
 	}
-	tempPath := filepath.Join(dir, "archikon_"+point.ID+".verify")
+	tempPath := filepath.Join(dir, verifyTempPrefix+point.ID+verifyTempExt)
 	file, err := os.OpenFile(tempPath, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o640)
 	if err != nil {
 		return sdk.ArtifactSource{}, nil, cleanup, fmt.Errorf("создать временный файл проверки: %w", err)
@@ -463,5 +463,8 @@ func artifactDir(
 	if dir == "" {
 		return fallback, nil
 	}
+	// Каталог чужой (staging SQL Server): staging ядра чистится на старте,
+	// а этот — здесь, по возрасту (v1.22).
+	sweepStaleVerifyCopies(dir, time.Now())
 	return dir, nil
 }

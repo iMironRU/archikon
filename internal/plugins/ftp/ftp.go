@@ -96,7 +96,10 @@ type Plugin struct {
 	base string // базовый каталог: "/backups/archikon" или "/"
 }
 
-var _ sdk.StoragePlugin = (*Plugin)(nil)
+var (
+	_ sdk.StoragePlugin  = (*Plugin)(nil)
+	_ sdk.PartialSweeper = (*Plugin)(nil)
+)
 
 // New поднимает плагин по описанию назначения. В сеть не ходит: доступность,
 // вход и каталог проверятся первым же вызовом.
@@ -358,6 +361,46 @@ func (p *Plugin) List(ctx context.Context, prefix string, creds []byte) ([]strin
 	}
 	sort.Strings(out)
 	return out, nil
+}
+
+// SweepPartials убирает недописанные .part-файлы под префиксом — брошенные
+// упавшим процессом (v1.22, sdk.PartialSweeper). Готовые ключи не трогает.
+func (p *Plugin) SweepPartials(ctx context.Context, prefix string, creds []byte) (int, error) {
+	dir := ""
+	if i := strings.LastIndex(prefix, "/"); i >= 0 {
+		dir = prefix[:i]
+		if checkKey(dir) != nil {
+			return 0, nil
+		}
+	}
+	s, err := p.connect(ctx, creds)
+	if err != nil {
+		return 0, err
+	}
+	defer s.close()
+
+	var partials []string
+	err = p.walk(s, dir,
+		func(sub string) bool {
+			return strings.HasPrefix(sub+"/", prefix) || strings.HasPrefix(prefix, sub+"/")
+		},
+		func(key string, _ int64) {
+			if strings.HasPrefix(key, prefix) && isTemp(path.Base(key)) {
+				partials = append(partials, key)
+			}
+		})
+	if err != nil {
+		return 0, fmt.Errorf("найти недописанные под %q: %w", prefix, err)
+	}
+	removed := 0
+	for _, key := range partials {
+		s.arm()
+		if err := s.c.Delete(path.Join(p.base, key)); err != nil {
+			return removed, fmt.Errorf("убрать недописанный %s: %w", key, err)
+		}
+		removed++
+	}
+	return removed, nil
 }
 
 // Delete удаляет артефакт. Ядро зовёт его только на не-immutable назначениях.

@@ -216,6 +216,10 @@ func (s *Strategy) Produce(
 		return sdk.ProduceResult{}, err
 	}
 
+	// Копии, брошенные задачами, которых убили между BACKUP и заливкой
+	// (v1.22, инв. 23). Staging могут делить базы и инстансы — решает возраст.
+	sweepStaleStaging(staging.LocalPath, time.Now())
+
 	name := stagingFileName(cfg.Database, time.Now())
 	sqlSidePath := joinSQLPath(staging.SQLServerPath, name)
 	localSidePath := filepath.Join(staging.LocalPath, name)

@@ -43,7 +43,10 @@ func New(baseDir string) (*Plugin, error) {
 	return &Plugin{BaseDir: abs}, nil
 }
 
-var _ sdk.StoragePlugin = (*Plugin)(nil)
+var (
+	_ sdk.StoragePlugin  = (*Plugin)(nil)
+	_ sdk.PartialSweeper = (*Plugin)(nil)
+)
 
 // Ошибки плагина.
 var (
@@ -189,6 +192,45 @@ func (p *Plugin) List(_ context.Context, prefix string, _ []byte) ([]string, err
 	}
 	sort.Strings(out)
 	return out, nil
+}
+
+// SweepPartials убирает недописанные .part-файлы под префиксом — брошенные
+// упавшим процессом (v1.22, sdk.PartialSweeper). Готовые ключи не трогает.
+func (p *Plugin) SweepPartials(_ context.Context, prefix string, _ []byte) (int, error) {
+	start := p.BaseDir
+	if i := strings.LastIndex(prefix, "/"); i >= 0 {
+		dir, err := p.resolve(prefix[:i])
+		if err != nil {
+			return 0, nil // такого каталога у канонических ключей не бывает
+		}
+		start = dir
+	}
+	removed := 0
+	err := filepath.WalkDir(start, func(fullPath string, d fs.DirEntry, err error) error {
+		if errors.Is(err, fs.ErrNotExist) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		if d.IsDir() {
+			return nil
+		}
+		rel, err := filepath.Rel(p.BaseDir, fullPath)
+		if err != nil {
+			return err
+		}
+		key := filepath.ToSlash(rel)
+		if !strings.Contains(key, ".part-") || !strings.HasPrefix(key, prefix) {
+			return nil
+		}
+		if err := os.Remove(fullPath); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return fmt.Errorf("убрать недописанный %s: %w", key, err)
+		}
+		removed++
+		return nil
+	})
+	return removed, err
 }
 
 // Delete удаляет артефакт. Ядро зовёт его только на не-immutable назначениях;

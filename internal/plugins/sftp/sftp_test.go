@@ -12,6 +12,7 @@ import (
 	"math"
 	"net"
 	"os"
+	"path"
 	"strconv"
 	"strings"
 	"sync"
@@ -849,4 +850,50 @@ func (c *cancellingReader) Read(p []byte) (int, error) {
 	}
 	c.cancelAfter -= n
 	return n, nil
+}
+
+// Недописанное упавшим процессом убирается под префиксом; готовые ключи и
+// чужие каталоги не трогаются (v1.22).
+func TestSweepPartials(t *testing.T) {
+	srv := newServer(t, nil)
+	p := srv.plugin(t, nil)
+	ctx := context.Background()
+	put(t, p, "sources/src-1/a.bin", "готово")
+	partials := []string{"sources/src-1/a.bin.part-0123456789abcdef", "sources/src-2/b.bin.part-0123456789abcdef"}
+	s, err := p.connect(ctx, creds)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, rel := range partials {
+		full := path.Join(p.base, rel)
+		if err := s.sftp.MkdirAll(path.Dir(full)); err != nil {
+			t.Fatal(err)
+		}
+		f, err := s.sftp.Create(full)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, _ = f.Write([]byte("обрубок"))
+		_ = f.Close()
+	}
+	s.close()
+
+	n, err := p.SweepPartials(ctx, "sources/src-1/", creds)
+	if err != nil || n != 1 {
+		t.Fatalf("убрано %d, ошибка %v; ожидался 1", n, err)
+	}
+	s, err = p.connect(ctx, creds)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.close()
+	if _, err := s.sftp.Stat(path.Join(p.base, partials[0])); err == nil {
+		t.Fatal("недописанный под префиксом остался")
+	}
+	if _, err := s.sftp.Stat(path.Join(p.base, partials[1])); err != nil {
+		t.Fatal("тронут недописанный другой базы")
+	}
+	if got := fetch(t, p, "sources/src-1/a.bin"); got != "готово" {
+		t.Fatal("тронут готовый артефакт")
+	}
 }

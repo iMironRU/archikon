@@ -97,7 +97,10 @@ type Plugin struct {
 	hostKey    string // отпечаток в каноническом виде «SHA256:…» или пусто
 }
 
-var _ sdk.StoragePlugin = (*Plugin)(nil)
+var (
+	_ sdk.StoragePlugin  = (*Plugin)(nil)
+	_ sdk.PartialSweeper = (*Plugin)(nil)
+)
 
 // New поднимает плагин по описанию назначения. В сеть не ходит: доступность,
 // ключ сервера и учётные данные проверятся первым же вызовом.
@@ -370,6 +373,45 @@ func (p *Plugin) List(ctx context.Context, prefix string, creds []byte) ([]strin
 	}
 	sort.Strings(out)
 	return out, nil
+}
+
+// SweepPartials убирает недописанные .part-файлы под префиксом — брошенные
+// упавшим процессом (v1.22, sdk.PartialSweeper). Готовые ключи не трогает.
+func (p *Plugin) SweepPartials(ctx context.Context, prefix string, creds []byte) (int, error) {
+	startRel := ""
+	if i := strings.LastIndex(prefix, "/"); i >= 0 {
+		startRel = prefix[:i]
+		if checkKey(startRel) != nil {
+			return 0, nil
+		}
+	}
+	s, err := p.connect(ctx, creds)
+	if err != nil {
+		return 0, err
+	}
+	defer s.close()
+
+	var partials []string
+	err = walk(ctx, s.sftp, path.Join(p.base, startRel), startRel,
+		func(rel string) bool {
+			return strings.HasPrefix(rel+"/", prefix) || strings.HasPrefix(prefix, rel+"/")
+		},
+		func(rel string, _ os.FileInfo) {
+			if strings.Contains(path.Base(rel), partMarker) && strings.HasPrefix(rel, prefix) {
+				partials = append(partials, rel)
+			}
+		})
+	if err != nil {
+		return 0, fmt.Errorf("найти недописанные под %q: %w", prefix, ctxCause(ctx, err))
+	}
+	removed := 0
+	for _, rel := range partials {
+		if err := s.sftp.Remove(path.Join(p.base, rel)); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return removed, fmt.Errorf("убрать недописанный %s: %w", rel, ctxCause(ctx, err))
+		}
+		removed++
+	}
+	return removed, nil
 }
 
 // Delete удаляет артефакт. Ядро зовёт его только на не-immutable назначениях.

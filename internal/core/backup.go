@@ -140,6 +140,11 @@ func RunBackup(
 		return finish(err)
 	}
 
+	// Недописанное прошлой задачей, убитой посреди заливки (v1.22): других
+	// задач этой базы сейчас нет (инв. 22), значит, всё временное в её
+	// каталоге — брошенное.
+	sweepPartials(ctx, req.Storage, naming.SourceDir(req.SourceRef), req.StorageCreds)
+
 	res.PointID = uuid.NewString()
 	key, err := naming.ArtifactKey(req.NamingTemplate, naming.Fields{
 		Base:     req.SourceName,

@@ -1241,3 +1241,35 @@ func isFile(p string) bool {
 	fi, err := os.Stat(p)
 	return err == nil && fi.Mode().IsRegular()
 }
+
+// Недописанное упавшим процессом убирается под префиксом; готовые ключи и
+// чужие каталоги не трогаются (v1.22).
+func TestSweepPartials(t *testing.T) {
+	srv := startServer(t)
+	p := srv.plugin(t, nil)
+	put(t, p, "sources/src-1/a.bin", "готово")
+	base := filepath.Join(srv.root, filepath.FromSlash(strings.TrimPrefix(testBase, "/")))
+	partials := []string{"sources/src-1/a.bin.part-0123456789abcdef", "sources/src-2/b.bin.part-0123456789abcdef"}
+	for _, rel := range partials {
+		full := filepath.Join(base, filepath.FromSlash(rel))
+		if err := os.MkdirAll(filepath.Dir(full), 0o750); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(full, []byte("обрубок"), 0o640); err != nil {
+			t.Fatal(err)
+		}
+	}
+	n, err := p.SweepPartials(context.Background(), "sources/src-1/", goodCreds)
+	if err != nil || n != 1 {
+		t.Fatalf("убрано %d, ошибка %v; ожидался 1", n, err)
+	}
+	if _, err := os.Stat(filepath.Join(base, filepath.FromSlash(partials[0]))); !os.IsNotExist(err) {
+		t.Fatal("недописанный под префиксом остался")
+	}
+	if _, err := os.Stat(filepath.Join(base, filepath.FromSlash(partials[1]))); err != nil {
+		t.Fatal("тронут недописанный другой базы")
+	}
+	if got := fetch(t, p, "sources/src-1/a.bin"); got != "готово" {
+		t.Fatal("тронут готовый артефакт")
+	}
+}

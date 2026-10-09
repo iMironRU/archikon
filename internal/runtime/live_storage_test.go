@@ -160,6 +160,17 @@ func liveStorage(t *testing.T, pluginType string, endpoint, creds json.RawMessag
 		t.Fatalf("CheckIntegrity неверного размера: %v %v", ok, err)
 	}
 
+	// Уборка недописанного (v1.22): на живом сервере проходит и не трогает
+	// готовые ключи.
+	if sweeper, ok := p.(sdk.PartialSweeper); ok {
+		if _, err := sweeper.SweepPartials(ctx, prefix, creds); err != nil {
+			t.Fatalf("SweepPartials: %v", err)
+		}
+		if got := fetchAll(ctx, t, p, key, creds); !bytes.Equal(got, data) {
+			t.Fatal("уборка тронула готовый артефакт")
+		}
+	}
+
 	if rc, err := p.Fetch(ctx, prefix+"нет.bak", creds); err == nil {
 		rc.Close()
 		t.Fatal("Fetch несуществующего ключа без ошибки")
