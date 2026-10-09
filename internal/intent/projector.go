@@ -162,6 +162,11 @@ func projectDestination(ctx context.Context, tx *sql.Tx, e Event) error {
 	if e.Action == ActionDelete {
 		// FK от точек не даст снести назначение, где ещё лежат артефакты, —
 		// и правильно: иначе каталог начнёт врать про восстановимость.
+		// Последний замер места — служебный след самого хранилища (v1.23).
+		if _, err := tx.ExecContext(ctx,
+			`DELETE FROM S_DestinationSpace WHERE destination_ref = ?`, e.EntityID); err != nil {
+			return fmt.Errorf("убрать замер места назначения %s: %w", e.EntityID, err)
+		}
 		if _, err := tx.ExecContext(ctx,
 			`DELETE FROM R_Destinations WHERE id = ?`, e.EntityID); err != nil {
 			return fmt.Errorf("удалить назначение %s (возможно, на нём живут точки): %w", e.EntityID, err)

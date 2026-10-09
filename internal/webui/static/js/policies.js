@@ -77,6 +77,7 @@ function policyPanel(p, d) {
     case "ftp": return ftpEditor();
     case "yadisk": return yadiskEditor();
     case "rename": return renameEditor(d.destinations.find((x) => x.id === p.id));
+    case "access": return accessEditor(d.destinations.find((x) => x.id === p.id));
   }
   return null;
 }
@@ -456,7 +457,7 @@ function storageCards(d) {
       checkBtn.disabled = false;
     } });
 
-    const open = PolicyUI.panel?.kind === "throttle" && PolicyUI.panel.id === x.id;
+    const open = ["throttle", "rename", "access"].includes(PolicyUI.panel?.kind) && PolicyUI.panel.id === x.id;
     return el("article", { className: `pcard${open ? " on" : ""}` },
       el("div", { className: "pcard-head" },
         icon(storageIcon(x.plugin_type), 18, "muted"),
@@ -473,9 +474,128 @@ function storageCards(d) {
       result,
       el("div", { className: "pcard-actions" }, checkBtn,
         canOperate() ? button("Скорость", { size: "md", onclick: () => openPanel({ tab: "storage", kind: "throttle", id: x.id }) }) : "",
-        canOperate() ? button("Переименовать", { kind: "outline", size: "md", onclick: () => openPanel({ tab: "storage", kind: "rename", id: x.id }) }) : ""),
+        canOperate() ? button("Переименовать", { kind: "outline", size: "md", onclick: () => openPanel({ tab: "storage", kind: "rename", id: x.id }) }) : "",
+        canOperate() && x.plugin_type !== "local" ? button("Сменить доступ", { kind: "outline", size: "md", onclick: () => openPanel({ tab: "storage", kind: "access", id: x.id }) }) : "",
+        // Удалить можно только неиспользованное (v1.23); сервер проверит
+        // и истёкшие копии, которых карточка не видит, — и скажет причину.
+        canOperate() && !writers.length ? button("Удалить", { kind: "ghost-plain", size: "md", onclick: () => deleteDestination(x, result) }) : ""),
     );
   });
+}
+
+// deleteDestination — удалить хранилище, заведённое с ошибкой (v1.23).
+async function deleteDestination(x, result) {
+  const ok = await confirmDialog({
+    title: `Удалить «${x.name}»?`,
+    text: "Удаляется только хранилище, на которое Архикон ничего не писал. Сами файлы на сервере не трогаются, пароль и ключи стираются.",
+    ok: "Удалить", danger: true,
+  });
+  if (!ok) return;
+  try {
+    await api(`/destinations/${x.id}`, { method: "DELETE" });
+    toast("Хранилище удалено");
+    reroute({ soft: true });
+  } catch (e) {
+    result.hidden = false;
+    result.className = "check-result flush danger";
+    result.replaceChildren(icon("error", 16), e.message);
+  }
+}
+
+// accessEditor — сменить доступ к хранилищу (v1.23): пароль, ключ, токен,
+// ключи S3; у SFTP — ещё отпечаток ключа сервера. Адрес и путь не меняются:
+// копии привязаны к хранилищу, переезд — новое хранилище.
+function accessEditor(x) {
+  if (!x) return null;
+  const pw = (placeholder = "") => el("input", { type: "password", autocomplete: "new-password", placeholder });
+  const text = (placeholder = "", className = "") => el("input", { type: "text", autocomplete: "off", placeholder, className });
+  const ep = x.endpoint || {};
+  let fields = [], creds = () => null, hostKey = null;
+  switch (x.plugin_type) {
+    case "sftp": {
+      const user = text(), password = pw("пусто — входить ключом"), passphrase = pw("если ключ под фразой");
+      const key = el("textarea", { placeholder: "-----BEGIN OPENSSH PRIVATE KEY-----", rows: 4, className: "mono-input" });
+      hostKey = text(ep.host_key || "SHA256:…", "mono-input");
+      // Сервер сменил ключ — его отпечаток уже в ошибке проверки доступа.
+      const seen = (x.space?.error || "").match(/SHA256:[A-Za-z0-9+/]{43}/g)?.find((k) => k !== ep.host_key);
+      fields = [field("Пользователь", user), field("Пароль", password), field("Закрытый ключ", key, passphrase),
+        field("Новый отпечаток ключа сервера", hostKey, el("div", { className: "hint" },
+          seen ? `Сервер сейчас показывает ${seen}. Сверьте с администратором сервера, прежде чем вписывать: чужой ключ — признак подмены.`
+               : "Только если сервер сменил ключ. Пусто — прежний остаётся."))];
+      creds = () => {
+        if (!user.value.trim() && !password.value && !key.value.trim()) return null;
+        if (!user.value.trim()) throw new Error("Укажите пользователя.");
+        if (!password.value && !key.value.trim()) throw new Error("Нужен пароль или закрытый ключ.");
+        const c = { user: user.value.trim() };
+        if (password.value) c.password = password.value;
+        if (key.value.trim()) c.private_key = key.value.trim();
+        if (passphrase.value) c.passphrase = passphrase.value;
+        return c;
+      };
+      break;
+    }
+    case "ftp": {
+      const user = text(), password = pw();
+      fields = [el("div", { className: "two" }, field("Пользователь", user), field("Пароль", password))];
+      creds = () => {
+        if (!user.value.trim() && !password.value) return null;
+        if (!user.value.trim()) throw new Error("Укажите пользователя.");
+        return { user: user.value.trim(), password: password.value };
+      };
+      break;
+    }
+    case "yandex_disk": {
+      const token = pw("OAuth-токен");
+      fields = [field("OAuth-токен", token)];
+      creds = () => (token.value.trim() ? { token: token.value.trim() } : null);
+      break;
+    }
+    case "s3": {
+      const keyId = text(), secret = pw();
+      fields = [field("Access key ID", keyId), field("Secret access key", secret)];
+      creds = () => {
+        if (!keyId.value.trim() && !secret.value) return null;
+        if (!keyId.value.trim() || !secret.value) throw new Error("Нужны оба ключа.");
+        return { access_key_id: keyId.value.trim(), secret_access_key: secret.value };
+      };
+      break;
+    }
+  }
+
+  const err = el("div", { className: "err" });
+  const save = button("Проверить и сохранить", { kind: "primary", onclick: async () => {
+    err.textContent = "";
+    const body = {};
+    try {
+      const c = creds();
+      if (c) body.credentials = c;
+    } catch (e) { err.textContent = e.message; return; }
+    if (hostKey?.value.trim()) body.host_key = hostKey.value.trim();
+    if (!body.credentials && !body.host_key) { err.textContent = "Заполните то, что меняется."; return; }
+    if (save.dataset.force) body.force = true;
+    save.disabled = true;
+    try {
+      const res = await api(`/destinations/${x.id}/access`, { method: "PUT", body });
+      if (!res.saved) {
+        err.textContent = `Нет доступа с новыми данными: ${res.space?.error || "причина неизвестна"}. Ничего не сохранено. Исправьте — или сохраните всё равно, если сервер сейчас просто недоступен.`;
+        const label = save.textContent;
+        save.dataset.force = "1";
+        save.textContent = "Сохранить всё равно";
+        save.closest("section")?.addEventListener("input", () => { delete save.dataset.force; save.textContent = label; }, { once: true });
+        save.disabled = false;
+        return;
+      }
+      toast(res.ok ? "Доступ сменён, доступ есть" : "Доступ сохранён, но проверка не прошла");
+      closePanel();
+    } catch (e) { err.textContent = e.message; save.disabled = false; }
+  } });
+  return el("section", { className: "side-panel" },
+    panelTitle(`Сменить доступ · ${x.name}`, "Новые данные сначала проверяются. Прежние обратно не показываются; пустые поля — без изменений. Адрес и каталог не меняются: копии привязаны к хранилищу, для переезда заведите новое."),
+    el("div", { className: "pcard-line mono-ish" }, storageWhere(x)),
+    ...fields,
+    err,
+    el("div", { className: "side-actions" }, save, button("Отмена", { kind: "ghost-plain", onclick: closePanel })),
+  );
 }
 
 // throttleEditor — скорость хранилища (v1.6): обычное ограничение и окна.
