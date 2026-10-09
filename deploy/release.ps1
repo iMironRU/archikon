@@ -14,7 +14,9 @@
 #>
 param(
   [Parameter(Mandatory = $true)][string]$Version,
-  [switch]$Publish
+  [switch]$Publish,
+  # Описание релиза (Markdown, без BOM); не задано — список коммитов с прошлого тега.
+  [string]$Notes
 )
 
 $ErrorActionPreference = "Stop"
@@ -55,18 +57,28 @@ if (-not $Publish) { return }
 
 $tag = "v$Version"
 Push-Location $root
+# git и gh пишут обычный ход работы в stderr; при Stop PowerShell 5.1 счёл бы
+# это ошибкой посреди публикации (так тег v0.1.2 ушёл, а релиз — нет).
+# Дальше успех решает код возврата.
+$ErrorActionPreference = "Continue"
 try {
   if (git status --porcelain) { throw "В рабочем каталоге есть незакоммиченное — релиз собирается из чистого дерева" }
   # Прошлый релиз — последний тег v*; первого релиза тегов ещё нет.
   $prev = git tag --list "v*" --sort=-v:refname | Select-Object -First 1
   git tag -a $tag -m "Архикон $Version"
-  git push origin $tag
-  $range = if ($prev) { "$prev..$tag" } else { $tag }
-  $notes = Join-Path $dist "notes.md"
-  $log = git log $range --pretty="- %s" --no-merges
-  # Без BOM: Set-Content -Encoding UTF8 в PowerShell 5.1 пишет его, и он попадает в описание релиза.
-  [IO.File]::WriteAllLines($notes, [string[]](@("Установка: распакуйте архив и запустите install.cmd. Обновление: update.cmd.", "") + $log), (New-Object Text.UTF8Encoding $false))
-  gh release create $tag $zip (Join-Path $dist "SHA256SUMS") --title "Архикон $Version" --notes-file $notes
+  if ($LASTEXITCODE -ne 0) { throw "git tag не прошёл" }
+  git push origin $tag 2>&1 | ForEach-Object { "$_" } | Write-Host
+  if ($LASTEXITCODE -ne 0) { throw "git push тега не прошёл" }
+  if ($Notes) {
+    $notesFile = (Resolve-Path $Notes).Path
+  } else {
+    $range = if ($prev) { "$prev..$tag" } else { $tag }
+    $notesFile = Join-Path $dist "notes.md"
+    $log = git log $range --pretty="- %s" --no-merges
+    # Без BOM: Set-Content -Encoding UTF8 в PowerShell 5.1 пишет его, и он попадает в описание релиза.
+    [IO.File]::WriteAllLines($notesFile, [string[]](@("Установка: распакуйте архив и запустите install.cmd. Обновление: update.cmd.", "") + $log), (New-Object Text.UTF8Encoding $false))
+  }
+  gh release create $tag $zip (Join-Path $dist "SHA256SUMS") --title "Архикон $Version" --notes-file $notesFile
   if ($LASTEXITCODE -ne 0) { throw "gh release create не прошёл" }
   Write-Host "+ Релиз $tag выложен"
 } finally { Pop-Location }
