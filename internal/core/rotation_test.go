@@ -334,3 +334,43 @@ func TestSweepReportsUnknownDestination(t *testing.T) {
 		t.Fatalf("неизвестное назначение не отмечено в отчёте: %+v", report)
 	}
 }
+
+// Оторванные точки истекают по календарю своей схемы (мастер §10.5, v1.25):
+// срок вышел — флаги сняты; свежая, закреплённая и с нечитаемой схемой — нет.
+func TestExpireFrozen(t *testing.T) {
+	db := openDB(t)
+	mustExec(t, db, `INSERT INTO R_Policies
+		(id, version, name, cron_schedule, timezone, method_class, retention_preset,
+		 retention_gfs, verification_rules, destinations_json, channels_json)
+		VALUES ('pol-1', 1, 'Простая', '0 3 * * *', 'UTC', 'PHYSICAL', 'SIMPLE', '{}', '{}', '[]', '[]')`)
+	mustExec(t, db, `INSERT INTO D_BackupTasks (id, source_ref, policy_id, policy_version, status)
+		VALUES ('task-x','src-1','pol-нет',1,'SUCCESS')`)
+	now := at(20, 12)
+	seedPoint(t, db, "pt-старая", at(10, 3)) // 10 июля + 7 дней = 17-е: срок вышел
+	seedPoint(t, db, "pt-свежая", at(18, 3)) // до 25-го
+	seedPoint(t, db, "pt-закреплена", at(1, 3))
+	seedPoint(t, db, "pt-без-схемы", at(1, 3))
+	seedPoint(t, db, "pt-не-оторвана", at(1, 3))
+	mustExec(t, db, `UPDATE R_RecoveryPoints SET retention_frozen = 1 WHERE id <> 'pt-не-оторвана'`)
+	mustExec(t, db, `UPDATE R_RecoveryPoints SET pinned = 1 WHERE id = 'pt-закреплена'`)
+	mustExec(t, db, `UPDATE R_RecoveryPoints SET task_ref = 'task-x' WHERE id = 'pt-без-схемы'`)
+
+	if err := ExpireFrozen(context.Background(), db, now); err != nil {
+		t.Fatal(err)
+	}
+	for id, wantKept := range map[string]bool{
+		"pt-старая": false, "pt-свежая": true, "pt-закреплена": true, "pt-без-схемы": true, "pt-не-оторвана": true,
+	} {
+		if got := flagsOf(t, db, id).Any(); got != wantKept {
+			t.Fatalf("%s: флаги остались=%v, ожидалось %v", id, got, wantKept)
+		}
+	}
+
+	// Дальше — обычный путь ротации: без флагов и без закрепления — истёк.
+	if _, err := Sweep(context.Background(), db, fakeDestinations{byID: map[string]*fakeStorage{"dst-1": {}}}); err != nil {
+		t.Fatal(err)
+	}
+	if stateOf(t, db, "pt-старая") != "EXPIRED" || stateOf(t, db, "pt-закреплена") != "ALIVE" {
+		t.Fatal("после ротации: старая не истекла или закреплённая тронута")
+	}
+}

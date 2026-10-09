@@ -109,6 +109,7 @@ func (s *Server) Handler() http.Handler {
 
 	mux.HandleFunc("GET /api/v1/catalog", s.handleCatalog)
 	mux.HandleFunc("POST /api/v1/points/{id}/verify", s.handleVerifyNow)
+	mux.HandleFunc("PUT /api/v1/points/{id}/pin", s.handlePointPin)
 	mux.HandleFunc("GET /api/v1/tasks", s.handleTasks)
 	mux.HandleFunc("POST /api/v1/restores", s.handleRestore)
 	mux.HandleFunc("GET /api/v1/restores", s.handleRestores)

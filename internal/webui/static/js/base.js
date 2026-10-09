@@ -256,12 +256,17 @@ function accessPanel(s) {
 
 // unprotect — снять с защиты с ценой до кнопки: что будет с уже снятыми копиями.
 async function unprotect(s, points = []) {
+  // Отрыв (мастер §10.5, v1.25): копии истекают по календарю своей схемы,
+  // последняя проверенная (нет — последняя живая) остаётся закреплённой.
   const alive = points.filter((p) => p.artifact_state === "ALIVE");
-  const until = alive.map((p) => p.keep_until).filter(Boolean).sort().pop();
+  const byNew = [...alive].sort((a, b) => new Date(b.created_at) - new Date(a.created_at));
+  const keep = byNew.find((p) => p.pinned) || byNew.find((p) => p.trust_status === "CONFIRMED") || byNew[0];
+  const until = alive.filter((p) => p !== keep && !p.pinned).map((p) => p.keep_until).filter(Boolean).sort().pop();
   const ok = await confirmDialog({
     title: `Снять ${s.name} с защиты?`,
     text: `Новых копий не будет. ${alive.length
-      ? `Уже снятые ${alive.length} ${plural(alive.length, ["копия доживёт", "копии доживут", "копий доживут"])} по своему сроку${until ? `: последняя удалится ${fmtDate(until)}` : ""}.`
+      ? [alive.length > 1 ? `Снятые копии истекут по своей схеме${until ? `, последняя — ${fmtDate(until)}` : ""}.` : "",
+         `Копия от ${fmtDate(keep.created_at)} останется закреплённой — бессрочно; закрепление можно снять в списке копий.`].filter(Boolean).join(" ")
       : "Снятых копий у базы нет."}`,
     ok: "Снять с защиты", danger: true,
   });
@@ -277,8 +282,29 @@ async function unprotect(s, points = []) {
 
 // ── Копии, задачи, алерты базы ────────────────────────────────────────────
 
-const KEEP_WORDS = (p) => [p.keep?.monthly && "месячная", p.keep?.weekly && "недельная",
-  p.pinned && "закреплена", p.retention_frozen && "хранение заморожено"].filter(Boolean);
+const KEEP_WORDS = (p) => [p.pinned && "бессрочно, закреплена", p.keep?.monthly && "месячная", p.keep?.weekly && "недельная",
+  !p.pinned && p.retention_frozen && "база снята с защиты"].filter(Boolean);
+
+// pinToggle — закрепить копию как постоянный архив или снять закрепление
+// (мастер §10.5, v1.25).
+function pinToggle(p) {
+  if (!canOperate() || p.artifact_state !== "ALIVE") return "";
+  return el("button", { type: "button", className: "link-btn", onclick: async () => {
+    if (p.pinned) {
+      const ok = await confirmDialog({
+        title: "Снять закрепление?",
+        text: p.retention_frozen ? "База снята с защиты: копия истечёт по своей схеме, и её файл будет удалён." : "Копия вернётся под ротацию политики.",
+        ok: "Снять", danger: true,
+      });
+      if (!ok) return;
+    }
+    try {
+      await api(`/points/${p.id}/pin`, { method: "PUT", body: { pinned: !p.pinned } });
+      toast(p.pinned ? "Закрепление снято" : "Копия закреплена — хранится бессрочно");
+      reroute({ soft: true });
+    } catch (e) { toast(e.message, true); }
+  } }, p.pinned ? "открепить" : "закрепить");
+}
 
 function pointAction(p, size, s) {
   if (!canOperate()) return "";
@@ -311,7 +337,8 @@ function copiesSection(s, points) {
         dot(ps.tone, true),
         el("span", { className: "grow" },
           el("span", { className: "item-title" }, `${fmtShort(p.created_at)} · ${fmtBytes(p.size_bytes)}`),
-          el("span", { className: `item-sub ${ps.tone}-text` }, ps.long + (keep.length ? ` · ${keep.join(", ")}` : ""))),
+          el("span", { className: `item-sub ${ps.tone}-text` }, ps.long + (keep.length ? ` · ${keep.join(", ")}` : "")),
+          pinToggle(p)),
         pointAction(p, "sm", s));
     }));
     tbody.replaceChildren(...shown.map((p) => {
@@ -321,7 +348,8 @@ function copiesSection(s, points) {
         el("td", {}, methodShort(p.class)),
         el("td", { className: "num" }, fmtBytes(p.size_bytes)),
         el("td", {}, statusText(ps.word, ps.tone)),
-        el("td", { className: "muted" }, [p.keep_until ? `до ${fmtDate(p.keep_until)}` : "", ...KEEP_WORDS(p)].filter(Boolean).join(" · ") || "—"),
+        el("td", { className: "muted" }, [p.keep_until ? `до ${fmtDate(p.keep_until)}` : "", ...KEEP_WORDS(p)].filter(Boolean).join(" · ") || "—",
+          " ", pinToggle(p)),
         el("td", { className: "act" }, pointAction(p, "sm", s)));
     }));
     more.hidden = expanded;

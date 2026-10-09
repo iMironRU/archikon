@@ -107,9 +107,9 @@ func (s *Server) handleCatalog(w http.ResponseWriter, r *http.Request) {
 		item.Keep = keepView{Daily: daily == 1, Weekly: weekly == 1, Monthly: monthly == 1}
 		item.Pinned, item.Frozen = pinned == 1, frozen == 1
 
-		// Оценка срока — только у живой точки, которую ротация ещё пересчитывает:
-		// закреплённая хранится бессрочно, замороженная — по застывшим флагам.
-		if item.State == "ALIVE" && !item.Pinned && !item.Frozen && preset != "" {
+		// Оценка срока — у живой незакреплённой: закреплённая хранится
+		// бессрочно. У замороженной это не оценка, а календарь (v1.25).
+		if item.State == "ALIVE" && !item.Pinned && preset != "" {
 			if gfs, err := core.RetentionOf(preset, rawGFS); err == nil {
 				loc, err := time.LoadLocation(orUTC(timezone))
 				if err != nil {

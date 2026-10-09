@@ -29,6 +29,8 @@ const (
 	EntityMask          = "Mask"
 	// EntityInstanceSetting — настройка инстанса (самобэкап), v1.11.
 	EntityInstanceSetting = "InstanceSetting"
+	// EntityPointPin — закрепление точки (v1.25): ручной pin — audit-факт.
+	EntityPointPin = "PointPin"
 )
 
 const (
@@ -180,7 +182,7 @@ func (s *Store) Replay(ctx context.Context) error {
 func validate(e Event) error {
 	switch e.EntityType {
 	case EntityPolicy, EntityDestination, EntityChannel, EntitySourceDesired, EntityMask,
-		EntityInstanceSetting:
+		EntityInstanceSetting, EntityPointPin:
 	default:
 		return fmt.Errorf("%w: %q", ErrUnknownEntity, e.EntityType)
 	}

@@ -144,6 +144,11 @@ type SweepReport struct {
 func Sweep(ctx context.Context, db *sql.DB, dests Destinations) (SweepReport, error) {
 	report := SweepReport{Failures: map[string]error{}}
 
+	// Фаза 0: оторванные точки истекают по календарю своей схемы (v1.25).
+	if err := ExpireFrozen(ctx, db, time.Now()); err != nil {
+		return report, err
+	}
+
 	// Фаза 1: у кого погасли все три флага — тот больше никому не нужен.
 	// pinned — ручной вечный архив, под ротацию не попадает (§10.5).
 	if _, err := db.ExecContext(ctx,
@@ -217,6 +222,66 @@ func Sweep(ctx context.Context, db *sql.DB, dests Destinations) (SweepReport, er
 	}
 
 	return report, nil
+}
+
+// ExpireFrozen снимает флаги с замороженных незакреплённых точек, чей
+// календарный срок наступил (мастер §10.5, v1.25). Пересчёта слотов у них
+// нет — новых копий не будет, — поэтому «штатно истекают» значит: слот
+// выпал из окна через N дней / недель / месяцев от своего начала, по схеме и
+// в поясе версии политики, снявшей точку (та же оценка «хранится до», что
+// показывает каталог). Схема или пояс не читаются — точку не трогаем.
+func ExpireFrozen(ctx context.Context, db *sql.DB, now time.Time) error {
+	rows, err := db.QueryContext(ctx,
+		`SELECT p.id, p.created_at, p.is_daily_keep, p.is_weekly_keep, p.is_monthly_keep,
+		        pol.retention_preset, pol.retention_gfs, pol.timezone
+		   FROM R_RecoveryPoints p
+		   JOIN D_BackupTasks t ON t.id = p.task_ref
+		   LEFT JOIN R_Policies pol ON pol.id = t.policy_id AND pol.version = t.policy_version
+		  WHERE p.artifact_state = 'ALIVE' AND p.retention_frozen = 1 AND p.pinned = 0
+		    AND (p.is_daily_keep = 1 OR p.is_weekly_keep = 1 OR p.is_monthly_keep = 1)`)
+	if err != nil {
+		return fmt.Errorf("выбрать замороженные точки: %w", err)
+	}
+	var due []string
+	for rows.Next() {
+		var (
+			id                string
+			created           time.Time
+			d, w, m           int
+			preset, raw, zone sql.NullString
+		)
+		if err := rows.Scan(&id, &created, &d, &w, &m, &preset, &raw, &zone); err != nil {
+			rows.Close()
+			return fmt.Errorf("разобрать замороженную точку: %w", err)
+		}
+		if !preset.Valid {
+			continue
+		}
+		gfs, err := retentionOf(preset.String, raw.String)
+		if err != nil {
+			continue
+		}
+		loc, err := time.LoadLocation(orUTC(zone.String))
+		if err != nil {
+			continue
+		}
+		until, ok := EstimateKeepUntil(created, Keep{Daily: d == 1, Weekly: w == 1, Monthly: m == 1}, gfs, loc)
+		if ok && !now.Before(until) {
+			due = append(due, id)
+		}
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return fmt.Errorf("выбрать замороженные точки: %w", err)
+	}
+	for _, id := range due {
+		if _, err := db.ExecContext(ctx,
+			`UPDATE R_RecoveryPoints SET is_daily_keep = 0, is_weekly_keep = 0, is_monthly_keep = 0
+			  WHERE id = ? AND pinned = 0`, id); err != nil {
+			return fmt.Errorf("снять флаги замороженной точки %s: %w", id, err)
+		}
+	}
+	return nil
 }
 
 // ErrDestinationUnknown — назначение не зарегистрировано в реестре плагинов.

@@ -80,6 +80,8 @@ func project(ctx context.Context, tx *sql.Tx, e Event) error {
 		return projectMask(ctx, tx, e)
 	case EntityInstanceSetting:
 		return projectInstanceSetting(ctx, tx, e)
+	case EntityPointPin:
+		return projectPointPin(ctx, tx, e)
 	default:
 		return fmt.Errorf("%w: %q", ErrUnknownEntity, e.EntityType)
 	}
@@ -237,7 +239,7 @@ func projectSourceDesired(ctx context.Context, tx *sql.Tx, e Event) error {
 			  WHERE native_id = ?`, e.EntityID); err != nil {
 			return fmt.Errorf("снять источник %s с защиты: %w", e.EntityID, err)
 		}
-		return nil
+		return freezeDetached(ctx, tx, e.EntityID)
 	}
 
 	var s SourceDesired
@@ -255,6 +257,48 @@ func projectSourceDesired(ctx context.Context, tx *sql.Tx, e Event) error {
 		s.Name, s.DataCategory, s.ActivePolicyID, s.ActivePolicyVersion, nullableJSON(s.MethodSettings), e.EntityID)
 	if err != nil {
 		return fmt.Errorf("обновить источник %s: %w", e.EntityID, err)
+	}
+	return nil
+}
+
+// freezeDetached — отрыв источника (мастер §10.5, v1.25): новых копий не
+// будет, пересчёта слотов тоже — живые точки замораживаются и дальше истекают
+// по календарю своей схемы. Последняя проверенная (нет её — последняя живая)
+// закрепляется: отрыв не должен молча кончиться нулём копий.
+func freezeDetached(ctx context.Context, tx *sql.Tx, sourceID string) error {
+	if _, err := tx.ExecContext(ctx,
+		`UPDATE R_RecoveryPoints SET retention_frozen = 1
+		  WHERE source_ref = ? AND artifact_state = 'ALIVE' AND retention_frozen = 0`, sourceID); err != nil {
+		return fmt.Errorf("заморозить точки источника %s: %w", sourceID, err)
+	}
+	if _, err := tx.ExecContext(ctx,
+		`UPDATE R_RecoveryPoints SET pinned = 1
+		  WHERE id = (SELECT id FROM R_RecoveryPoints
+		               WHERE source_ref = ? AND artifact_state = 'ALIVE'
+		               ORDER BY trust_status = 'CONFIRMED' DESC, created_at DESC LIMIT 1)`, sourceID); err != nil {
+		return fmt.Errorf("закрепить последнюю точку источника %s: %w", sourceID, err)
+	}
+	return nil
+}
+
+// PointPin — закрепление точки (v1.25): закреплённую ротация не трогает.
+type PointPin struct {
+	Pinned bool `json:"pinned"`
+}
+
+func projectPointPin(ctx context.Context, tx *sql.Tx, e Event) error {
+	var p PointPin
+	if err := json.Unmarshal(e.Payload, &p); err != nil {
+		return fmt.Errorf("разобрать закрепление точки %s: %w", e.EntityID, err)
+	}
+	res, err := tx.ExecContext(ctx,
+		`UPDATE R_RecoveryPoints SET pinned = ? WHERE id = ? AND artifact_state = 'ALIVE'`,
+		boolToInt(p.Pinned), e.EntityID)
+	if err != nil {
+		return fmt.Errorf("закрепить точку %s: %w", e.EntityID, err)
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return fmt.Errorf("точка %s не найдена или уже истекла", e.EntityID)
 	}
 	return nil
 }
