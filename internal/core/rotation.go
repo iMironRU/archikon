@@ -284,6 +284,110 @@ func ExpireFrozen(ctx context.Context, db *sql.DB, now time.Time) error {
 	return nil
 }
 
+// AlertRotationDeleteFailed — ротация не смогла удалить файл копии: место не
+// освобождается, чинить (v1.28).
+const AlertRotationDeleteFailed = "ROTATION_DELETE_FAILED"
+
+// rotationSummaryNames — сколько баз перечислять в сводке ротации.
+const rotationSummaryNames = 10
+
+// RaiseRotationAlerts — алерты прохода ротации (мастер §11.3–11.4, v1.28).
+//
+// Сводка «Ротация отработала» (инфо) — одна в сутки и только если с прошлой
+// сводки удалялись файлы копий: штатное истечение — сводкой, не по каждой
+// копии. Сбой удаления — отдельный операционный алерт раз в сутки на
+// хранилище: место не освобождается; само удаление повторяется на каждом
+// проходе (artifact_removed_at остаётся пустым).
+func RaiseRotationAlerts(ctx context.Context, db *sql.DB, report SweepReport, now time.Time) error {
+	var recent int
+	if err := db.QueryRowContext(ctx,
+		`SELECT COUNT(*) FROM D_Alerts WHERE alert_type = ? AND created_at > datetime('now','-1 day')`,
+		AlertRotationDone).Scan(&recent); err != nil {
+		return fmt.Errorf("найти прошлую сводку ротации: %w", err)
+	}
+	if recent == 0 {
+		const since = `COALESCE((SELECT MAX(created_at) FROM D_Alerts WHERE alert_type = 'ROTATION_DONE'),
+		                        datetime('now','-1 day'))`
+		var removed, freed int64
+		if err := db.QueryRowContext(ctx,
+			`SELECT COUNT(*), COALESCE(SUM(artifact_size), 0) FROM R_RecoveryPoints
+			  WHERE artifact_removed_at > `+since).Scan(&removed, &freed); err != nil {
+			return fmt.Errorf("посчитать удалённые копии: %w", err)
+		}
+		if removed > 0 {
+			rows, err := db.QueryContext(ctx,
+				`SELECT DISTINCT COALESCE(s.name, p.source_ref) FROM R_RecoveryPoints p
+				   LEFT JOIN R_Sources s ON s.native_id = p.source_ref
+				  WHERE p.artifact_removed_at > `+since+` ORDER BY 1`)
+			if err != nil {
+				return fmt.Errorf("перечислить базы сводки ротации: %w", err)
+			}
+			var names []string
+			for rows.Next() {
+				var name string
+				if err := rows.Scan(&name); err != nil {
+					rows.Close()
+					return fmt.Errorf("разобрать базу сводки ротации: %w", err)
+				}
+				names = append(names, name)
+			}
+			rows.Close()
+			if err := rows.Err(); err != nil {
+				return fmt.Errorf("перечислить базы сводки ротации: %w", err)
+			}
+			shown := names
+			if len(shown) > rotationSummaryNames {
+				shown = shown[:rotationSummaryNames]
+			}
+			if err := Raise(ctx, db, Alert{
+				Class:    sdk.ClassInfo,
+				Type:     AlertRotationDone,
+				Severity: sdk.SeverityLow,
+				Payload:  map[string]any{"удалено": removed, "освобождено": freed, "базы": shown, "баз": len(names)},
+			}); err != nil {
+				return err
+			}
+		}
+	}
+
+	if len(report.Failures) == 0 {
+		return nil
+	}
+	type failed struct {
+		name, reason string
+		count        int
+	}
+	byDest := map[string]*failed{}
+	var order []string
+	for pointID, ferr := range report.Failures {
+		var dest, name string
+		if err := db.QueryRowContext(ctx,
+			`SELECT p.destination_ref, COALESCE(d.name, p.destination_ref) FROM R_RecoveryPoints p
+			   LEFT JOIN R_Destinations d ON d.id = p.destination_ref WHERE p.id = ?`, pointID).Scan(&dest, &name); err != nil {
+			continue
+		}
+		f, ok := byDest[dest]
+		if !ok {
+			f = &failed{name: name, reason: ferr.Error()}
+			byDest[dest] = f
+			order = append(order, dest)
+		}
+		f.count++
+	}
+	for _, dest := range order {
+		f := byDest[dest]
+		if err := RaiseDailyBy(ctx, db, Alert{
+			Class:    sdk.ClassOperational,
+			Type:     AlertRotationDeleteFailed,
+			Severity: sdk.SeverityMedium,
+			Payload:  map[string]any{"destination_id": dest, "хранилище": f.name, "не_удалено": f.count, "reason": f.reason},
+		}, "destination_id", dest, now); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 // ErrDestinationUnknown — назначение не зарегистрировано в реестре плагинов.
 var ErrDestinationUnknown = errors.New("назначение неизвестно")
 

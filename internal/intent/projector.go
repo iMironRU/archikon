@@ -24,7 +24,9 @@ type Policy struct {
 	EncryptionEnabled bool            `json:"encryption_enabled"`
 	NamingTemplate    string          `json:"naming_template"`
 	Destinations      []string        `json:"destinations"`
-	Channels          []string        `json:"channels"`
+	// Channels — устарело (v1.28): адресат определяется классом алерта.
+	// Поле ещё принимается от старых клиентов и игнорируется.
+	Channels []string `json:"channels,omitempty"`
 }
 
 // Destination — намерение о назначении. Креды сюда не входят: они в S_Secrets.
@@ -132,10 +134,6 @@ func projectPolicy(ctx context.Context, tx *sql.Tx, e Event) error {
 	if err != nil {
 		return fmt.Errorf("сериализовать назначения политики %s: %w", e.EntityID, err)
 	}
-	channels, err := json.Marshal(orEmpty(p.Channels))
-	if err != nil {
-		return fmt.Errorf("сериализовать каналы политики %s: %w", e.EntityID, err)
-	}
 
 	_, err = tx.ExecContext(ctx,
 		`INSERT INTO R_Policies
@@ -146,7 +144,7 @@ func projectPolicy(ctx context.Context, tx *sql.Tx, e Event) error {
 		e.EntityID, version, p.Name, p.CronSchedule, orDefault(p.Timezone, "UTC"),
 		p.MethodClass, p.RetentionPreset, rawOr(p.RetentionGFS, "{}"),
 		rawOr(p.VerificationRules, "{}"), boolToInt(p.EncryptionEnabled),
-		p.NamingTemplate, string(destinations), string(channels))
+		p.NamingTemplate, string(destinations), "[]")
 	if err != nil {
 		return fmt.Errorf("создать версию %d политики %s: %w", version, e.EntityID, err)
 	}

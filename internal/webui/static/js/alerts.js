@@ -148,6 +148,14 @@ function alertText(a, s) {
     case "OVERWRITE_DETECTED": return pl(a, "что_произошло") || pl(a, "что_проверить") || "";
     case "COORDINATE_DRIFT": return pl(a, "старая") ? `${pl(a, "старая")} → ${pl(a, "новая")}` : "";
     case "COORDINATE_CHANGED": return pl(a, "координата") ? `Новый адрес: ${pl(a, "координата")}` : "";
+    // Тексты ротации — в паре с core/alerttext.go (v1.28).
+    case "ROTATION_DONE": {
+      const names = pl(a, "базы") || [];
+      const more = (pl(a, "баз") || 0) - names.length;
+      return `Удалено копий с истёкшим сроком: ${pl(a, "удалено") || 0}, освобождено ${fmtBytes(pl(a, "освобождено") || 0)}.` +
+        (names.length ? ` Базы: ${names.join(", ")}${more > 0 ? ` и ещё ${more}` : ""}.` : "");
+    }
+    case "ROTATION_DELETE_FAILED": return `${pl(a, "хранилище") ? pl(a, "хранилище") + ": " : ""}Не удалось удалить файлов копий: ${pl(a, "не_удалено") || 0} — место не освобождается.${reason ? " " + reason : ""}`;
     default: return reason || "";
   }
 }
@@ -160,7 +168,8 @@ function alertLink(a, s) {
     case "LOW_SPACE": return link("К хранилищам", "#/storage");
     case "SELFBACKUP_FAILED":
     case "SELFBACKUP_NOT_CONFIGURED": return link("К настройкам", "#/settings");
-    case "STORAGE_UNREACHABLE": return link("К хранилищам", "#/storage");
+    case "STORAGE_UNREACHABLE":
+    case "ROTATION_DELETE_FAILED": return link("К хранилищам", "#/storage");
     case "SCAN_SOURCE_FAILED": return link("Где искать базы", "#/settings/scan");
   }
   if (!a.source_ref || !s) return null;

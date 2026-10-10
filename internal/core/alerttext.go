@@ -35,6 +35,7 @@ var alertTitles = map[string]string{
 	AlertSelfBackupNotConfigured: "Самобэкап не настроен",
 	AlertScanSourceFailed:        "Сканер не видит источник баз",
 	AlertRotationDone:            "Ротация отработала",
+	AlertRotationDeleteFailed:    "Ротация не смогла удалить копии",
 	AlertTypeTest:                "Проверка канала уведомлений",
 }
 
@@ -159,6 +160,32 @@ func AlertBody(alertType string, payload map[string]any) string {
 		if old := str("старая"); old != "" {
 			return old + " → " + str("новая")
 		}
+	case AlertRotationDone:
+		removed, _ := num("удалено")
+		freed, _ := num("освобождено")
+		s := fmt.Sprintf("Удалено копий с истёкшим сроком: %.0f, освобождено %s.", removed, humanBytes(freed))
+		if list, ok := payload["базы"].([]any); ok && len(list) > 0 {
+			names := make([]string, len(list))
+			for i, v := range list {
+				names[i] = fmt.Sprint(v)
+			}
+			s += " Базы: " + strings.Join(names, ", ")
+			if total, ok := num("баз"); ok && int(total) > len(names) {
+				s += fmt.Sprintf(" и ещё %d", int(total)-len(names))
+			}
+			s += "."
+		}
+		return s
+	case AlertRotationDeleteFailed:
+		n, _ := num("не_удалено")
+		s := fmt.Sprintf("Не удалось удалить файлов копий: %.0f — место не освобождается.", n)
+		if h := str("хранилище"); h != "" {
+			s = h + ": " + s
+		}
+		if reason != "" {
+			s += " " + reason
+		}
+		return s
 	case "COORDINATE_CHANGED":
 		if c := str("координата"); c != "" {
 			return "Новый адрес: " + c

@@ -3,8 +3,10 @@ package core
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -372,5 +374,64 @@ func TestExpireFrozen(t *testing.T) {
 	}
 	if stateOf(t, db, "pt-старая") != "EXPIRED" || stateOf(t, db, "pt-закреплена") != "ALIVE" {
 		t.Fatal("после ротации: старая не истекла или закреплённая тронута")
+	}
+}
+
+// Сводка ротации — одна в сутки, если удалялись файлы; сбой удаления —
+// отдельный операционный алерт раз в сутки на хранилище (v1.28).
+func TestRaiseRotationAlerts(t *testing.T) {
+	db := openDB(t)
+	ctx := context.Background()
+	count := func(typ string) int {
+		t.Helper()
+		var n int
+		if err := db.QueryRow(`SELECT COUNT(*) FROM D_Alerts WHERE alert_type = ?`, typ).Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+
+	// Удалять было нечего — сводки нет.
+	if err := RaiseRotationAlerts(ctx, db, SweepReport{}, at(20, 3)); err != nil {
+		t.Fatal(err)
+	}
+	if count(AlertRotationDone) != 0 {
+		t.Fatal("сводка без удалений")
+	}
+
+	seedPoint(t, db, "pt-1", at(1, 3))
+	seedPoint(t, db, "pt-2", at(2, 3))
+	mustExec(t, db, `UPDATE R_RecoveryPoints SET artifact_state = 'EXPIRED', artifact_removed_at = CURRENT_TIMESTAMP`)
+	if err := RaiseRotationAlerts(ctx, db, SweepReport{}, at(20, 3)); err != nil {
+		t.Fatal(err)
+	}
+	var payload string
+	if err := db.QueryRow(`SELECT payload_json FROM D_Alerts WHERE alert_type = ?`, AlertRotationDone).Scan(&payload); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(payload, `"удалено":2`) || !strings.Contains(payload, `"освобождено":200`) || !strings.Contains(payload, "Бухгалтерия") {
+		t.Fatalf("сводка: %s", payload)
+	}
+	// Второй раз за сутки — нет.
+	if err := RaiseRotationAlerts(ctx, db, SweepReport{}, at(20, 4)); err != nil {
+		t.Fatal(err)
+	}
+	if count(AlertRotationDone) != 1 {
+		t.Fatal("вторая сводка за сутки")
+	}
+
+	// Сбой удаления: операционный, раз в сутки на хранилище.
+	seedPoint(t, db, "pt-3", at(3, 3))
+	fail := SweepReport{Failures: map[string]error{"pt-3": errors.New("нет прав на удаление")}}
+	for range 2 {
+		if err := RaiseRotationAlerts(ctx, db, fail, at(20, 5)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if count(AlertRotationDeleteFailed) != 1 {
+		t.Fatalf("алертов о сбое удаления: %d, ожидался 1", count(AlertRotationDeleteFailed))
+	}
+	if got := AlertBody(AlertRotationDeleteFailed, map[string]any{"хранилище": "Папка", "не_удалено": float64(1), "reason": "нет прав"}); got != "Папка: Не удалось удалить файлов копий: 1 — место не освобождается. нет прав" {
+		t.Fatalf("текст: %q", got)
 	}
 }

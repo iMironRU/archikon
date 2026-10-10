@@ -355,7 +355,6 @@ function policyEditor(current, d) {
       encryption_enabled: current ? current.encryption_enabled : true,
       naming_template: current?.naming_template || "{base}_{date}_{time}_{short}",
       destinations: [dest],
-      channels: current?.channels || [],
     };
     save.disabled = true;
     try {

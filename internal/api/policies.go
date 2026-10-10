@@ -32,7 +32,6 @@ type policyView struct {
 	EncryptionEnabled bool            `json:"encryption_enabled"`
 	NamingTemplate    string          `json:"naming_template"`
 	Destinations      json.RawMessage `json:"destinations"`
-	Channels          json.RawMessage `json:"channels"`
 	CreatedAt         time.Time       `json:"created_at"`
 
 	// Последствия правки — UI показывает их ДО создания версии (мастер
@@ -53,7 +52,7 @@ func (s *Server) handlePolicies(w http.ResponseWriter, r *http.Request) {
 	rows, err := s.DB.QueryContext(r.Context(),
 		`SELECT p.id, p.version, p.name, p.is_active, p.cron_schedule, p.timezone, p.method_class,
 		        p.retention_preset, p.retention_gfs, p.verification_rules, p.encryption_enabled,
-		        p.naming_template, p.destinations_json, p.channels_json, p.created_at,
+		        p.naming_template, p.destinations_json, p.created_at,
 		        (SELECT COUNT(*) FROM R_Sources s WHERE s.active_policy_id = p.id),
 		        (SELECT COUNT(*) FROM R_RecoveryPoints rp
 		           JOIN D_BackupTasks t ON t.id = rp.task_ref
@@ -71,13 +70,13 @@ func (s *Server) handlePolicies(w http.ResponseWriter, r *http.Request) {
 	out := []policyView{}
 	for rows.Next() {
 		var (
-			item                        policyView
-			active, encrypted           int
-			gfs, rules, dests, channels string
+			item              policyView
+			active, encrypted int
+			gfs, rules, dests string
 		)
 		if err := rows.Scan(&item.ID, &item.Version, &item.Name, &active, &item.Cron,
 			&item.Timezone, &item.MethodClass, &item.Retention, &gfs, &rules, &encrypted,
-			&item.NamingTemplate, &dests, &channels, &item.CreatedAt,
+			&item.NamingTemplate, &dests, &item.CreatedAt,
 			&item.SourcesCount, &item.AlivePointsCount, &item.VersionPointsCount); err != nil {
 			writeError(w, http.StatusInternalServerError, err.Error())
 			return
@@ -87,7 +86,6 @@ func (s *Server) handlePolicies(w http.ResponseWriter, r *http.Request) {
 		item.RetentionGFS = json.RawMessage(gfs)
 		item.VerificationRules = json.RawMessage(rules)
 		item.Destinations = json.RawMessage(dests)
-		item.Channels = json.RawMessage(channels)
 		item.CreatedAt = item.CreatedAt.UTC()
 		if item.Active {
 			if next, err := core.NextSlot(item.Cron, item.Timezone, time.Now()); err == nil {

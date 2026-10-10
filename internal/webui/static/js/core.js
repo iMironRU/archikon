@@ -277,6 +277,8 @@ const alertTitle = (t) => ({
   STORAGE_UNREACHABLE: "Хранилище недоступно",
   SELFBACKUP_NOT_CONFIGURED: "Самобэкап не настроен",
   SCAN_SOURCE_FAILED: "Сканер не видит источник баз",
+  ROTATION_DONE: "Ротация отработала",
+  ROTATION_DELETE_FAILED: "Ротация не смогла удалить копии",
 }[t] || t);
 const severityWord = (s) => ({ HIGH: "важно", MEDIUM: "внимание", LOW: "к сведению" }[s] || s);
 

@@ -175,6 +175,11 @@ func (s *Scheduler) Tick(ctx context.Context) (TickReport, error) {
 	}
 	report.Rotation = sweep
 
+	// Сводка ротации раз в сутки и сбои удаления (v1.28).
+	if err := RaiseRotationAlerts(ctx, s.DB, sweep, now); err != nil {
+		return report, err
+	}
+
 	return report, nil
 }
 
