@@ -4,6 +4,8 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"strconv"
+	"strings"
 	"testing"
 
 	"github.com/archikon/archikon/pkg/sdk"
@@ -48,9 +50,9 @@ func TestDispatchNotifications(t *testing.T) {
 		mustExec(t, db, `INSERT INTO D_Alerts (id, alert_class, alert_type, severity, source_ref, payload_json, created_at)
 			VALUES (?, ?, ?, 'HIGH', 'src-1', '{"reason":"нет учётки"}', `+created+`)`, id, class, typ)
 	}
-	alert("a-новый", sdk.ClassOperational, AlertBackupFailed, "CURRENT_TIMESTAMP")
+	alert("a-новый", sdk.ClassOperational, AlertBackupFailed, "datetime('now','-3 minutes')")
 	alert("a-старый", sdk.ClassOperational, AlertBackupFailed, "datetime('now','-2 hours')")
-	alert("a-gov", sdk.ClassGovernance, "COPY_DETECTED", "CURRENT_TIMESTAMP")
+	alert("a-gov", sdk.ClassGovernance, "COPY_DETECTED", "datetime('now','-3 minutes')")
 
 	on := &fakeNotifier{}
 	n := fakeNotifiers{"ch-on": on, "ch-off": &fakeNotifier{}}
@@ -76,7 +78,7 @@ func TestDispatchNotifications(t *testing.T) {
 	}
 
 	// Канал сломался: повтор позже, сразу — не трогаем.
-	alert("a-второй", sdk.ClassOperational, AlertLowSpace, "CURRENT_TIMESTAMP")
+	alert("a-второй", sdk.ClassOperational, AlertLowSpace, "datetime('now','-3 minutes')")
 	on.fail = errors.New("сервер недоступен")
 	rep, _ = DispatchNotifications(ctx, db, n, "srv-1c")
 	if rep.Retried != 1 || rep.Failed != 0 {
@@ -100,7 +102,7 @@ func TestDispatchNotifications(t *testing.T) {
 
 	// Канал починили — следующий алерт уходит.
 	on.fail = nil
-	alert("a-третий", sdk.ClassOperational, AlertSelfBackupNotConfigured, "CURRENT_TIMESTAMP")
+	alert("a-третий", sdk.ClassOperational, AlertSelfBackupNotConfigured, "datetime('now','-3 minutes')")
 	if rep, _ := DispatchNotifications(ctx, db, n, "srv-1c"); rep.Sent != 1 {
 		t.Fatalf("после починки: %+v", rep)
 	}
@@ -132,3 +134,58 @@ func TestAlertBody(t *testing.T) {
 		}
 	}
 }
+
+// Склейка (v1.27): однотипные алерты — одно сообщение со списком баз;
+// свежая группа ждёт тишины; governance — всегда по одному.
+func TestDispatchGroupsAlerts(t *testing.T) {
+	db := openDB(t)
+	ctx := context.Background()
+	mustExec(t, db, `INSERT INTO R_NotificationChannels
+		(id, name, plugin_type, subscribed_classes, enabled, subscribed_since)
+		VALUES ('ch', 'Дежурный', 'fake', '["OPERATIONAL","GOVERNANCE"]', 1, datetime('now','-1 hour'))`)
+	for i := 2; i <= 12; i++ {
+		mustExec(t, db, `INSERT INTO R_Sources (native_id, name, source_type, engine, normalized_coordinate, coordinate_form, status)
+			VALUES (?, ?, 'CLIENT_SERVER', 'MSSQL', ?, 'SQL', 'OK')`,
+			"src-"+itoa(i), "База "+itoa(i), "sql01:1433/b"+itoa(i))
+	}
+	n := 0
+	alert := func(class, typ, src, created string) {
+		n++
+		mustExec(t, db, `INSERT INTO D_Alerts (id, alert_class, alert_type, severity, source_ref, payload_json, created_at)
+			VALUES (?, ?, ?, 'HIGH', NULLIF(?, ''), '{"reason":"sql01 недоступен"}', `+created+`)`, "a"+itoa(n), class, typ, src)
+	}
+	for i := 2; i <= 12; i++ {
+		alert(sdk.ClassOperational, AlertBackupFailed, "src-"+itoa(i), "datetime('now','-3 minutes')")
+	}
+	alert(sdk.ClassGovernance, "COPY_DETECTED", "src-2", "datetime('now','-3 minutes')")
+	alert(sdk.ClassGovernance, "COPY_DETECTED", "src-3", "datetime('now','-3 minutes')")
+	alert(sdk.ClassOperational, AlertLowSpace, "", "CURRENT_TIMESTAMP") // свежий — ждёт тишины
+
+	f := &fakeNotifier{}
+	rep, err := DispatchNotifications(ctx, db, fakeNotifiers{"ch": f}, "srv")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(f.sent) != 3 || rep.Sent != 13 {
+		t.Fatalf("сообщений %d (ожидалось 3: группа и два governance), доставок %d: %+v", len(f.sent), rep.Sent, rep)
+	}
+	g := f.sent[0]
+	if g.Subject != "Задача бэкапа упала — 11 баз" || !strings.Contains(g.BodyPlain, "У всех: Копия не снялась: sql01 недоступен") ||
+		!strings.Contains(g.BodyPlain, "…и ещё 1") || strings.Count(g.BodyPlain, "• ") != 10 {
+		t.Fatalf("склеенное сообщение:\n%s\n%s", g.Subject, g.BodyPlain)
+	}
+	for _, m := range f.sent[1:] {
+		if m.Class != sdk.ClassGovernance || !strings.HasPrefix(m.Subject, "Найдена копия защищаемых данных — База ") {
+			t.Fatalf("governance склеен или не тот: %q", m.Subject)
+		}
+	}
+	if countDeliveries(t, db, "ch") != 14 {
+		t.Fatal("свежий алерт не в очереди")
+	}
+	var status string
+	if err := db.QueryRow(`SELECT status FROM S_AlertDeliveries WHERE alert_ref = 'a14'`).Scan(&status); err != nil || status != "PENDING" {
+		t.Fatalf("свежий алерт ушёл раньше тишины: %s %v", status, err)
+	}
+}
+
+func itoa(i int) string { return strconv.Itoa(i) }
