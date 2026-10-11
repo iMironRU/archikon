@@ -53,6 +53,7 @@ Windows, и под Linux одинаково (Windows-код — за build-те�
 | Файловая база → папка (`vss`) | ✅ | ✅ 2026-10-04, повышенный процесс, вся цепочка через PWA, побайтное совпадение |
 | PostgreSQL → S3 (`pg_dump` + `s3`) | ✅ | ✅ 2026-10-04: фикстура реестра кластера → сканер → PWA → копия в Garage → verify из S3 → restore рядом; данные и владельцы совпали, FORK + governance |
 | MS SQL → S3 (`mssql_native` + `s3`) | ✅ | ✅ 2026-10-05: **настоящая база 1С на SQL Server 2022** из **настоящего реестра кластера** → учётка, явный staging → BACKUP → поток в Garage → RESTORE VERIFYONLY → restore рядом (раскладка файлов), FORK + governance; family_guid в отпечатке и meta.yml; ротация вычистила точку из S3 |
+| MS SQL **на другой машине** → папка (staging через шару) | ✅ | ✅ 2026-10-11: база 1С на SQL Server 2022 в виртуалке Hyper-V → сканер из реестра кластера → учётка, staging `C:\ArchikonStage` ↔ `\\ARCHIKON-SQL.mshome.net\ArchikonStage` → BACKUP → deep verify (VERIFYONLY на удалённом SQL) → restore рядом; staging после каждой операции пуст |
 | Самобэкап / DR | ✅ | ✅ ранее (папка) |
 
 Баги, найденные живыми и сквозными прогонами (все исправлены, с регрессионными
@@ -89,6 +90,16 @@ Browser; OLE DB Driver и ODBC 17 поставились сами). Логины
 Пароли — `var/live-sql.local.yml`. Установщик и утилита `sqladmin` (`info`,
 `login`, `onec`, `dbuser`, `files`, `dbs`) — `C:\.dev\.sandbox\sql2022\`.
 Явный staging — `C:\.dev\.sandbox\sql2022\staging` (служба SQL — Modify).
+
+Удалённый SQL (2026-10-11): виртуалка Hyper-V **ARCHIKON-SQL** (Gen2, Server 2022
+Core eval, Default Switch, имя `ARCHIKON-SQL.mshome.net`), SQL Server 2022
+Developer, экземпляр по умолчанию, порт 1433. Шара `ArchikonStage` на
+`C:\ArchikonStage` (локальный пользователь `archikon`, служба SQL — Modify);
+кред шары — `cmdkey` текущего пользователя. Базы `archikon_remote` (1С, кластер
+`malmala:1541`) и `archikon_remote_restore`. Пароли — `var/vm-sql.local.json`.
+Скрипты сборки и утилита `vmsql` — `C:\.dev\.sandbox\vm\` (вне репы).
+Грабля: `bcdboot` хоста (сборка 28000) молча не записал загрузчик в образ
+Server 2022 — нужен `bcdboot` из самого образа.
 
 Не проверено вживую:
 - **staging по умолчанию** (каталог бэкапов экземпляра): нужен Архикон под
