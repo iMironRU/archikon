@@ -229,7 +229,7 @@ func (s *Strategy) Produce(
 		return sdk.ProduceResult{}, err
 	}
 	if _, err := db.ExecContext(ctx, stmt); err != nil {
-		return sdk.ProduceResult{}, fmt.Errorf("снять копию базы %s: %w", cfg.Database, err)
+		return sdk.ProduceResult{}, fmt.Errorf("снять копию базы %s: %w", cfg.Database, withServerDetails(err))
 	}
 	// Файл на стороне SQL Server — временный: он не нужен, как только уехал в
 	// назначение. Убираем и на успехе, и на сбое передачи (инв. 23).
@@ -308,7 +308,7 @@ func (s *Strategy) ValidateRestorability(
 		// Нет прав, файл не виден серверу, нет связи — проверить не смогли,
 		// это ошибка вызова, а не приговор копии.
 		if call, reason := isCallError(err); call {
-			return false, fmt.Errorf("проверить копию не удалось (%s): %w", reason, err)
+			return false, fmt.Errorf("проверить копию не удалось (%s): %w", reason, withServerDetails(err))
 		}
 		// Остальное — ответ «эта копия не восстановима»: ядро переведёт точку
 		// в не_подтверждена и поднимет алерт (инв. 21).
@@ -334,7 +334,7 @@ func (s *Strategy) Restore(
 	if err != nil {
 		return sdk.RestoreEvidence{}, err
 	}
-	db, err := open(ctx, cfg, conn.Creds)
+	db, err := open(ctx, serverLevel(cfg), conn.Creds)
 	if err != nil {
 		return sdk.RestoreEvidence{}, err
 	}
@@ -375,7 +375,7 @@ func (s *Strategy) Restore(
 		return sdk.RestoreEvidence{}, err
 	}
 	if _, err := db.ExecContext(ctx, stmt); err != nil {
-		return sdk.RestoreEvidence{}, fmt.Errorf("восстановить базу %s: %w", targetDatabase, err)
+		return sdk.RestoreEvidence{}, fmt.Errorf("восстановить базу %s: %w", targetDatabase, withServerDetails(err))
 	}
 
 	lineage, err := readFamilyGUID(ctx, db, targetDatabase)
@@ -501,6 +501,14 @@ func open(ctx context.Context, cfg Config, rawCreds []byte) (*sql.DB, error) {
 		return nil, fmt.Errorf("подключиться к %s: %w", cfg.Server, err)
 	}
 	return db, nil
+}
+
+// serverLevel — то же подключение, но к master. RESTORE поверх базы требует
+// монопольного доступа, а сеанс, открытый в самой базе, держит её сам
+// (ошибка 3102): затирание оригинала падало всегда.
+func serverLevel(cfg Config) Config {
+	cfg.Database = "master"
+	return cfg
 }
 
 func coordinate(cfg Config, database string) string {

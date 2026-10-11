@@ -2,6 +2,8 @@ package mssql
 
 import (
 	"errors"
+	"fmt"
+	"strings"
 
 	mssqldrv "github.com/microsoft/go-mssqldb"
 )
@@ -43,4 +45,32 @@ func isCallError(err error) (bool, string) {
 		}
 	}
 	return false, ""
+}
+
+// serverError — ошибка SQL Server со всеми сообщениями ответа.
+//
+// RESTORE и BACKUP отвечают пачкой: причина («нет монопольного доступа»,
+// «нет места») идёт первой, а последним — общее «... is terminating
+// abnormally». Драйвер в Error() отдаёт только последнее, и оператор видел
+// бы итог без причины.
+type serverError struct {
+	msg string
+	err error
+}
+
+func (e serverError) Error() string { return e.msg }
+func (e serverError) Unwrap() error { return e.err }
+
+// withServerDetails дополняет ошибку всеми сообщениями сервера. Не ответ
+// сервера и одиночное сообщение возвращаются как есть.
+func withServerDetails(err error) error {
+	var sqlErr mssqldrv.Error
+	if !errors.As(err, &sqlErr) || len(sqlErr.All) < 2 {
+		return err
+	}
+	msgs := make([]string, 0, len(sqlErr.All))
+	for _, e := range sqlErr.All {
+		msgs = append(msgs, fmt.Sprintf("%s (%d)", strings.TrimSpace(e.Message), e.Number))
+	}
+	return serverError{msg: "mssql: " + strings.Join(msgs, "; "), err: err}
 }
