@@ -252,7 +252,8 @@ func projectChannel(ctx context.Context, tx *sql.Tx, e Event) error {
 func projectSourceDesired(ctx context.Context, tx *sql.Tx, e Event) error {
 	if e.Action == ActionDelete {
 		if _, err := tx.ExecContext(ctx,
-			`UPDATE R_Sources SET active_policy_id = NULL, active_policy_version = NULL
+			`UPDATE R_Sources SET active_policy_id = NULL, active_policy_version = NULL,
+			                     protected_since = NULL
 			  WHERE native_id = ?`, e.EntityID); err != nil {
 			return fmt.Errorf("снять источник %s с защиты: %w", e.EntityID, err)
 		}
@@ -263,15 +264,24 @@ func projectSourceDesired(ctx context.Context, tx *sql.Tx, e Event) error {
 	if err := json.Unmarshal(e.Payload, &s); err != nil {
 		return fmt.Errorf("разобрать источник %s: %w", e.EntityID, err)
 	}
+	// protected_since — когда источник взяли под защиту (v1.30): ставится, только
+	// когда политики не было и она появилась; смена политики отсчёт не сбрасывает,
+	// снятие — обнуляет. Время — события журнала, чтобы replay дал то же самое.
 	_, err := tx.ExecContext(ctx,
 		`UPDATE R_Sources SET
 		     name = COALESCE(NULLIF(?, ''), name),
 		     data_category = COALESCE(NULLIF(?, ''), data_category),
+		     protected_since = CASE
+		         WHEN ? IS NULL THEN NULL
+		         WHEN active_policy_id IS NULL
+		         THEN COALESCE((SELECT event_time FROM S_IntentJournal WHERE id = ?), CURRENT_TIMESTAMP)
+		         ELSE protected_since END,
 		     active_policy_id = ?,
 		     active_policy_version = ?,
 		     method_settings = ?
 		  WHERE native_id = ?`,
-		s.Name, s.DataCategory, s.ActivePolicyID, s.ActivePolicyVersion, nullableJSON(s.MethodSettings), e.EntityID)
+		s.Name, s.DataCategory, s.ActivePolicyID, e.ID,
+		s.ActivePolicyID, s.ActivePolicyVersion, nullableJSON(s.MethodSettings), e.EntityID)
 	if err != nil {
 		return fmt.Errorf("обновить источник %s: %w", e.EntityID, err)
 	}

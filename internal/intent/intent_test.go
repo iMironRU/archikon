@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/archikon/archikon/internal/store"
@@ -349,5 +350,75 @@ func TestPolicyVersionMovesItsSources(t *testing.T) {
 	}
 	if got := version("src-2"); got != 1 {
 		t.Fatalf("источник чужой политики сдвинут на версию %d", got)
+	}
+}
+
+// protected_since (v1.30): ставится при взятии под защиту временем события,
+// смена политики и новая версия его не сбрасывают, снятие — обнуляет.
+func TestProtectedSinceFollowsProtection(t *testing.T) {
+	s, db := openStore(t)
+	ctx := context.Background()
+
+	for _, id := range []string{"pol-1", "pol-2"} {
+		if _, err := s.Record(ctx, policyEvent(id, "Классика", ActionCreate)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := db.Exec(`INSERT INTO R_Sources
+		(native_id, name, source_type, engine, normalized_coordinate, coordinate_form, status)
+		VALUES ('src-1','Бухгалтерия','CLIENT_SERVER','MSSQL','srv:1433/buh','SQL','OK')`); err != nil {
+		t.Fatal(err)
+	}
+
+	assign := func(policy *string, version int) int64 {
+		t.Helper()
+		payload, _ := json.Marshal(SourceDesired{Name: "Бухгалтерия", ActivePolicyID: policy, ActivePolicyVersion: &version})
+		id, err := s.Record(ctx, Event{
+			EntityType: EntitySourceDesired, EntityID: "src-1", Action: ActionUpdate, Payload: payload,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return id
+	}
+	since := func() sql.NullString {
+		t.Helper()
+		var v sql.NullString
+		if err := db.QueryRow(`SELECT protected_since FROM R_Sources WHERE native_id='src-1'`).Scan(&v); err != nil {
+			t.Fatal(err)
+		}
+		return v
+	}
+
+	// Время события сдвинуто в прошлое: значение должно прийти из журнала.
+	pol1, pol2 := "pol-1", "pol-2"
+	first := assign(&pol1, 1)
+	if _, err := db.Exec(`UPDATE S_IntentJournal SET event_time='2026-10-11 15:11:00' WHERE id=?`, first); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`UPDATE R_Sources SET active_policy_id=NULL, active_policy_version=NULL, protected_since=NULL`); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Replay(ctx); err != nil {
+		t.Fatal(err)
+	}
+	got := since()
+	if !got.Valid || !strings.HasPrefix(strings.Replace(got.String, "T", " ", 1), "2026-10-11 15:11:00") {
+		t.Fatalf("protected_since = %+v, ожидалось время события", got)
+	}
+
+	assign(&pol2, 1)
+	if _, err := s.Record(ctx, policyEvent("pol-2", "Долгая", ActionUpdate)); err != nil {
+		t.Fatal(err)
+	}
+	if after := since(); after != got {
+		t.Fatalf("смена политики сбросила отсчёт: %+v → %+v", got, after)
+	}
+
+	if _, err := s.Record(ctx, Event{EntityType: EntitySourceDesired, EntityID: "src-1", Action: ActionDelete}); err != nil {
+		t.Fatal(err)
+	}
+	if after := since(); after.Valid {
+		t.Fatalf("снятие с защиты оставило отсчёт: %+v", after)
 	}
 }

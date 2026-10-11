@@ -51,6 +51,20 @@ type ProtectedSource struct {
 	// повтор после отказа — не раньше чем через ScheduleRetry.
 	LastFailureAt sql.NullTime
 	PolicyCreated time.Time
+	// ProtectedSince — когда источник взяли под защиту (v1.30); у взятых до
+	// v1.30 пусто.
+	ProtectedSince sql.NullTime
+}
+
+// noCopyAnchor — точка отсчёта, пока удачной копии нет: позднейшее из
+// создания версии политики и взятия под защиту (v1.30). Версия новее —
+// слот по новому расписанию не раньше её появления; политика старая —
+// не раньше, чем базу назначили на неё.
+func (src ProtectedSource) noCopyAnchor() time.Time {
+	if src.ProtectedSince.Valid && src.ProtectedSince.Time.After(src.PolicyCreated) {
+		return src.ProtectedSince.Time
+	}
+	return src.PolicyCreated
 }
 
 // ScheduleRetry — пауза перед повтором после упавшей задачи по расписанию
@@ -321,9 +335,9 @@ func (s *Scheduler) checkRPO(ctx context.Context, sources []ProtectedSource, now
 
 	var raised []string
 	for _, src := range sources {
-		// Отсчёт от первой копии, а не от появления источника: только что
-		// взятая под защиту база ещё не «просрочена».
-		last := src.PolicyCreated
+		// Без копий — отсчёт от взятия под защиту (v1.30): только что
+		// назначенная база не «просрочена», даже если политика старая.
+		last := src.noCopyAnchor()
 		if src.LastSuccessAt.Valid {
 			last = src.LastSuccessAt.Time
 		}
@@ -378,7 +392,7 @@ func IsDue(src ProtectedSource, now time.Time) (bool, error) {
 // «копия просрочена, снимется на ближайшем тике». Упала задача по расписанию
 // после последней удачной — не раньше чем через ScheduleRetry (v1.19).
 func NextRun(src ProtectedSource) (time.Time, error) {
-	anchor := src.PolicyCreated
+	anchor := src.noCopyAnchor()
 	if src.LastSuccessAt.Valid {
 		anchor = src.LastSuccessAt.Time
 	}
@@ -466,7 +480,7 @@ func loadProtected(ctx context.Context, db *sql.DB, filter string, args ...any) 
 		        COALESCE(s.lineage_fingerprint, s.native_id), s.data_category,
 		        p.id, p.version, p.name, p.method_class, p.cron_schedule, p.timezone,
 		        p.retention_preset, p.retention_gfs, p.naming_template,
-		        p.encryption_enabled, p.destinations_json, p.created_at,
+		        p.encryption_enabled, p.destinations_json, p.created_at, s.protected_since,
 		        (SELECT MAX(t.end_time) FROM D_BackupTasks t
 		          WHERE t.source_ref = s.native_id AND t.status = 'SUCCESS'),
 		        (SELECT MAX(t.end_time) FROM D_BackupTasks t
@@ -497,7 +511,7 @@ func loadProtected(ctx context.Context, db *sql.DB, filter string, args ...any) 
 			&src.Lineage, &src.DataCategory,
 			&src.PolicyID, &src.PolicyVersion, &src.PolicyName, &src.MethodClass,
 			&src.CronSchedule, &src.Timezone, &preset, &rawGFS, &src.NamingTemplate,
-			&encryption, &rawDests, &src.PolicyCreated, &lastSuccess, &lastFailure,
+			&encryption, &rawDests, &src.PolicyCreated, &src.ProtectedSince, &lastSuccess, &lastFailure,
 		); err != nil {
 			return nil, fmt.Errorf("разобрать защищаемый источник: %w", err)
 		}

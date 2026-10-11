@@ -403,3 +403,72 @@ func TestScheduleRetriesHourlyAfterFailure(t *testing.T) {
 		t.Fatal("старый отказ отложил слот")
 	}
 }
+
+// Базу только что взяли под защиту, а политика старая (v1.30): ни алерта о
+// тишине, ни немедленной «просроченной» копии — первый слот после назначения.
+func TestNewSourceOnOldPolicyIsNotOverdue(t *testing.T) {
+	db := openDB(t)
+	now := time.Date(2026, 10, 11, 15, 11, 30, 0, time.UTC)
+	addPolicy(t, db, "pol-1", 2, "0 3 * * *", now.Add(-6*24*time.Hour), []string{"dst-1"})
+	protectSource(t, db, "src-1", "pol-1", 2)
+	mustExec(t, db, `UPDATE R_Sources SET protected_since=? WHERE native_id='src-1'`,
+		now.Add(-30*time.Second).Format("2006-01-02 15:04:05"))
+
+	sched, _ := newScheduler(t, db, streamingMethod([]byte("данные")), now)
+	sched.RPO = 48 * time.Hour
+	report, err := sched.Tick(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(report.RPOAlerts) != 0 {
+		t.Fatalf("только что взятая база объявлена просроченной: %+v", report)
+	}
+	if len(report.Started) != 0 {
+		t.Fatalf("копия снята сразу, а не в слот расписания: %+v", report)
+	}
+
+	src, err := LoadProtectedSource(context.Background(), db, "src-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	next, err := NextRun(src)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := time.Date(2026, 10, 12, 3, 0, 0, 0, time.UTC); !next.Equal(want) {
+		t.Fatalf("первый слот %s, ожидался %s", next, want)
+	}
+}
+
+// Взятая под защиту база без копий дольше RPO — тишина замечена (v1.30):
+// отсчёт от взятия под защиту не прячет настоящую тишину.
+func TestProtectedSourceWithoutCopiesBeyondRPOAlerts(t *testing.T) {
+	db := openDB(t)
+	now := time.Date(2026, 10, 11, 15, 11, 30, 0, time.UTC)
+	// Расписание раз в год: задача не запустится, но копии всё равно нет.
+	addPolicy(t, db, "pol-1", 2, "0 3 1 1 *", now.Add(-30*24*time.Hour), []string{"dst-1"})
+	protectSource(t, db, "src-1", "pol-1", 2)
+	mustExec(t, db, `UPDATE R_Sources SET protected_since=? WHERE native_id='src-1'`,
+		now.Add(-72*time.Hour).Format("2006-01-02 15:04:05"))
+
+	sched, _ := newScheduler(t, db, streamingMethod([]byte("данные")), now)
+	sched.RPO = 48 * time.Hour
+	report, err := sched.Tick(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(report.RPOAlerts) != 1 {
+		t.Fatalf("тишина после взятия под защиту не замечена: %+v", report)
+	}
+	var payload string
+	if err := db.QueryRow(`SELECT payload_json FROM D_Alerts WHERE alert_type=?`, AlertNoBackupForDays).Scan(&payload); err != nil {
+		t.Fatal(err)
+	}
+	var p map[string]any
+	if err := json.Unmarshal([]byte(payload), &p); err != nil {
+		t.Fatal(err)
+	}
+	if hours := p["часов_без_копии"]; hours != float64(72) {
+		t.Fatalf("часов без копии %v, ожидалось 72 — от взятия под защиту", hours)
+	}
+}
