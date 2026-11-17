@@ -162,4 +162,60 @@ bool findInstalled(std::wstring& dir, std::wstring& ver) {
     return found;
 }
 
+bool copySelf(const std::wstring& dir, std::wstring& error) {
+    if (!makeDirs(dir)) {
+        error = L"не создать каталог " + dir;
+        return false;
+    }
+    std::wstring dst = dir + L"\\ArchikonSetup.exe";
+    if (!CopyFileW(selfPath().c_str(), dst.c_str(), FALSE)) {
+        DWORD e = GetLastError();
+        if (e == ERROR_FILE_EXISTS || e == ERROR_ALREADY_EXISTS) return true;
+        error = L"не скопировать установщик в " + dst;
+        return false;
+    }
+    return true;
+}
+
+bool performInstall(WizardOptions& o) {
+    if (o.dir.empty()) o.dir = defaultInstallDir();
+    std::wstring error;
+    if (!extractPayload(o.dir, error)) {
+        o.output = error;
+        return false;
+    }
+    std::wstring args;
+    switch (o.account) {
+    case AccountMode::Create:
+        args = L"install -ServiceAccount " + o.accountName + L" -CreateAccount";
+        if (!o.accountPassword.empty()) args += L" -ServicePassword \"" + o.accountPassword + L"\"";
+        break;
+    case AccountMode::Existing:
+        args = L"install -ServiceAccount " + o.accountName + L" -ServicePassword \"" +
+               o.accountPassword + L"\"";
+        break;
+    case AccountMode::LocalSystem:
+        args = L"install -LocalSystem";
+        break;
+    }
+    if (!o.scanDirs.empty()) args += L" -ScanDirs \"" + o.scanDirs + L"\"";
+    if (!o.srvinfo) args += L" -NoSrvinfo";
+    args += o.lan ? L" -Access lan" : L" -Access local";
+    args += L" -Yes";
+    int code = runPs1(o.dir + L"\\archikon.ps1", args, o.output);
+    if (code != 0) {
+        o.output += L"\r\n\r\nКод возврата: " + std::to_wstring(code);
+        return false;
+    }
+    if (!copySelf(o.dir, error)) {
+        o.output += L"\r\n" + error;
+        return false;
+    }
+    if (!writeUninstallEntry(o.dir, error)) {
+        o.output += L"\r\n" + error;
+        return false;
+    }
+    return true;
+}
+
 }  // namespace setup

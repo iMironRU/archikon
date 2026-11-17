@@ -8,6 +8,8 @@
 
 #include <string>
 
+#include "wizard.h"
+
 #ifndef ARCHIKON_VERSION
 #define ARCHIKON_VERSION "0.0.0-dev"
 #endif
@@ -40,5 +42,11 @@ int runPs1(const std::wstring& script, const std::wstring& args, std::wstring& o
 bool writeUninstallEntry(const std::wstring& dir, std::wstring& error);
 void removeUninstallEntry();
 bool findInstalled(std::wstring& dir, std::wstring& ver);  // установлено ли (HKLM)
+
+// Копировать свой exe в dir\ArchikonSetup.exe — для «Удалить» из «Программ».
+bool copySelf(const std::wstring& dir, std::wstring& error);
+// Полный цикл установки: извлечь нагрузку → archikon.ps1 install (параметры из o) →
+// скопировать себя → реестр. Вывод — в o.output; false — ошибка.
+bool performInstall(WizardOptions& o);
 
 }  // namespace setup

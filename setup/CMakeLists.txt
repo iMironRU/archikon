@@ -35,7 +35,7 @@ target_compile_options(setup_core PUBLIC /utf-8 /EHsc /W3)
 target_link_libraries(setup_core PUBLIC advapi32)
 
 configure_file(src/setup.rc.in "${CMAKE_CURRENT_BINARY_DIR}/setup.rc" @ONLY)
-add_executable(ArchikonSetup WIN32 src/main.cpp "${CMAKE_CURRENT_BINARY_DIR}/setup.rc")
+add_executable(ArchikonSetup WIN32 src/main.cpp src/wizard.cpp "${CMAKE_CURRENT_BINARY_DIR}/setup.rc")
 target_link_libraries(ArchikonSetup PRIVATE setup_core comctl32 shell32)
 # Манифест: requireAdministrator — установка службы и запись в HKLM; Common Controls 6 — внешний вид.
 target_link_options(ArchikonSetup PRIVATE

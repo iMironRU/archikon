@@ -1,4 +1,94 @@
-// Полезная нагрузка установщика: демон и скрипт логики.
-// Пути подставляются из CMake (PAYLOAD_DIR) — ресурс-компилятору нужны прямые слэши.
+// Ресурсы установщика Архикона. Идентификаторы продублированы в wizard.cpp (держать в sync).
+#include <windows.h>
+
+// Полезная нагрузка (пути подставляются из CMake — ресурс-компилятору нужны прямые слэши).
 ARCHIKOND_EXE RCDATA "@PAYLOAD_DIR@/archikond.exe"
 ARCHIKON_PS1  RCDATA "@PAYLOAD_DIR@/archikon.ps1"
+
+#define IDD_PAGE_WELCOME   100
+#define IDD_PAGE_ACCOUNT   101
+#define IDD_PAGE_SOURCES   102
+#define IDD_PAGE_SUMMARY   103
+#define IDD_PAGE_PROGRESS  104
+#define IDD_PAGE_FINISH    105
+#define IDC_DIR            200
+#define IDC_ACCOUNT_CREATE 201
+#define IDC_ACCOUNT_EXIST  202
+#define IDC_ACCOUNT_LOCAL  203
+#define IDC_ACCOUNT_NAME   204
+#define IDC_ACCOUNT_PASS   205
+#define IDC_SCANDIRS       206
+#define IDC_SRVINFO        207
+#define IDC_LAN            208
+#define IDC_SUMMARY        209
+#define IDC_OUTPUT         210
+#define IDC_FINISH         211
+
+// Страница 1 — приветствие и каталог установки.
+IDD_PAGE_WELCOME DIALOGEX 0, 0, 317, 143
+STYLE DS_SETFONT | DS_FIXEDSYS | WS_CHILD | WS_DISABLED | WS_CAPTION
+CAPTION "Архикон"
+FONT 8, "MS Shell Dlg", 400, 0, 0x1
+BEGIN
+    LTEXT "Мастер установки Архикона — резервное копирование баз 1С.", -1, 15, 10, 285, 20
+    LTEXT "Архикон ставит службу, которая снимает копии файловых и клиент-серверных баз 1С в S3 или папку.", -1, 15, 35, 285, 30
+    LTEXT "Каталог установки:", -1, 15, 75, 285, 10
+    EDITTEXT IDC_DIR, 15, 88, 285, 14, ES_AUTOHSCROLL
+END
+
+// Страница 2 — учётная запись службы.
+IDD_PAGE_ACCOUNT DIALOGEX 0, 0, 317, 143
+STYLE DS_SETFONT | DS_FIXEDSYS | WS_CHILD | WS_DISABLED | WS_CAPTION
+CAPTION "Архикон"
+FONT 8, "MS Shell Dlg", 400, 0, 0x1
+BEGIN
+    LTEXT "От какой учётки будет работать служба?", -1, 15, 10, 285, 10
+    AUTORADIOBUTTON "Создать локальную учётку (рекомендуется)", IDC_ACCOUNT_CREATE, 15, 25, 285, 10, WS_GROUP | WS_TABSTOP
+    AUTORADIOBUTTON "Использовать существующую (доменную или локальную)", IDC_ACCOUNT_EXIST, 15, 40, 285, 10
+    AUTORADIOBUTTON "LocalSystem — только файловые базы на этой машине", IDC_ACCOUNT_LOCAL, 15, 55, 285, 10
+    LTEXT "Имя учётки:", -1, 30, 80, 60, 10
+    EDITTEXT IDC_ACCOUNT_NAME, 30, 92, 120, 14, ES_AUTOHSCROLL
+    LTEXT "Пароль:", -1, 165, 80, 60, 10
+    EDITTEXT IDC_ACCOUNT_PASS, 165, 92, 120, 14, ES_PASSWORD | ES_AUTOHSCROLL
+END
+
+// Страница 3 — что защищаем.
+IDD_PAGE_SOURCES DIALOGEX 0, 0, 317, 143
+STYLE DS_SETFONT | DS_FIXEDSYS | WS_CHILD | WS_DISABLED | WS_CAPTION
+CAPTION "Архикон"
+FONT 8, "MS Shell Dlg", 400, 0, 0x1
+BEGIN
+    LTEXT "Каталоги файловых баз 1С (через ;):", -1, 15, 10, 285, 10
+    EDITTEXT IDC_SCANDIRS, 15, 23, 285, 14, ES_AUTOHSCROLL
+    AUTOCHECKBOX "Сканировать базы сервера 1С (реестр кластера, srvinfo)", IDC_SRVINFO, 15, 50, 285, 10, WS_TABSTOP
+    AUTOCHECKBOX "Открыть интерфейс из локальной сети (соединение без TLS)", IDC_LAN, 15, 65, 285, 10
+END
+
+// Страница 4 — что будет сделано.
+IDD_PAGE_SUMMARY DIALOGEX 0, 0, 317, 143
+STYLE DS_SETFONT | DS_FIXEDSYS | WS_CHILD | WS_DISABLED | WS_CAPTION
+CAPTION "Архикон"
+FONT 8, "MS Shell Dlg", 400, 0, 0x1
+BEGIN
+    LTEXT "Будет сделано:", -1, 15, 10, 285, 10
+    EDITTEXT IDC_SUMMARY, 15, 23, 285, 100, ES_MULTILINE | ES_READONLY | WS_VSCROLL | NOT WS_TABSTOP
+END
+
+// Страница 5 — установка (вывод).
+IDD_PAGE_PROGRESS DIALOGEX 0, 0, 317, 143
+STYLE DS_SETFONT | DS_FIXEDSYS | WS_CHILD | WS_DISABLED | WS_CAPTION
+CAPTION "Архикон"
+FONT 8, "MS Shell Dlg", 400, 0, 0x1
+BEGIN
+    LTEXT "Установка...", -1, 15, 10, 285, 10
+    EDITTEXT IDC_OUTPUT, 15, 23, 285, 100, ES_MULTILINE | ES_READONLY | WS_VSCROLL | NOT WS_TABSTOP
+END
+
+// Страница 6 — готово.
+IDD_PAGE_FINISH DIALOGEX 0, 0, 317, 143
+STYLE DS_SETFONT | DS_FIXEDSYS | WS_CHILD | WS_DISABLED | WS_CAPTION
+CAPTION "Архикон"
+FONT 8, "MS Shell Dlg", 400, 0, 0x1
+BEGIN
+    LTEXT "", IDC_FINISH, 15, 15, 285, 60
+END
