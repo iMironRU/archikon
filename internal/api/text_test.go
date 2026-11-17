@@ -164,3 +164,101 @@ func TestDestinationQuota(t *testing.T) {
 		}
 	}
 }
+
+// Алиасы СУБД: настройка живёт намерением, ключи нормализуются, пустой адрес
+// удаляет алиас, а не превращается в «ходить некуда» (v1.33).
+func TestDBAliasesSetting(t *testing.T) {
+	env := newEnv(t, true)
+
+	if rec := env.do(t, http.MethodGet, "/api/v1/settings/db-aliases", operatorToken, nil); rec.Code != http.StatusOK {
+		t.Fatalf("чтение: код %d: %s", rec.Code, rec.Body)
+	}
+	rec := env.do(t, http.MethodPut, "/api/v1/settings/db-aliases", operatorToken, map[string]any{
+		"aliases": map[string]string{
+			" WIN-OLD-SQL ": "192.168.78.121:1433",
+			"pg-local":      "",
+		},
+	})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("запись: код %d: %s", rec.Code, rec.Body)
+	}
+	var got dbAliasesView
+	if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil {
+		t.Fatal(err)
+	}
+	if got.Source != "setting" || got.Aliases["win-old-sql"] != "192.168.78.121:1433" {
+		t.Fatalf("алиасы не сохранились как ожидалось: %+v", got)
+	}
+	if _, ok := got.Aliases["pg-local"]; ok {
+		t.Fatalf("пустой адрес не удалил алиас: %+v", got.Aliases)
+	}
+	// Настройка читается обратно тем же значением — она в журнале намерений.
+	var read dbAliasesView
+	back := env.do(t, http.MethodGet, "/api/v1/settings/db-aliases", operatorToken, nil)
+	if err := json.Unmarshal(back.Body.Bytes(), &read); err != nil {
+		t.Fatal(err)
+	}
+	if read.Aliases["win-old-sql"] != "192.168.78.121:1433" || read.Source != "setting" {
+		t.Fatalf("чтение после записи: %+v", read)
+	}
+
+	// Записи только для просмотра не хватает прав.
+	if rec := env.do(t, http.MethodPut, "/api/v1/settings/db-aliases", viewerToken,
+		map[string]any{"aliases": map[string]string{"a": "b"}}); rec.Code != http.StatusForbidden {
+		t.Fatalf("наблюдатель пишет настройку: код %d", rec.Code)
+	}
+	// Адрес с пробелом — не адрес.
+	if rec := env.do(t, http.MethodPut, "/api/v1/settings/db-aliases", operatorToken,
+		map[string]any{"aliases": map[string]string{"a": "192.168.1.5 1433"}}); rec.Code != http.StatusBadRequest {
+		t.Fatalf("адрес с пробелом принят: код %d", rec.Code)
+	}
+}
+
+// Оператор видит, где СУБД и почему именно там: без этого «нет соединения» не
+// отличить от «неверный адрес» (v1.33).
+func TestSourcesShowDBResolution(t *testing.T) {
+	env := newEnv(t, true)
+	if _, err := env.db.Exec(`INSERT INTO R_Sources
+		(native_id, name, source_type, engine, normalized_coordinate, coordinate_form, status, connection_db)
+		VALUES ('s-loc','buh_local','CLIENT_SERVER','MSSQL','localhost:1433/buh_local','SQL','OK',
+		        '{"server":"localhost","database":"buh_local","registry_host":"srv-1c"}')`); err != nil {
+		t.Fatal(err)
+	}
+
+	rec := env.do(t, http.MethodGet, "/api/v1/sources", operatorToken, nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("код %d: %s", rec.Code, rec.Body)
+	}
+	var out []struct {
+		NativeID string `json:"native_id"`
+		DB       *struct {
+			AppServer string `json:"app_server"`
+			Observed  string `json:"observed"`
+			Resolved  string `json:"resolved"`
+			Kind      string `json:"kind"`
+			Problem   string `json:"problem"`
+		} `json:"db"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil {
+		t.Fatal(err)
+	}
+	var found bool
+	for _, s := range out {
+		if s.NativeID != "s-loc" {
+			continue
+		}
+		found = true
+		if s.DB == nil {
+			t.Fatal("у клиент-серверной базы нет описания подключения")
+		}
+		if s.DB.Resolved != "srv-1c" || s.DB.Kind != "APP_SERVER" || s.DB.AppServer != "srv-1c" {
+			t.Fatalf("разрешение адреса не то: %+v", *s.DB)
+		}
+		if s.DB.Observed != "localhost" {
+			t.Fatalf("наблюдаемый адрес потерян: %+v", *s.DB)
+		}
+	}
+	if !found {
+		t.Fatal("источник не попал в выдачу")
+	}
+}

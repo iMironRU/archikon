@@ -69,7 +69,8 @@ func (s *Server) handleSources(w http.ResponseWriter, r *http.Request) {
 	                 COALESCE(s.method_settings, ''),
 	                 EXISTS(SELECT 1 FROM S_Secrets k
 	                         WHERE k.scope = 'DB_BACKUP_USER' AND k.owner_ref = s.native_id),
-	                 rd.status, COALESCE(rd.method, ''), COALESCE(rd.reasons_json, '[]'), rd.checked_at
+	                 rd.status, COALESCE(rd.method, ''), COALESCE(rd.reasons_json, '[]'), rd.checked_at,
+	                 COALESCE(s.connection_db, '')
 	            FROM R_Sources s
 	            LEFT JOIN S_SourceReadiness rd ON rd.source_ref = s.native_id`
 	var args []any
@@ -78,6 +79,13 @@ func (s *Server) handleSources(w http.ResponseWriter, r *http.Request) {
 		args = append(args, status)
 	}
 	query += ` ORDER BY s.name`
+
+	// Алиасы читаем один раз на запрос: их видит каждая база.
+	aliases, err := runtime.DBAliases(r.Context(), s.DB)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
 
 	rows, err := s.DB.QueryContext(r.Context(), query, args...)
 	if err != nil {
@@ -112,6 +120,9 @@ func (s *Server) handleSources(w http.ResponseWriter, r *http.Request) {
 		// Readiness — последняя самопроверка (v1.18): сможет ли Архикон
 		// снять копию, не дожидаясь ночной задачи.
 		Readiness *readinessView `json:"readiness,omitempty"`
+
+		// DB — где Архикон видит СУБД этой базы и почему именно там (v1.33).
+		DB *dbView `json:"db,omitempty"`
 	}
 
 	out := []source{}
@@ -123,11 +134,12 @@ func (s *Server) handleSources(w http.ResponseWriter, r *http.Request) {
 			rdMethod string
 			rdWhy    string
 			rdAt     sql.NullTime
+			connDB   string
 		)
 		if err := rows.Scan(&item.NativeID, &item.Name, &item.Type, &item.Engine,
 			&item.Role, &item.Status, &item.Coordinate, &item.DataCategory,
 			&item.PolicyID, &item.PolicyVersion, &settings, &item.HasCredentials,
-			&rdStatus, &rdMethod, &rdWhy, &rdAt); err != nil {
+			&rdStatus, &rdMethod, &rdWhy, &rdAt, &connDB); err != nil {
 			writeError(w, http.StatusInternalServerError, err.Error())
 			return
 		}
@@ -144,6 +156,7 @@ func (s *Server) handleSources(w http.ResponseWriter, r *http.Request) {
 			item.LastTask = &task
 		}
 		_, item.Queued = act.Queued[item.NativeID]
+		item.DB = dbViewOf(connDB, aliases, item.Engine)
 		if rdStatus.Valid {
 			item.Readiness = &readinessView{Status: rdStatus.String, OK: rdStatus.String == sdk.ProbeOK,
 				Method: rdMethod, Reasons: []string{}, CheckedAt: utcPtr(rdAt)}

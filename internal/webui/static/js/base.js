@@ -232,7 +232,9 @@ function accessPanel(s) {
   const creds = s.has_credentials
     ? el("span", { className: "with-icon" }, icon("check", 16, "ok"), "задана · пароль скрыт")
     : el("span", { className: "with-icon warn-text" }, icon("warning", 16), "не задана — копию снять нельзя");
-  const rows = [["Учётка бэкапа", creds]];
+  const rows = [];
+  if (s.db) rows.push(...dbRows(s.db));
+  rows.push(["Учётка бэкапа", creds]);
   if (s.engine === "MSSQL") {
     rows.push(["Папка для копии", ms.staging
       ? el("span", { className: "mono" }, `${ms.staging.sql_server_path} → ${ms.staging.local_path}`)
@@ -252,6 +254,31 @@ function accessPanel(s) {
   }
   return panel("Доступ к СУБД", null, kv(...rows), result,
     actions.length ? el("div", { className: "panel-actions wrap" }, ...actions) : "");
+}
+
+// dbRows — «где сервер СУБД и почему именно там» (v1.33).
+//
+// В схеме «машина Архикона ≠ сервер приложений ≠ сервер СУБД» адрес в реестре
+// кластера может быть локальным для чужой машины. Оператору нужен не только
+// итоговый адрес, но и откуда он взялся: иначе «нет соединения» не отличить от
+// неверного адреса.
+const DB_KIND = {
+  APP_SERVER: "локальный адрес сервера приложений 1С → его хост",
+  ALIAS: "задан в «Настройки → Связь с СУБД»",
+  AS_IS: "как записала 1С",
+};
+
+function dbRows(db) {
+  const resolved = el("span", { className: "mono" }, db.resolved || "—");
+  const rows = [["Адрес СУБД", resolved]];
+  if (db.observed && db.observed !== db.resolved) {
+    rows.push(["В реестре 1С", el("span", { className: "mono muted" }, db.observed)]);
+  }
+  if (db.kind) rows.push(["Как получен", DB_KIND[db.kind] || db.kind]);
+  if (db.alias) rows.push(["Алиас", el("span", { className: "mono" }, db.alias)]);
+  if (db.app_server) rows.push(["Сервер приложений", el("span", { className: "mono" }, db.app_server)]);
+  if (db.problem) rows.push(["Проблема", el("span", { className: "warn-text" }, db.problem)]);
+  return rows;
 }
 
 // unprotect — снять с защиты с ценой до кнопки: что будет с уже снятыми копиями.

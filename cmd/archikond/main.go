@@ -613,7 +613,13 @@ func connectionResolver(db *sql.DB, keyring *crypto.Keyring) core.ConnectionReso
 			src.NativeID).Scan(&conn1C, &connDB, &settings); err != nil {
 			return sdk.ConnectionInfo{}, fmt.Errorf("прочитать подключение источника %s: %w", src.NativeID, err)
 		}
-		merged, err := runtime.MergeConnDB(connDB.String, settings.String)
+		// Алиасы СУБД — настройка инстанса (v1.33): оператор знает сеть клиента
+		// лучше, чем адрес в реестре кластера.
+		var aliases, aliasErr = runtime.DBAliases(ctx, db)
+		if aliasErr != nil {
+			return sdk.ConnectionInfo{}, fmt.Errorf("источник %s: %w", src.NativeID, aliasErr)
+		}
+		merged, err := runtime.MergeConnDB(connDB.String, settings.String, aliases, src.Engine)
 		if err != nil {
 			return sdk.ConnectionInfo{}, fmt.Errorf("источник %s: %w", src.NativeID, err)
 		}

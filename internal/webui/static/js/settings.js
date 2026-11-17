@@ -4,7 +4,8 @@
 // адресе: #/settings/<вкладка>.
 
 const SETTINGS_TABS = {
-  selfbackup: "Самобэкап", passphrase: "Passphrase", tokens: "Токены доступа", scan: "Где искать базы", notify: "Уведомления",
+  selfbackup: "Самобэкап", passphrase: "Passphrase", tokens: "Токены доступа", scan: "Где искать базы",
+  db: "Связь с СУБД", notify: "Уведомления",
 };
 
 async function renderSettings(tab, { soft = false } = {}) {
@@ -12,13 +13,14 @@ async function renderSettings(tab, { soft = false } = {}) {
   if (!soft) render(loading("Настройки"));
   let d;
   try {
-    const [selfbackup, destinations, scan, channels] = await Promise.all([
-      api("/settings/selfbackup"), api("/destinations"), api("/settings/scan").catch(() => null), api("/channels").catch(() => null),
+    const [selfbackup, destinations, scan, channels, dbAliases] = await Promise.all([
+      api("/settings/selfbackup"), api("/destinations"), api("/settings/scan").catch(() => null),
+      api("/channels").catch(() => null), api("/settings/db-aliases").catch(() => null),
     ]);
     // Токены видит только оператор: наблюдателю API отвечает 403.
     let tokens = null;
     try { tokens = await api("/tokens"); } catch (e) { if (e.status !== 403) throw e; }
-    d = { selfbackup, destinations, scan, tokens, channels };
+    d = { selfbackup, destinations, scan, tokens, channels, dbAliases };
   } catch (e) {
     return handleLoadError(e);
   }
@@ -38,6 +40,7 @@ async function renderSettings(tab, { soft = false } = {}) {
     passphrase: () => passphraseTab(),
     tokens: () => tokensTab(d.tokens),
     scan: () => scanTab(d.scan),
+    db: () => dbAliasesTab(d.dbAliases),
     notify: () => notifyTab(d.channels),
   }[tab]();
 
@@ -383,6 +386,75 @@ function scanForm(scan) {
       "По одному в строке: диск или шара. Обход ищет *.1CD. Убрали каталог — его базы не объявляются пропавшими: там просто перестали искать.")),
     err,
     el("div", { className: "side-actions" }, save),
+  );
+}
+
+// ── Связь с СУБД (v1.33) ──────────────────────────────────────────────────
+
+// Алиасы — единственное место, где оператор говорит, где на самом деле стоит
+// СУБД. Нужны там, где 1С пишет имя, которое из сегмента Архикона не
+// резолвится (NetBIOS без DNS, старый сервер, другой порт). Алиас главнее
+// хоста реестра кластера и адреса из реестра.
+function dbAliasesTab(data) {
+  const head = el("div", { className: "panel-head flat" }, el("h2", {}, "Связь с СУБД"),
+    data ? el("span", { className: "muted" }, data.source === "setting" ? "настроено здесь" : "не настроено") : "");
+  if (!data) {
+    return el("section", { className: "panel pad-l" }, head,
+      el("div", { className: "hint" }, "Настройка недоступна."));
+  }
+
+  const rows = [];
+  const list = el("div", { className: "list" });
+  const err = el("div", { className: "err" });
+
+  const addRow = (name = "", target = "") => {
+    const nameInput = el("input", { type: "text", className: "mono-input", value: name, placeholder: "имя из реестра 1С, напр. WIN-OLD-SQL" });
+    const addrInput = el("input", { type: "text", className: "mono-input", value: target, placeholder: "host[:порт], напр. 192.168.78.121:1433" });
+    const row = el("div", { className: "item scan-row" }, dot("ok", true),
+      el("span", { className: "grow" },
+        el("span", { className: "item-title wrap" }, nameInput),
+        el("span", { className: "item-sub" }, addrInput)),
+      button("Убрать", { kind: "danger-outline", size: "sm", onclick: () => {
+        rows.splice(rows.indexOf(entry), 1);
+        row.remove();
+      } }));
+    const entry = { nameInput, addrInput };
+    rows.push(entry);
+    list.append(row);
+  };
+
+  for (const [name, target] of Object.entries(data.aliases || {})) addRow(name, target);
+
+  const save = button("Сохранить", { kind: "primary", size: "md", onclick: async () => {
+    err.textContent = "";
+    const aliases = {};
+    for (const { nameInput, addrInput } of rows) {
+      const name = nameInput.value.trim();
+      const target = addrInput.value.trim();
+      if (!name && !target) continue;
+      if (!name) { err.textContent = "У алиаса должно быть имя — как его пишет 1С."; return; }
+      if (target && /\s/.test(target) && !/port=/i.test(target)) {
+        err.textContent = `«${target}» — не адрес: нужен host или host:порт.`;
+        return;
+      }
+      aliases[name] = target;
+    }
+    save.disabled = true;
+    try {
+      await api("/settings/db-aliases", { method: "PUT", body: { aliases } });
+      toast(Object.keys(aliases).length ? "Алиасы сохранены" : "Алиасы убраны");
+      reroute({ soft: true });
+    } catch (e) { err.textContent = e.message; save.disabled = false; }
+  } });
+
+  return el("section", { className: "panel pad-l" }, head,
+    el("div", { className: "panel-text flush" },
+      "Если 1С пишет адрес СУБД, который из сети Архикона не открывается (старое имя, NetBIOS без DNS, другой порт), задайте перевод: имя → реальный адрес. ",
+      "Алиас главнее и хоста реестра кластера, и адреса из реестра — он же виден в карточке базы в строке «Как получен»."),
+    list,
+    canOperate() ? el("div", { className: "side-actions" },
+      button("Добавить", { kind: "secondary", size: "md", onclick: () => addRow() }), save) : "",
+    err,
   );
 }
 

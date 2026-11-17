@@ -223,18 +223,42 @@ func newLocalStorage(endpoint json.RawMessage) (sdk.StoragePlugin, error) {
 // observed-адрес СУБД от 1С (connection_db). Адрес и имя базы — только из
 // observed: это то, что сообщила 1С (инв. 10), и настройкой их не подменить.
 //
-// Локальный адрес СУБД разрешается в хост сервера 1С (v1.31, мастер §15):
-// `localhost` в реестре кластера означает не машину Архикона, а ту, где лежит
-// реестр, — сканер записывает её в registry_host. Подстановка делается здесь,
-// на единственном пути observed → стратегия, чтобы ею же пользовались проба,
-// копия, verify и restore.
-func MergeConnDB(observed, settings string) (string, error) {
+// Локальный адрес СУБД разрешается в хост сервера приложений (v1.31), а алиас
+// оператора — раньше всего (v1.33): топология «машина Архикона / сервер
+// приложений / сервер СУБД» не выводится из одного адреса. Подстановка
+// делается здесь, на единственном пути observed → стратегия, чтобы ею же
+// пользовались проба, копия, verify и restore.
+func MergeConnDB(observed, settings, aliases, engine string) (string, error) {
 	merged, err := mergeConnDB(observed, settings)
 	if err != nil {
 		return "", err
 	}
-	resolved, _, err := resolveLocalDBHost(merged)
-	return resolved, err
+	res, err := ResolveDB(merged, aliases, engine)
+	if err != nil {
+		return "", err
+	}
+	if !res.Applied() {
+		return merged, nil
+	}
+	return replaceServer(merged, res.Resolved)
+}
+
+// replaceServer подставляет разрешённый адрес в описание подключения.
+func replaceServer(cfg, resolved string) (string, error) {
+	var merged map[string]json.RawMessage
+	if err := json.Unmarshal([]byte(cfg), &merged); err != nil {
+		return "", fmt.Errorf("разобрать подключение к СУБД: %w", err)
+	}
+	raw, err := json.Marshal(resolved)
+	if err != nil {
+		return "", err
+	}
+	merged["server"] = raw
+	out, err := json.Marshal(merged)
+	if err != nil {
+		return "", fmt.Errorf("собрать подключение к СУБД: %w", err)
+	}
+	return string(out), nil
 }
 
 func mergeConnDB(observed, settings string) (string, error) {
@@ -259,43 +283,6 @@ func mergeConnDB(observed, settings string) (string, error) {
 		return "", fmt.Errorf("собрать подключение к СУБД: %w", err)
 	}
 	return string(raw), nil
-}
-
-// resolveLocalDBHost подставляет хост сервера 1С вместо локального адреса
-// СУБД. Без registry_host подключение остаётся байт в байт прежним: молча
-// менять адрес, которого мы не понимаем, нельзя (инв. 10).
-func resolveLocalDBHost(cfg string) (string, bool, error) {
-	if strings.TrimSpace(cfg) == "" {
-		return cfg, false, nil
-	}
-	var merged map[string]json.RawMessage
-	if err := json.Unmarshal([]byte(cfg), &merged); err != nil {
-		return "", false, fmt.Errorf("разобрать подключение к СУБД: %w", err)
-	}
-	var server, registryHost string
-	if raw, ok := merged["server"]; ok {
-		if err := json.Unmarshal(raw, &server); err != nil {
-			return "", false, fmt.Errorf("разобрать адрес СУБД: %w", err)
-		}
-	}
-	if raw, ok := merged["registry_host"]; ok {
-		if err := json.Unmarshal(raw, &registryHost); err != nil {
-			return "", false, fmt.Errorf("разобрать хост реестра кластера: %w", err)
-		}
-	}
-	if registryHost == "" || server == "" || !isLocalDBServer(server) {
-		return cfg, false, nil
-	}
-	replaced, err := json.Marshal(onec.WithHost(server, registryHost))
-	if err != nil {
-		return "", false, err
-	}
-	merged["server"] = replaced
-	raw, err := json.Marshal(merged)
-	if err != nil {
-		return "", false, fmt.Errorf("собрать подключение к СУБД: %w", err)
-	}
-	return string(raw), true, nil
 }
 
 // isLocalDBServer — адрес СУБД означает «эта же машина» для того, кто его

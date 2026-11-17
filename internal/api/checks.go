@@ -123,10 +123,23 @@ func (s *Server) handleSourceCheck(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
+	// Проверка отвечает не только «получилось/нет», но и «куда стучались»:
+	// в схеме «машина Архикона ≠ сервер приложений ≠ сервер СУБД» без этого
+	// оператор не может отличить неверный адрес от закрытого порта (v1.33).
+	var connDB, engine string
+	if err := s.DB.QueryRowContext(r.Context(),
+		`SELECT COALESCE(connection_db, ''), engine FROM R_Sources WHERE native_id = ?`, sourceID).Scan(&connDB, &engine); err != nil {
+		s.logf("роль %s: проверка источника %s: подключение не прочитать: %v", roleOf(r.Context()), sourceID, err)
+	}
+	aliases, err := runtime.DBAliases(r.Context(), s.DB)
+	if err != nil {
+		s.logf("роль %s: алиасы СУБД не прочитать: %v", roleOf(r.Context()), err)
+	}
 	s.logf("роль %s: проверка источника %s: %s", roleOf(r.Context()), sourceID, rep.Status)
 	writeJSON(w, http.StatusOK, map[string]any{
 		"ok": rep.OK(), "status": rep.Status, "reasons": orEmptyList(rep.Reasons),
 		"method": rep.Method, "checked_at": rep.CheckedAt,
+		"db": dbViewOf(connDB, aliases, engine),
 	})
 }
 

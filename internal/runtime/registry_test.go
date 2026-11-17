@@ -209,7 +209,7 @@ func quote(s string) string {
 // те, что сообщила 1С (инв. 10): настройкой их не подменить.
 func TestMergeConnDB(t *testing.T) {
 	got, err := MergeConnDB(`{"server":".\\SQLEXPRESS","database":"buh"}`,
-		`{"staging":{"sql_server_path":"D:\\b","local_path":"\\\\srv\\b"},"server":"подмена"}`)
+		`{"staging":{"sql_server_path":"C:\\\\stage","local_path":"\\\\\\\\srv-sql\\\\stage"},"server":"подмена"}`, "", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -223,7 +223,7 @@ func TestMergeConnDB(t *testing.T) {
 	if cfg["staging"] == nil {
 		t.Fatalf("staging из настроек потерян: %s", got)
 	}
-	if same, _ := MergeConnDB(`{"server":"s","database":"d"}`, ""); same != `{"server":"s","database":"d"}` {
+	if same, _ := MergeConnDB(`{"server":"s","database":"d"}`, "", "", ""); same != `{"server":"s","database":"d"}` {
 		t.Fatalf("без настроек подключение изменилось: %s", same)
 	}
 }
@@ -326,22 +326,30 @@ func TestScheduleOnlyDestinationIsThrottled(t *testing.T) {
 // registry_host подключение не меняется: догадка вместо факта недопустима.
 func TestMergeConnDBResolvesLocalDBHost(t *testing.T) {
 	cases := []struct {
-		observed, settings, want string
+		observed, settings, aliases, engine, want string
 	}{
-		{`{"server":"localhost","database":"buh","registry_host":"srv-sql"}`, "",
+		{`{"server":"localhost","database":"buh","registry_host":"srv-sql"}`, "", "", "",
 			`{"database":"buh","registry_host":"srv-sql","server":"srv-sql"}`},
-		{`{"server":".","database":"buh","registry_host":"srv-sql"}`, "",
+		{`{"server":".","database":"buh","registry_host":"srv-sql"}`, "", "", "",
 			`{"database":"buh","registry_host":"srv-sql","server":"srv-sql"}`},
-		{`{"server":"localhost,14330","database":"buh","registry_host":"srv-sql"}`, "",
+		{`{"server":"localhost,14330","database":"buh","registry_host":"srv-sql"}`, "", "", "",
 			`{"database":"buh","registry_host":"srv-sql","server":"srv-sql,14330"}`},
 		// Сетевой адрес не трогаем: он и так осмыслен из сегмента Архикона.
-		{`{"server":"SRV-SQL","database":"buh","registry_host":"srv-sql"}`, "",
+		{`{"server":"SRV-SQL","database":"buh","registry_host":"srv-sql"}`, "", "", "",
 			`{"server":"SRV-SQL","database":"buh","registry_host":"srv-sql"}`},
 		// Без хоста реестра — прежнее поведение байт в байт.
-		{`{"server":"localhost","database":"buh"}`, "", `{"server":"localhost","database":"buh"}`},
+		{`{"server":"localhost","database":"buh"}`, "", "", "",
+			`{"server":"localhost","database":"buh"}`},
+		// Алиас оператора главнее и хоста реестра, и адреса 1С.
+		{`{"server":"localhost","database":"buh","registry_host":"srv-sql"}`,
+			"", `{"aliases":{"localhost":"192.168.78.121"}}`, "",
+			`{"database":"buh","registry_host":"srv-sql","server":"192.168.78.121"}`},
+		// PostgreSQL: порт из алиаса — в форме, которую разберёт стратегия.
+		{`{"server":"pg-local","database":"buh"}`, "", `{"pg-local":"10.1.0.9:5434"}`, "POSTGRESQL",
+			`{"database":"buh","server":"10.1.0.9 port=5434"}`},
 	}
 	for _, c := range cases {
-		got, err := MergeConnDB(c.observed, c.settings)
+		got, err := MergeConnDB(c.observed, c.settings, c.aliases, c.engine)
 		if err != nil {
 			t.Fatalf("%s: %v", c.observed, err)
 		}
@@ -351,7 +359,7 @@ func TestMergeConnDBResolvesLocalDBHost(t *testing.T) {
 	}
 	// Настройки метода по-прежнему не подменяют observed-адрес.
 	got, err := MergeConnDB(`{"server":"localhost","database":"buh","registry_host":"srv-sql"}`,
-		`{"staging":{"sql_server_path":"C:\\stage","local_path":"\\\\srv-sql\\stage"},"server":"подмена"}`)
+		`{"staging":{"sql_server_path":"C:\\\\stage","local_path":"\\\\\\\\srv-sql\\\\stage"},"server":"подмена"}`, "", "")
 	if err != nil {
 		t.Fatal(err)
 	}

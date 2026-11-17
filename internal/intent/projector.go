@@ -400,6 +400,11 @@ const SettingSelfBackup = "selfbackup"
 // SettingScan — ключ настройки поиска баз (v1.24).
 const SettingScan = "scan"
 
+// SettingDBAliases — ключ настройки «Связь с СУБД»: алиасы адресов (v1.33).
+// 1С отдаёт имена, которые не резолвятся из сегмента Архикона; оператор
+// переводит их в реальные адреса, и это главнее любых догадок резолвера.
+const SettingDBAliases = "db_aliases"
+
 // ScanSetting — где и как часто искать базы (v1.24). Every = "0" — сканер
 // выключен. Пустые SrvInfoPaths — стандартные места каталога кластера.
 type ScanSetting struct {
