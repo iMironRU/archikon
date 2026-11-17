@@ -147,6 +147,8 @@ func rank(provider string) int {
 	switch {
 	case strings.HasPrefix(provider, ProviderSrvInfo):
 		return 3
+	case strings.HasPrefix(provider, ProviderRas):
+		return 3
 	case strings.HasPrefix(provider, ProviderFileWalk):
 		return 2
 	case strings.HasPrefix(provider, ProviderV8i):
@@ -159,6 +161,7 @@ func rank(provider string) int {
 // Имена поставщиков.
 const (
 	ProviderSrvInfo  = "srvinfo"
+	ProviderRas      = "ras"
 	ProviderV8i      = "ibases.v8i"
 	ProviderFileWalk = "обход каталогов"
 )
