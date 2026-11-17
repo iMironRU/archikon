@@ -1,0 +1,78 @@
+name: CI
+
+# Что проверяется на каждый push и pull request:
+#   * форматирование (gofmt);
+#   * сборка, go vet и тесты на Linux и Windows — Архикон собирается под обе
+#     платформы, и часть кода зависит от ОС (VSS, служба, пути SQL Server);
+#   * кросс-сборка Windows-бинарника тем же способом, каким его собирает
+#     deploy/release.ps1, — чтобы «выпустить релиз» не оказалось первым местом,
+#     где сборка ломается.
+#
+# Релизы (тег v*) собираются отдельным workflow — там же канал обновлений.
+
+on:
+  push:
+    branches: [master]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  fmt:
+    name: Форматирование
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+      - name: gofmt
+        run: |
+          unformatted=$(gofmt -l cmd internal pkg)
+          if [ -n "$unformatted" ]; then
+            echo "Не отформатировано gofmt:"; echo "$unformatted"; exit 1
+          fi
+
+  test:
+    name: Тесты — ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+          cache-dependency-path: go.sum
+      - run: go build ./...
+      - run: go vet ./...
+      - run: go test ./...
+
+  windows:
+    name: Windows-бинарник
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+          cache-dependency-path: go.sum
+      - name: Сборка (как в deploy/release.ps1)
+        run: |
+          GOOS=windows GOARCH=amd64 CGO_ENABLED=0 go build -trimpath -o archikond.exe ./cmd/archikond
+          sha256sum archikond.exe | tee archikond.exe.sha256
+      - uses: actions/upload-artifact@v4
+        with:
+          name: archikond-windows-amd64
+          path: |
+            archikond.exe
+            archikond.exe.sha256
+          retention-days: 14
