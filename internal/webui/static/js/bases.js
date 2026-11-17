@@ -45,6 +45,13 @@ async function renderBases({ soft = false } = {}) {
     return;
   }
 
+  // Массовый приём (v1.34): по одной базе — 44 формы, пачкой — один отчёт.
+  const protectable = d.sources.filter((s) => canProtect(s)).length;
+  if (canOperate() && protectable > 1) {
+    view.append(el("div", { className: "side-actions" },
+      button(`Принять базы под защиту (${protectable})`, { kind: "outline", size: "md", onclick: () => go("protect") })));
+  }
+
   const results = el("div", { className: "results" });
   const fill = () => results.replaceChildren(...basesResults(rows, ctx));
   view.append(basesToolbar(d.sources, ctx, fill), results);

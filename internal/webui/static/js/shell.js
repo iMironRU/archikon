@@ -29,13 +29,14 @@ const ROUTES = {
   storage: (arg, opts) => renderPolicies("storage", opts),
   alerts: (arg, opts) => renderAlerts(opts),
   settings: (arg, opts) => renderSettings(arg, opts),
+  protect: (arg, opts) => renderProtectBatch(opts),
   more: () => renderMore(),
 };
 
 // Какой пункт меню подсвечен на маршруте. На телефоне политики и настройки
 // живут в «Ещё».
-const NAV_OF = { base: "bases", restore: "bases" };
-const PHONE_NAV_OF = { base: "bases", restore: "bases", policies: "more", storage: "more", settings: "more" };
+const NAV_OF = { base: "bases", restore: "bases", protect: "bases" };
+const PHONE_NAV_OF = { base: "bases", restore: "bases", protect: "bases", policies: "more", storage: "more", settings: "more" };
 
 function parseRoute() {
   const [name, ...rest] = location.hash.replace(/^#\/?/, "").split("/");

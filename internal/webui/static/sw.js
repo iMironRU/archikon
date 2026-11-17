@@ -6,7 +6,7 @@
 const SHELL = "archikon-shell-v15";
 const ASSETS = [
   "/", "/tokens.css", "/styles.css",
-  "/js/core.js", "/js/overview.js", "/js/bases.js", "/js/base.js", "/js/restore.js", "/js/copies.js", "/js/alerts.js", "/js/policies.js", "/js/settings.js", "/js/forms.js", "/js/gates.js",
+  "/js/core.js", "/js/overview.js", "/js/bases.js", "/js/base.js", "/js/restore.js", "/js/copies.js", "/js/alerts.js", "/js/policies.js", "/js/settings.js", "/js/forms.js", "/js/protect.js", "/js/gates.js",
   "/js/shell.js",
   "/icon.svg", "/manifest.webmanifest",
 ];

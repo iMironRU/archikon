@@ -562,11 +562,17 @@ func (s *Server) handleRestore(w http.ResponseWriter, r *http.Request) {
 
 // recordIntent пишет намерение: правится оно, а не проекция (§13.1).
 func (s *Server) recordIntent(r *http.Request, entityType, entityID, action string, payload any) error {
+	return s.recordIntentCtx(r.Context(), entityType, entityID, action, payload)
+}
+
+// recordIntentCtx — то же для кода, у которого на руках только контекст
+// (массовый приём, v1.34): намерение одно и то же, независимо от обвязки.
+func (s *Server) recordIntentCtx(ctx context.Context, entityType, entityID, action string, payload any) error {
 	raw, err := json.Marshal(payload)
 	if err != nil {
 		return fmt.Errorf("сериализовать намерение: %w", err)
 	}
-	_, err = intent.New(s.DB).Record(r.Context(), intent.Event{
+	_, err = intent.New(s.DB).Record(ctx, intent.Event{
 		EntityType: entityType,
 		EntityID:   entityID,
 		Action:     action,

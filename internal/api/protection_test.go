@@ -139,3 +139,101 @@ func TestProtectRequiresOperator(t *testing.T) {
 		t.Fatalf("наблюдатель взял базу под защиту: код %d", rec.Code)
 	}
 }
+
+// Массовый приём (v1.34): одна политика и одна учётка на пачку баз, отчёт по
+// каждой. Одна несбыточная база не отменяет приём остальных — иначе оператор
+// после каждой ошибки начинал бы заново.
+func TestProtectBatch(t *testing.T) {
+	env := newEnv(t, true)
+	env.server.Methods = stubMethods
+	seedProtectable(t, env.db, "sql-a", "CLIENT_SERVER", "MSSQL", "ORIGINAL", "OK")
+	seedProtectable(t, env.db, "sql-b", "CLIENT_SERVER", "MSSQL", "ORIGINAL", "OK")
+	seedProtectable(t, env.db, "copy-a", "CLIENT_SERVER", "MSSQL", "COPY", "PARKED")
+	policyID := createPolicy(t, env, sdk.ClassPhysical, []string{"dst-1"})
+
+	rec := env.do(t, http.MethodPost, "/api/v1/sources/protect", operatorToken, map[string]any{
+		"source_ids":     []string{"sql-a", "sql-b", "copy-a", "нет-такой", "sql-a"},
+		"policy_id":      policyID,
+		"policy_version": 1,
+		"credentials":    map[string]string{"user": "archikon_backup", "password": "секрет"},
+	})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("код %d: %s", rec.Code, rec.Body)
+	}
+	body := decode[struct {
+		Protected int             `json:"protected"`
+		Failed    int             `json:"failed"`
+		Results   []protectResult `json:"results"`
+	}](t, rec)
+	if body.Protected != 2 || body.Failed != 2 {
+		t.Fatalf("итог пакета: принято %d, отказов %d (%+v)", body.Protected, body.Failed, body.Results)
+	}
+	// Повтор не удваивает работу: одна база — одно намерение.
+	if len(body.Results) != 4 {
+		t.Fatalf("результатов %d, ожидалось 4 (дубль схлопнут)", len(body.Results))
+	}
+	for _, id := range []string{"sql-a", "sql-b"} {
+		if activePolicyOf(t, env.db, id) != policyID {
+			t.Fatalf("%s не под защитой", id)
+		}
+		var secrets int
+		if err := env.db.QueryRow(`SELECT COUNT(*) FROM S_Secrets WHERE owner_ref = ?`, id).Scan(&secrets); err != nil {
+			t.Fatal(err)
+		}
+		if secrets != 1 {
+			t.Fatalf("%s: учётка бэкапа не сохранена (секретов %d)", id, secrets)
+		}
+	}
+	// Копия и несуществующая база — отказы с причиной, а не молчание.
+	var copyErr, missingErr string
+	for _, r := range body.Results {
+		switch r.SourceID {
+		case "copy-a":
+			copyErr = r.Error
+		case "нет-такой":
+			missingErr = r.Error
+		}
+	}
+	if copyErr == "" || missingErr == "" {
+		t.Fatalf("отказы без причины: %+v", body.Results)
+	}
+
+	// Пустой список и наблюдатель — отказ целиком.
+	if rec := env.do(t, http.MethodPost, "/api/v1/sources/protect", operatorToken, map[string]any{
+		"source_ids": []string{}, "policy_id": policyID, "policy_version": 1,
+	}); rec.Code != http.StatusBadRequest {
+		t.Fatalf("пустой список: код %d", rec.Code)
+	}
+	if rec := env.do(t, http.MethodPost, "/api/v1/sources/protect", viewerToken, map[string]any{
+		"source_ids": []string{"sql-a"}, "policy_id": policyID, "policy_version": 1,
+	}); rec.Code != http.StatusForbidden {
+		t.Fatalf("наблюдатель принимает базы: код %d", rec.Code)
+	}
+}
+
+// Политика класса SNAPSHOT не годится SQL-базе: движок не тот. В пакете это
+// отказ по конкретной базе, а не по всему запросу.
+func TestProtectBatchWrongClass(t *testing.T) {
+	env := newEnv(t, true)
+	env.server.Methods = stubMethods
+	seedProtectable(t, env.db, "sql-a", "CLIENT_SERVER", "MSSQL", "ORIGINAL", "OK")
+	policyID := createPolicy(t, env, sdk.ClassSnapshot, []string{"dst-1"})
+
+	rec := env.do(t, http.MethodPost, "/api/v1/sources/protect", operatorToken, map[string]any{
+		"source_ids": []string{"sql-a"}, "policy_id": policyID, "policy_version": 1,
+	})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("код %d: %s", rec.Code, rec.Body)
+	}
+	body := decode[struct {
+		Protected int             `json:"protected"`
+		Failed    int             `json:"failed"`
+		Results   []protectResult `json:"results"`
+	}](t, rec)
+	if body.Protected != 0 || body.Failed != 1 || body.Results[0].Error == "" {
+		t.Fatalf("несовместимая политика принята: %+v", body)
+	}
+	if activePolicyOf(t, env.db, "sql-a") != "" {
+		t.Fatal("источник остался под защитой после отказа")
+	}
+}

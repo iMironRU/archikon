@@ -34,46 +34,54 @@ func (s *Server) handleProtect(w http.ResponseWriter, r *http.Request) {
 	}
 
 	sourceID := r.PathValue("id")
-	source, err := s.loadSource(r.Context(), sourceID)
-	if errors.Is(err, errSourceNotFound) {
-		writeError(w, http.StatusNotFound, err.Error())
-		return
-	}
-	if err != nil {
-		writeError(w, http.StatusInternalServerError, err.Error())
-		return
-	}
-	engine := source.Engine
-	// Копию под защиту берут только усыновлением (инв. 12): это решение
-	// оператора о природе базы, а не побочный эффект назначения политики.
-	if source.Role == "COPY" || source.Status == "PARKED" || source.Status == "IGNORED" {
-		writeError(w, http.StatusConflict,
-			"источник распознан как копия: взять под защиту можно только решением «усыновить как форк»")
-		return
-	}
-
-	method, status, err := s.assignablePolicy(r.Context(), engine, body.PolicyID, body.PolicyVersion)
+	method, status, err := s.protectOne(r.Context(), sourceID, body.PolicyID, body.PolicyVersion)
 	if err != nil {
 		writeError(w, status, err.Error())
 		return
 	}
-
-	// Desired-состояние целиком: настройки метода остаются как были (v1.3).
-	policyID, policyVersion := body.PolicyID, body.PolicyVersion
-	desired := source.Desired
-	desired.ActivePolicyID, desired.ActivePolicyVersion = &policyID, &policyVersion
-	if err := s.recordIntent(r, intent.EntitySourceDesired, sourceID, intent.ActionUpdate, desired); err != nil {
-		writeError(w, http.StatusBadRequest, err.Error())
-		return
-	}
-	s.logf("роль %s: источник %s под защиту политикой %s v%d (метод %s)",
-		roleOf(r.Context()), sourceID, policyID, policyVersion, method)
 	writeJSON(w, http.StatusOK, map[string]any{
 		"source_id":      sourceID,
-		"policy_id":      policyID,
-		"policy_version": policyVersion,
+		"policy_id":      body.PolicyID,
+		"policy_version": body.PolicyVersion,
 		"method":         method,
 	})
+}
+
+// protectOne — назначить версию политики источнику со всеми проверками.
+//
+// Вынесено отдельно от HTTP-обвязки, потому что тем же путём идёт массовый
+// приём (v1.34): у одиночного и пакетного приёма не должно быть двух разных
+// представлений о том, что можно взять под защиту.
+func (s *Server) protectOne(ctx context.Context, sourceID, policyID string, policyVersion int) (string, int, error) {
+	source, err := s.loadSource(ctx, sourceID)
+	if errors.Is(err, errSourceNotFound) {
+		return "", http.StatusNotFound, err
+	}
+	if err != nil {
+		return "", http.StatusInternalServerError, err
+	}
+	// Копию под защиту берут только усыновлением (инв. 12): это решение
+	// оператора о природе базы, а не побочный эффект назначения политики.
+	if source.Role == "COPY" || source.Status == "PARKED" || source.Status == "IGNORED" {
+		return "", http.StatusConflict,
+			errors.New("источник распознан как копия: взять под защиту можно только решением «усыновить как форк»")
+	}
+
+	method, status, err := s.assignablePolicy(ctx, source.Engine, policyID, policyVersion)
+	if err != nil {
+		return "", status, err
+	}
+
+	// Desired-состояние целиком: настройки метода остаются как были (v1.3).
+	version := policyVersion
+	desired := source.Desired
+	desired.ActivePolicyID, desired.ActivePolicyVersion = &policyID, &version
+	if err := s.recordIntentCtx(ctx, intent.EntitySourceDesired, sourceID, intent.ActionUpdate, desired); err != nil {
+		return "", http.StatusBadRequest, err
+	}
+	s.logf("роль %s: источник %s под защиту политикой %s v%d (метод %s)",
+		roleOf(ctx), sourceID, policyID, policyVersion, method)
+	return method, http.StatusOK, nil
 }
 
 // assignablePolicy — можно ли назначить версию политики источнику с этим
