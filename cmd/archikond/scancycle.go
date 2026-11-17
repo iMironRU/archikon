@@ -142,6 +142,18 @@ func (r *scanRunner) plan(ctx context.Context) scanPlan {
 		p.providers = append(p.providers, &scan.V8iProvider{})
 		p.view = append(p.view, api.ScanProvider{Kind: "v8i", Default: true})
 	}
+	for _, ras := range s.Ras {
+		if ras.Address == "" {
+			continue
+		}
+		p.providers = append(p.providers, &scan.RasProvider{
+			Address:         ras.Address,
+			ClusterUser:     ras.User,
+			ClusterPassword: ras.Password,
+		})
+		p.kinds[scan.KindClientServer] = true
+		p.view = append(p.view, api.ScanProvider{Kind: "ras", Paths: []string{ras.Address}})
+	}
 	return p
 }
 
@@ -197,6 +209,8 @@ func (r *scanRunner) maybeRun(ctx context.Context) {
 		// проходе не помечаем пропавшим, иначе копии всех его баз встали бы.
 		switch {
 		case strings.HasPrefix(name, scan.ProviderSrvInfo):
+			delete(kinds, scan.KindClientServer)
+		case strings.HasPrefix(name, scan.ProviderRas):
 			delete(kinds, scan.KindClientServer)
 		case strings.HasPrefix(name, scan.ProviderFileWalk):
 			delete(kinds, scan.KindFile)
