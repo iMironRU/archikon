@@ -13,6 +13,7 @@ const (
 	ScopeDestination = "DESTINATION"
 	ScopeDBBackup    = "DB_BACKUP_USER"
 	ScopeChannel     = "CHANNEL"
+	ScopeRas         = "RAS"
 )
 
 // ErrSecretNotFound — секрета нет. Для назначения это штатная ситуация

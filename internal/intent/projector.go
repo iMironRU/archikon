@@ -424,12 +424,13 @@ type ScanSetting struct {
 }
 
 // RasServer — сервер ras и учётка администратора кластера для него.
-// Пароль пока в открытом виде в настройке (TODO: перенести в зашифрованное
-// хранилище учёток, как пароли СУБД).
+// Password — только на вход (проводной формат): из настройки пароль убирается
+// до записи в журнал намерений и хранится в keyring (ScopeRas). В ScanSetting
+// остаются только Address и User.
 type RasServer struct {
-	Address  string `json:"address"`  // host:1545
-	User     string `json:"user"`     // администратор кластера 1С
-	Password string `json:"password"` // его пароль
+	Address  string `json:"address"`            // host:1545
+	User     string `json:"user"`               // администратор кластера 1С
+	Password string `json:"password,omitempty"` // wire-only, в журнал не пишется
 }
 
 // SelfBackupSetting — куда и как часто самобэкап (v1.11). Пустое назначение —

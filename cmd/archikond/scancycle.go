@@ -13,6 +13,7 @@ import (
 
 	"github.com/archikon/archikon/internal/api"
 	"github.com/archikon/archikon/internal/core"
+	"github.com/archikon/archikon/internal/crypto"
 	"github.com/archikon/archikon/internal/intent"
 	"github.com/archikon/archikon/internal/scan"
 	"github.com/archikon/archikon/pkg/sdk"
@@ -30,9 +31,10 @@ import (
 //
 // Настройка перечитывается на каждом проходе: перезапуск службы не нужен.
 type scanRunner struct {
-	db  *sql.DB
-	env *intent.ScanSetting // из окружения; nil — окружение ничего не задаёт
-	now func() time.Time
+	db   *sql.DB
+	keys *crypto.Keyring // кластерные пароли ras (ScopeRas); nil — только summary
+	env  *intent.ScanSetting
+	now  func() time.Time
 
 	// wake — «искать сейчас» (v1.24): будит цикл демона, не дожидаясь тика.
 	wake chan struct{}
@@ -48,8 +50,8 @@ type scanRunner struct {
 
 const defaultScanEvery = 15 * time.Minute
 
-func newScanRunner(db *sql.DB) *scanRunner {
-	return &scanRunner{db: db, env: scanFromEnv(), now: time.Now, wake: make(chan struct{}, 1)}
+func newScanRunner(db *sql.DB, keys *crypto.Keyring) *scanRunner {
+	return &scanRunner{db: db, keys: keys, env: scanFromEnv(), now: time.Now, wake: make(chan struct{}, 1)}
 }
 
 // scanFromEnv — настройка из ARCHIKON_SCAN_*; nil, если не задано ничего.
@@ -146,11 +148,15 @@ func (r *scanRunner) plan(ctx context.Context) scanPlan {
 		if ras.Address == "" {
 			continue
 		}
-		p.providers = append(p.providers, &scan.RasProvider{
-			Address:         ras.Address,
-			ClusterUser:     ras.User,
-			ClusterPassword: ras.Password,
-		})
+		provider := &scan.RasProvider{Address: ras.Address, ClusterUser: ras.User}
+		// Пароль кластера — из keyring (ScopeRas), не из настройки. Без него
+		// ras отдаёт только краткий список (имя+uuid) — кандидатов не будет.
+		if r.keys != nil {
+			if raw, err := r.keys.Secret(ctx, crypto.ScopeRas, ras.Address); err == nil {
+				provider.ClusterPassword = string(raw)
+			}
+		}
+		p.providers = append(p.providers, provider)
 		p.kinds[scan.KindClientServer] = true
 		p.view = append(p.view, api.ScanProvider{Kind: "ras", Paths: []string{ras.Address}})
 	}

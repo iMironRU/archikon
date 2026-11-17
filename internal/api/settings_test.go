@@ -288,3 +288,39 @@ func TestScanSettings(t *testing.T) {
 		t.Fatalf("viewer: код %d", rec.Code)
 	}
 }
+
+// Кластерный пароль ras уходит в keyring (ScopeRas), а не в журнал намерений
+// (инв. 15): в сохранённой настройке остаются только адрес и логин.
+func TestScanSettingsRasPasswordToKeyring(t *testing.T) {
+	env := newEnv(t, true)
+	rec := env.do(t, http.MethodPut, "/api/v1/settings/scan", operatorToken, map[string]any{
+		"every": "1h",
+		"ras":   []map[string]string{{"address": "srv:1545", "user": "admin", "password": "секрет-кластера"}},
+	})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("код %d: %s", rec.Code, rec.Body)
+	}
+	if strings.Contains(rec.Body.String(), "секрет-кластера") {
+		t.Fatal("пароль вернулся в ответе")
+	}
+
+	raw, err := env.keys.Secret(t.Context(), crypto.ScopeRas, "srv:1545")
+	if err != nil || string(raw) != "секрет-кластера" {
+		t.Fatalf("пароль не лёг в секреты: %v (%q)", err, raw)
+	}
+
+	var stored string
+	if err := env.db.QueryRow(`SELECT value FROM R_InstanceSettings WHERE key = 'scan'`).Scan(&stored); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(stored, "секрет-кластера") {
+		t.Fatal("пароль попал в журнал намерений")
+	}
+	var saved intent.ScanSetting
+	if err := json.Unmarshal([]byte(stored), &saved); err != nil {
+		t.Fatal(err)
+	}
+	if len(saved.Ras) != 1 || saved.Ras[0].Address != "srv:1545" || saved.Ras[0].User != "admin" || saved.Ras[0].Password != "" {
+		t.Fatalf("сохранено: %+v", saved.Ras)
+	}
+}

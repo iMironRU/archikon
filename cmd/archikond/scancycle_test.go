@@ -41,7 +41,7 @@ func TestScanRunnerStatus(t *testing.T) {
 	t.Setenv("ARCHIKON_SCAN_SRVINFO", "1")
 	t.Setenv("ARCHIKON_SCAN_EVERY", "10m")
 
-	r := newScanRunner(db)
+	r := newScanRunner(db, nil)
 	st := r.Status(ctx)
 	if !st.Enabled || st.Every != "10m" || st.Source != "env" || len(st.Providers) != 2 {
 		t.Fatalf("настройка: %+v", st)
@@ -59,7 +59,7 @@ func TestScanRunnerStatus(t *testing.T) {
 	// Проход — на пустых каталогах: стандартные пути srvinfo на машине
 	// разработчика ведут к настоящему кластеру.
 	t.Setenv("ARCHIKON_SCAN_SRVINFO", t.TempDir())
-	r = newScanRunner(db)
+	r = newScanRunner(db, nil)
 	r.maybeRun(ctx)
 	st = r.Status(ctx)
 	if st.LastRunAt == nil || st.LastFound == nil || st.LastFound.Seen != 0 {
@@ -74,7 +74,7 @@ func TestScanSettingOverridesEnv(t *testing.T) {
 	ctx := context.Background()
 	t.Setenv("ARCHIKON_SCAN_DIRS", t.TempDir())
 	t.Setenv("ARCHIKON_SCAN_EVERY", "10m")
-	r := newScanRunner(db)
+	r := newScanRunner(db, nil)
 
 	other := t.TempDir()
 	saveScanSetting(t, db, intent.ScanSetting{Every: "30m", Dirs: []string{other}, V8i: true})
@@ -97,7 +97,7 @@ func TestScanRunNow(t *testing.T) {
 	db := scanDB(t)
 	ctx := context.Background()
 	saveScanSetting(t, db, intent.ScanSetting{Every: "1h", Dirs: []string{t.TempDir()}})
-	r := newScanRunner(db)
+	r := newScanRunner(db, nil)
 	r.maybeRun(ctx)
 	first := *r.Status(ctx).LastRunAt
 

@@ -280,6 +280,28 @@ func (s *Server) handleScanSettings(w http.ResponseWriter, r *http.Request) {
 	if !body.SrvInfo {
 		body.SrvInfoPaths = nil
 	}
+	// Кластерные пароли ras — в keyring (ScopeRas), а не в журнал намерений
+	// (инв. 15: секреты в намерениях не живут). В настройке остаются адрес и
+	// логин; пустой пароль значит «не трогать сохранённый».
+	var keyring *crypto.Keyring
+	for i := range body.Ras {
+		body.Ras[i].Address = strings.TrimSpace(body.Ras[i].Address)
+		if body.Ras[i].Password == "" {
+			continue
+		}
+		if keyring == nil {
+			keyring, err = s.Instance.Keyring()
+			if err != nil {
+				writeError(w, http.StatusLocked, err.Error())
+				return
+			}
+		}
+		if err = keyring.SaveSecret(r.Context(), crypto.ScopeRas, body.Ras[i].Address, []byte(body.Ras[i].Password)); err != nil {
+			writeError(w, http.StatusInternalServerError, err.Error())
+			return
+		}
+		body.Ras[i].Password = ""
+	}
 	if err := s.recordIntent(r, intent.EntityInstanceSetting, intent.SettingScan, intent.ActionUpdate, body); err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return

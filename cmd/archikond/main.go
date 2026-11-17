@@ -317,7 +317,7 @@ func run(ctx context.Context, cfg config) error {
 		<-updatesDone
 	}()
 
-	scanner := newScanRunner(db)
+	scanner := newScanRunner(db, keyring)
 	if p := scanner.plan(ctx); p.enabled() {
 		log.Printf("archikon: скан включён (%s), период %s, поставщиков %d", p.source, p.every, len(p.providers))
 	}
