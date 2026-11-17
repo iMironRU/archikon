@@ -26,6 +26,23 @@
 с файловыми базами указываются при установке:
   install.cmd -ScanDirs "D:\Bases;E:\1C"
 
+От чьего имени работать службе
+-------------------------------
+По умолчанию — от LocalSystem. Для баз по сети (SQL на другом хосте, шары
+srvinfo/ArchikonStage) нужна своя учётка: LocalSystem ходит в сеть от имени
+компьютера, и шары не откроются.
+
+  .\archikon.ps1 install -ServiceAccount archkon -CreateAccount -Yes
+  .\archikon.ps1 install -ServiceAccount archkon -ServicePassword "пароль" -Yes
+  .\archikon.ps1 install -LocalSystem -Yes
+
+В рабочей группе такую же учётку с ТЕМ ЖЕ паролем надо завести на хосте СУБД:
+
+  .\archikon.ps1 account -ServiceAccount archkon -NoAdmin
+
+Мастер сам добавит учётку в администраторы (нужно для снимков VSS), выдаст
+право входа в качестве службы и откроет ей каталог состояния.
+
 Обновление
 ----------
   C:\Program Files\Archikon\update.cmd

@@ -26,7 +26,7 @@
 [CmdletBinding()]
 param(
   [Parameter(Position = 0)]
-  [ValidateSet("install", "update", "uninstall", "status", "download", "")]
+  [ValidateSet("install", "update", "uninstall", "status", "download", "account", "")]
   [string]$Action = "",
   # local — интерфейс только с этой машины; lan — из локальной сети (правило брандмауэра).
   [ValidateSet("local", "lan", "")]
@@ -48,6 +48,18 @@ param(
   [switch]$Force,
   # При удалении стереть и данные (ключи, состояние, журналы).
   [switch]$RemoveData,
+  # Учётка службы: имя локальной или DOMAIN\имя. Пусто — LocalSystem.
+  [Alias("Name")]
+  [string]$ServiceAccount = "",
+  # Пароль учётки службы. Пусто и вместе с -CreateAccount — пароль генерируется.
+  [Alias("Password")]
+  [string]$ServicePassword = "",
+  # Создать локальную учётку, если её нет.
+  [switch]$CreateAccount,
+  # Ставить службу от LocalSystem явно (сетевые базы работать не будут).
+  [switch]$LocalSystem,
+  # Не добавлять учётку в группу администраторов (команда account на хосте СУБД).
+  [switch]$NoAdmin,
   # Не задавать вопросов: значения по умолчанию.
   [switch]$Yes,
   # Служебный: запущен повторно с правами администратора.
@@ -294,6 +306,153 @@ function Copy-Package([string]$from) {
   }
 }
 
+# ── Учётная запись службы ────────────────────────────────────────────────────
+#
+# Как установщик сервера 1С: он спрашивает, от кого будет работать служба
+# агента, и выдаёт этой учётке права. Так же и здесь — потому что под
+# LocalSystem служба ходит в сеть от имени компьютера (HOST$), и шары SQL-хоста
+# (srvinfo, ArchikonStage) не открываются: сетевой SQL просто не подключится.
+# Любая другая учётка требует трёх вещей, и все три обязательны:
+#   * право «вход в качестве службы» — иначе logon failure при старте;
+#   * группа администраторов — VSS без неё отказывает файловым базам;
+#   * права на каталог состояния — иначе демон не поднимается за 30 с.
+
+function Get-AccountSid([string]$name) {
+  $account = $name
+  if ($name -notmatch "\\") { $account = "$env:COMPUTERNAME\$name" }
+  try {
+    return (New-Object System.Security.Principal.NTAccount($account)).Translate(
+      [System.Security.Principal.SecurityIdentifier]).Value
+  } catch { Fail "Учётная запись $name не найдена на этой машине" }
+}
+
+function Test-LocalAccount([string]$name) {
+  return [bool](Get-LocalUser -Name $name -ErrorAction SilentlyContinue)
+}
+
+# New-RandomPassword: без кавычек, пробелов и обратных слэшей — такой пароль
+# безопасно передать службе и сохранить в Vault.
+function New-RandomPassword {
+  $alphabet = "abcdefghijkmnopqrstuvwxyzABCDEFGHJKLMNPQRSTUVWXYZ23456789-_."
+  $bytes = New-Object byte[] 24
+  [System.Security.Cryptography.RandomNumberGenerator]::Create().GetBytes($bytes)
+  return (-join ($bytes | ForEach-Object { $alphabet[$_ % $alphabet.Length] }))
+}
+
+function New-ServiceAccount([string]$name, [string]$password) {
+  if (Test-LocalAccount $name) {
+    Warn "Локальная учётка $name уже есть — пароль не меняю"
+    return
+  }
+  $secure = ConvertTo-SecureString $password -AsPlainText -Force
+  New-LocalUser -Name $name -Password $secure -PasswordNeverExpires -UserMayNotChangePassword `
+    -Description "Архикон: служба резервного копирования баз 1С" | Out-Null
+  Ok "Создана локальная учётка $name"
+}
+
+# Grant-SeServiceLogonRight — через локальную политику безопасности: другого
+# способа выдать SeServiceLogonRight без домена нет.
+function Grant-SeServiceLogonRight([string]$name) {
+  $sid = "*" + (Get-AccountSid $name)
+  $tmp = Join-Path $env:TEMP ("archikon-rights-" + [guid]::NewGuid().ToString("N"))
+  New-Item -ItemType Directory -Path $tmp | Out-Null
+  $inf = Join-Path $tmp "sec.inf"
+  $db = Join-Path $tmp "sec.sdb"
+  try {
+    & secedit /export /cfg $inf /quiet | Out-Null
+    $lines = Get-Content -Path $inf -Encoding Unicode
+    $found = $false
+    $lines = @($lines | ForEach-Object {
+      if ($_ -match "^SeServiceLogonRight\s*=") {
+        $script:found = $true
+        if ($_ -notmatch [regex]::Escape($sid)) { $_ + "," + $sid } else { $_ }
+      } else { $_ }
+    })
+    if (-not $script:found) { $lines += "SeServiceLogonRight = $sid" }
+    Set-Content -Path $inf -Value $lines -Encoding Unicode
+    & secedit /import /cfg $inf /db $db /quiet | Out-Null
+    & secedit /configure /db $db /cfg $inf /areas USER_RIGHTS /quiet | Out-Null
+    Ok "Право «вход в качестве службы» выдано: $name"
+  } finally {
+    Remove-Item -Recurse -Force $tmp -ErrorAction SilentlyContinue
+  }
+}
+
+function Add-ServiceAccountToAdmins([string]$name) {
+  # По SID: локализованное имя группы («Администраторы») через имя не находится.
+  # Повторный вызов — не ошибка: «Исправить и обновить» зовёт это же.
+  $sid = Get-AccountSid $name
+  $already = @(Get-LocalGroupMember -SID S-1-5-32-544 | Where-Object { $_.SID.Value -eq $sid })
+  if ($already.Count -gt 0) {
+    Ok "$name уже в группе администраторов"
+    return
+  }
+  $member = $name
+  if ($name -notmatch "\\") { $member = "$env:COMPUTERNAME\$name" }
+  Add-LocalGroupMember -SID S-1-5-32-544 -Member $member -ErrorAction Stop
+  Ok "$name — в группе администраторов (без этого VSS откажет файловым базам)"
+}
+
+# Resolve-ServiceIdentity — от чьего имени пойдёт служба.
+function Resolve-ServiceIdentity {
+  if ($LocalSystem -or -not $ServiceAccount) {
+    if (-not $LocalSystem -and -not $Yes) {
+      Say ""
+      Say "От чьего имени работать службе?"
+      Say "  1 — создать локальную учётку archkon (нужно, если базы берутся по сети)"
+      Say "  2 — указать существующую учётку"
+      Say "  3 — LocalSystem (только локальные базы: в сеть от имени компьютера)"
+      $answer = Read-Host "Выбор [1]"
+      switch ($answer) {
+        "2" {
+          $name = Read-Host "Учётка (локальная или DOMAIN\имя)"
+          $secure = Read-Host "Пароль" -AsSecureString
+          $script:ServiceAccount = $name
+          $script:ServicePassword = [Runtime.InteropServices.Marshal]::PtrToStringAuto(
+            [Runtime.InteropServices.Marshal]::SecureStringToBSTR($secure))
+        }
+        "3" { $script:LocalSystem = $true }
+        default { $script:CreateAccount = $true; $script:ServiceAccount = "archkon" }
+      }
+    }
+    if ($LocalSystem -or -not $ServiceAccount) {
+      return @{ Mode = "LocalSystem"; User = "LocalSystem"; Password = "" }
+    }
+  }
+
+  $name = $ServiceAccount.Trim()
+  $password = $ServicePassword
+  if ($CreateAccount) {
+    if (-not $password) {
+      $password = New-RandomPassword
+      Warn "Пароль учётки сгенерирован: $password"
+      Warn "Сохраните его в Vault. В рабочей группе такую же учётку с ТЕМ ЖЕ паролем надо завести на хосте СУБД."
+    }
+    New-ServiceAccount $name $password
+  } elseif ($name -notmatch "\\" -and -not (Test-LocalAccount $name)) {
+    Fail "Локальной учётки $name нет. Добавьте -CreateAccount, чтобы создать, или укажите DOMAIN\имя"
+  }
+  if (-not $password) { Fail "Для учётки $name нужен пароль: -ServicePassword" }
+  return @{ Mode = "Account"; User = $name; Password = $password }
+}
+
+# Install-ServiceAccount — только учётка, без установки службы: эту же команду
+# запускают на хосте СУБД, чтобы имя и пароль совпали (в рабочей группе SMB
+# аутентифицирует по ним, домена нет).
+function Install-ServiceAccount {
+  if (-not $ServiceAccount) { Fail "Укажите имя учётки: -ServiceAccount archkon" }
+  $password = $ServicePassword
+  if (-not $password) { $password = New-RandomPassword; Warn "Пароль сгенерирован: $password" }
+  New-ServiceAccount $ServiceAccount $password
+  if (-not $NoAdmin) { Add-ServiceAccountToAdmins $ServiceAccount }
+  Say ""
+  Ok "Учётка готова. Дальше:"
+  Say "  • на хосте СУБД заведите такую же учётку с тем же паролем:"
+  Say "      archikon.ps1 account -ServiceAccount $ServiceAccount -NoAdmin"
+  Say "  • поставьте службу от неё:"
+  Say "      archikon.ps1 install -ServiceAccount $ServiceAccount -ServicePassword <пароль> -Yes"
+}
+
 # ── Установка ────────────────────────────────────────────────────────────────
 
 function Test-PortFree([int]$port) {
@@ -308,11 +467,18 @@ function Find-OneCServer {
   return [bool]$svc
 }
 
-function Protect-StateDir {
-  # Только SYSTEM (S-1-5-18) и администраторы (S-1-5-32-544): здесь ключи и
-  # состояние. SID-ы — чтобы не зависеть от языка Windows.
+function Protect-StateDir([string]$account) {
+  # Только SYSTEM (S-1-5-18), администраторы (S-1-5-32-544) и учётка службы:
+  # здесь ключи и состояние. SID-ы — чтобы не зависеть от языка Windows;
+  # учётку службы добавляем по SID, иначе после перезапуска демон не прочитает
+  # своё состояние и SCM покажет 7000/7009.
   & icacls $StateRoot /inheritance:r /grant:r "*S-1-5-18:(OI)(CI)F" "*S-1-5-32-544:(OI)(CI)F" | Out-Null
   if ($LASTEXITCODE -ne 0) { Warn "Права на $StateRoot не ограничены (icacls вернул $LASTEXITCODE)" }
+  if ($account) {
+    $sid = "*" + (Get-AccountSid $account)
+    & icacls $StateRoot /grant "${sid}:(OI)(CI)F" /T | Out-Null
+    if ($LASTEXITCODE -ne 0) { Warn "Права на $StateRoot для $account не выданы (icacls вернул $LASTEXITCODE)" }
+  }
 }
 
 function Set-ServiceEnvironment([string[]]$vars) {
@@ -346,18 +512,42 @@ function Install-Archikon {
   if ($access -eq "lan") { $bind = "0.0.0.0" }
   if (-not (Test-PortFree $Port)) { Fail "Порт $Port занят. Укажите другой: -Port 8788" }
 
+  $identity = Resolve-ServiceIdentity
+  if ($identity.Mode -eq "Account" -and $identity.User -notmatch "\\") {
+    Add-ServiceAccountToAdmins $identity.User
+    Grant-SeServiceLogonRight $identity.User
+  } elseif ($identity.Mode -eq "Account") {
+    Grant-SeServiceLogonRight $identity.User
+  } elseif (-not $Yes) {
+    Warn "Служба будет работать от LocalSystem: сетевые базы (шары srvinfo/ArchikonStage, SQL по сети) не откроются."
+  }
+
   $pkg = Get-Package $true
   $newVersion = Get-ExeVersion (Join-Path $pkg "archikond.exe")
   Step "Ставлю Архикон $newVersion"
 
   New-Item -ItemType Directory -Force -Path $DataDir, $BackupDir | Out-Null
-  Protect-StateDir
+  if ($identity.Mode -eq "Account") { Protect-StateDir $identity.User } else { Protect-StateDir }
   Copy-Package $pkg
   Ok "Файлы — в $InstallDir, состояние — в $StateRoot"
 
   $bin = '"{0}" -data "{1}" -listen {2}:{3}' -f $ExePath, $DataDir, $bind, $Port
-  New-Service -Name $ServiceName -BinaryPathName $bin -DisplayName $DisplayName -StartupType Automatic `
-    -Description "Архикон — резервное копирование баз 1С. Интерфейс: http://127.0.0.1:$Port/" | Out-Null
+  $description = "Архикон — резервное копирование баз 1С. Интерфейс: http://127.0.0.1:$Port/"
+  if ($identity.Mode -eq "Account") {
+    # Учётку передаём службе сразу: смена её потом через sc.exe config требует
+    # правки реестра и часто оставляет службу в «logon failure».
+    $user = $identity.User
+    if ($user -notmatch "\\") { $user = ".\" + $user }
+    $secure = ConvertTo-SecureString $identity.Password -AsPlainText -Force
+    $cred = New-Object System.Management.Automation.PSCredential($user, $secure)
+    New-Service -Name $ServiceName -BinaryPathName $bin -DisplayName $DisplayName -StartupType Automatic `
+      -Credential $cred -Description $description | Out-Null
+    Ok ("Служба создана от учётки {0}" -f $identity.User)
+  } else {
+    New-Service -Name $ServiceName -BinaryPathName $bin -DisplayName $DisplayName -StartupType Automatic `
+      -Description $description | Out-Null
+    Ok "Служба создана от LocalSystem"
+  }
   & sc.exe config $ServiceName start= delayed-auto | Out-Null
   & sc.exe failure $ServiceName reset= 86400 actions= restart/60000/restart/60000/restart/300000 | Out-Null
   & sc.exe failureflag $ServiceName 1 | Out-Null
@@ -383,6 +573,10 @@ function Install-Archikon {
   Start-Service -Name $ServiceName
   $st = Wait-Api $Port $newVersion 60
   if (-not $st) { Show-LogTail; Fail "Служба не ответила за минуту." }
+  $actual = (Get-CimInstance Win32_Service -Filter "Name='$ServiceName'").StartName
+  if ($identity.Mode -eq "Account" -and $actual -notmatch [regex]::Escape(($identity.User -split "\\")[-1])) {
+    Warn "Служба работает от $actual, а не от $($identity.User) — проверьте права учётки"
+  }
   Ok "Архикон $newVersion работает, режим $($st.mode)"
 
   Say ""
@@ -486,6 +680,8 @@ function Show-Status {
   $port = $Port
   if ($cfg -and $cfg.port) { $port = [int]$cfg.port }
   Say ("Служба {0}: {1}" -f $ServiceName, $svc.Status)
+  $account = (Get-CimInstance Win32_Service -Filter "Name='$ServiceName'" -ErrorAction SilentlyContinue).StartName
+  if ($account) { Say ("Учётка службы: {0}" -f $account) }
   Say ("Версия: {0}" -f (Get-ExeVersion $ExePath))
   if ($cfg) { Say ("Доступ: {0}, порт {1}" -f $cfg.access, $port) }
   try {
@@ -517,6 +713,7 @@ try {
     "uninstall" { Uninstall-Archikon }
     "status" { Show-Status }
     "download" { Save-Release }
+    "account" { Install-ServiceAccount }
   }
   Finish 0
 } catch {
