@@ -4,7 +4,12 @@
 
 namespace setup {
 
-std::wstring version() { return ARCHIKON_VERSION; }
+std::wstring version() {
+    // ARCHIKON_VERSION приходит узким литералом из CMake (target_compile_definitions);
+    // версия — ASCII, поэтому посимвольное расширение в wchar_t безопасно.
+    std::string v(ARCHIKON_VERSION);
+    return std::wstring(v.begin(), v.end());
+}
 
 std::wstring envVar(const wchar_t* name) {
     wchar_t buf[32768];
