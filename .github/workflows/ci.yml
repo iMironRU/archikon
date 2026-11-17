@@ -56,6 +56,23 @@ jobs:
       - run: go vet ./...
       - run: go test ./...
 
+  security:
+    name: Уязвимости
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+          cache-dependency-path: go.sum
+      # govulncheck вместо CodeQL: у CodeQL выгрузка результатов в приватный
+      # репозиторий требует GitHub Advanced Security, а для Go он находит и
+      # вызовы уязвимых функций, а не только версии в go.mod.
+      - name: govulncheck
+        run: |
+          go install golang.org/x/vuln/cmd/govulncheck@latest
+          govulncheck ./...
+
   windows:
     name: Windows-бинарник
     runs-on: ubuntu-latest
