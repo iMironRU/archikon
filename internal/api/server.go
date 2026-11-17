@@ -141,6 +141,8 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/v1/settings/db-aliases", s.handleDBAliases)
 	mux.HandleFunc("PUT /api/v1/settings/db-aliases", s.handleDBAliasesUpdate)
 	mux.HandleFunc("POST /api/v1/settings/scan/run", s.handleScanRun)
+	mux.HandleFunc("POST /api/v1/scan/ras-probe", s.handleRasProbe)
+	mux.HandleFunc("POST /api/v1/scan/ras-scan", s.handleRasScan)
 	mux.HandleFunc("PUT /api/v1/instance/passphrase", s.handlePassphrase)
 	mux.HandleFunc("GET /api/v1/tokens", s.handleTokens)
 	mux.HandleFunc("POST /api/v1/tokens", s.handleCreateToken)

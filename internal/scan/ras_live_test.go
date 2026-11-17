@@ -43,3 +43,25 @@ func TestRasLive(t *testing.T) {
 	}
 	t.Logf("кандидатов без учётки: %d (ожидаемо 0)", len(candidates))
 }
+
+// TestRasProbeAndScan — предпросмотр (ProbeRas) и скан сети (ScanRasNetwork).
+func TestRasProbeAndScan(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	defer cancel()
+
+	clusters, err := ProbeRas(ctx, "192.168.78.121:1545")
+	if err != nil {
+		t.Fatalf("ProbeRas: %v", err)
+	}
+	total := 0
+	for _, c := range clusters {
+		total += len(c.Bases)
+	}
+	t.Logf("ProbeRas: кластеров %d, баз всего %d", len(clusters), total)
+
+	hosts, err := ScanRasNetwork(ctx, "192.168.78.0/24")
+	if err != nil {
+		t.Fatalf("ScanRasNetwork: %v", err)
+	}
+	t.Logf("ScanRasNetwork: ras-хосты в 192.168.78.0/24: %v", hosts)
+}

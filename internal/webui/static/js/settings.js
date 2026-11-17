@@ -357,6 +357,46 @@ function scanForm(scan) {
   const v8i = el("input", { type: "checkbox", checked: !!c.v8i });
   const dirs = el("textarea", { rows: 3, className: "mono-input", value: lines(c.dirs), placeholder: "D:\\Bases\n\\\\nas\\1c" });
   const err = el("div", { className: "err" });
+  // ras-серверы 1С — удалённое обнаружение кластеров (ras приоритет, шара — запасная).
+  const rasRows = [];
+  const rasList = el("div", { className: "list" });
+  const rasAdd = (addr = "", user = "", pwd = "") => {
+    const addrIn = el("input", { type: "text", className: "mono-input", value: addr, placeholder: "host:1545" });
+    const userIn = el("input", { type: "text", className: "mono-input", value: user, placeholder: "администратор кластера" });
+    const pwdIn = el("input", { type: "password", className: "mono-input", value: pwd, placeholder: "пароль" });
+    const contents = el("div", { className: "hint", hidden: true });
+    const probe = button("Содержимое", { kind: "secondary", size: "sm", onclick: async () => {
+      probe.disabled = true; contents.hidden = false; contents.textContent = "Читаю…";
+      try {
+        const res = await api("/scan/ras-probe", { method: "POST", body: { address: addrIn.value.trim() } });
+        const lines = [];
+        for (const cl of res.clusters || []) { lines.push(`${cl.name} (${cl.host}):`); for (const b of cl.bases) lines.push(`  · ${b.name}`); }
+        contents.textContent = lines.length ? lines.join("\n") : "Кластеров и баз не найдено.";
+      } catch (e) { contents.textContent = e.message; }
+      probe.disabled = false;
+    } });
+    const row = el("div", { className: "item scan-row" }, dot("ok", true),
+      el("span", { className: "grow" },
+        el("span", { className: "item-title wrap" }, addrIn),
+        el("span", { className: "item-sub" }, [userIn, pwdIn])),
+      probe,
+      button("Убрать", { kind: "danger-outline", size: "sm", onclick: () => { rasRows.splice(rasRows.indexOf(entry), 1); row.remove(); } }));
+    const entry = { addrIn, userIn, pwdIn };
+    rasRows.push(entry);
+    row.append(contents);
+    rasList.append(row);
+  };
+  for (const r of (c.ras || [])) rasAdd(r.address, r.user, r.password);
+  const subnet = el("input", { type: "text", className: "mono-input", value: "192.168.78.0/24", placeholder: "192.168.78.0/24" });
+  const scanBtn = button("Сканировать сеть", { kind: "secondary", size: "md", onclick: async () => {
+    scanBtn.disabled = true;
+    try {
+      const res = await api("/scan/ras-scan", { method: "POST", body: { subnet: subnet.value.trim() } });
+      for (const h of (res.hosts || [])) rasAdd(h);
+      toast(`Найдено ras-серверов: ${(res.hosts || []).length}`);
+    } catch (e) { err.textContent = e.message; }
+    scanBtn.disabled = false;
+  } });
   const prevSrv = lines(c.srvinfo_paths);
   const srvWarn = el("div", { className: "warn-note", hidden: true },
     "Сменили каталог кластера — базы прежнего кластера сканер перестанет видеть и пометит пропавшими (копии встанут на паузу), если они больше нигде не найдутся.");
@@ -364,8 +404,8 @@ function scanForm(scan) {
 
   const save = button("Сохранить", { kind: "primary", size: "md", onclick: async () => {
     err.textContent = "";
-    const body = { every: every.value, srvinfo: srvinfo.checked, srvinfo_paths: srvinfo.checked ? parse(srvPaths) : [], v8i: v8i.checked, dirs: parse(dirs) };
-    if (body.every !== "0" && !body.srvinfo && !body.v8i && !body.dirs.length) { err.textContent = "Отметьте хотя бы один источник — или выберите «выключен»."; return; }
+    const body = { every: every.value, srvinfo: srvinfo.checked, srvinfo_paths: srvinfo.checked ? parse(srvPaths) : [], v8i: v8i.checked, dirs: parse(dirs), ras: rasRows.map((r) => ({ address: r.addrIn.value.trim(), user: r.userIn.value.trim(), password: r.pwdIn.value })).filter((r) => r.address) };
+    if (body.every !== "0" && !body.srvinfo && !body.v8i && !body.dirs.length && !body.ras.length) { err.textContent = "Отметьте хотя бы один источник — или выберите «выключен»."; return; }
     save.disabled = true;
     try {
       await api("/settings/scan", { method: "PUT", body });
@@ -384,6 +424,9 @@ function scanForm(scan) {
     el("label", { className: "check" }, v8i, "Списки баз клиентов 1С (ibases.v8i) — подсказка: сразу видно пути файловых баз"),
     field("Каталоги с файловыми базами", dirs, el("div", { className: "hint" },
       "По одному в строке: диск или шара. Обход ищет *.1CD. Убрали каталог — его базы не объявляются пропавшими: там просто перестали искать.")),
+    field("Серверы 1С (ras)", el("div", {}, rasList,
+      el("div", { className: "hint" }, "Удалённое обнаружение кластеров по порту 1545 — без доступа к каталогу srvinfo, работает и с Linux-серверами. Полные параметры баз — под учёткой администратора кластера: консоль кластера 1С → «Администраторы кластера» → добавить пользователя (или rac: cluster admin)."),
+      el("div", { className: "side-actions" }, subnet, scanBtn, button("Добавить", { kind: "secondary", size: "md", onclick: () => rasAdd() })))),
     err,
     el("div", { className: "side-actions" }, save),
   );
