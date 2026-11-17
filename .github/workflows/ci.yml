@@ -32,6 +32,7 @@ jobs:
       - uses: actions/setup-go@v7
         with:
           go-version-file: go.mod
+          check-latest: true
       - name: gofmt
         run: |
           unformatted=$(gofmt -l cmd internal pkg)
@@ -51,6 +52,10 @@ jobs:
       - uses: actions/setup-go@v7
         with:
           go-version-file: go.mod
+          # Зависимости требуют go 1.26.0, и setup-go поставил бы ровно 1.26.0 —
+          # а в ней есть уязвимости стандартной библиотеки, закрытые патчами.
+          # Нужен свежий патч ветки, а не минимально допустимая версия.
+          check-latest: true
           cache-dependency-path: go.sum
       - run: go build ./...
       - run: go vet ./...
@@ -64,6 +69,10 @@ jobs:
       - uses: actions/setup-go@v7
         with:
           go-version-file: go.mod
+          # Зависимости требуют go 1.26.0, и setup-go поставил бы ровно 1.26.0 —
+          # а в ней есть уязвимости стандартной библиотеки, закрытые патчами.
+          # Нужен свежий патч ветки, а не минимально допустимая версия.
+          check-latest: true
           cache-dependency-path: go.sum
       # govulncheck вместо CodeQL: у CodeQL выгрузка результатов в приватный
       # репозиторий требует GitHub Advanced Security, а для Go он находит и
@@ -81,6 +90,10 @@ jobs:
       - uses: actions/setup-go@v7
         with:
           go-version-file: go.mod
+          # Зависимости требуют go 1.26.0, и setup-go поставил бы ровно 1.26.0 —
+          # а в ней есть уязвимости стандартной библиотеки, закрытые патчами.
+          # Нужен свежий патч ветки, а не минимально допустимая версия.
+          check-latest: true
           cache-dependency-path: go.sum
       - name: Сборка (как в deploy/release.ps1)
         run: |
