@@ -16,7 +16,9 @@ param(
   [Parameter(Mandatory = $true)][string]$Version,
   [switch]$Publish,
   # Описание релиза (Markdown, без BOM); не задано — список коммитов с прошлого тега.
-  [string]$Notes
+  [string]$Notes,
+  # Базовый адрес канала обновлений: из него собираются ссылки в latest.json.
+  [string]$ChannelBase = "https://dl.ubitek.ru/archikon"
 )
 
 $ErrorActionPreference = "Stop"
@@ -42,7 +44,20 @@ try {
   if ($LASTEXITCODE -ne 0) { throw "go build не прошёл" }
 } finally { Pop-Location }
 
-$built = & (Join-Path $stage "archikond.exe") -version
+# Проверка версии: собранный под Windows exe на не-Windows машине не запустить
+# («Exec format error»), а версия в нём — та же вшитая строка. Поэтому ту же
+# сборку с теми же -ldflags делаем под хост и спрашиваем у неё.
+$hostExe = Join-Path $stage "archikond-host"
+Push-Location $root
+try {
+  $saved = @{ GOOS = $env:GOOS; GOARCH = $env:GOARCH }
+  Remove-Item Env:GOOS, Env:GOARCH -ErrorAction SilentlyContinue
+  & $go build -trimpath -ldflags "-s -w -X main.version=$Version" -o $hostExe ./cmd/archikond
+  if ($LASTEXITCODE -ne 0) { throw "go build (хост) не прошёл" }
+  $built = & $hostExe -version
+  Remove-Item $hostExe -ErrorAction SilentlyContinue
+  $env:GOOS = $saved.GOOS; $env:GOARCH = $saved.GOARCH
+} finally { Pop-Location }
 if ($built -ne "archikond $Version") { throw "Собранный exe говорит «$built», ожидалось «archikond $Version»" }
 
 Copy-Item (Join-Path $root "deploy\windows\*") $stage
@@ -52,6 +67,27 @@ $hash = (Get-FileHash $zip -Algorithm SHA256).Hash.ToLower()
 Set-Content -Path (Join-Path $dist "SHA256SUMS") -Value "$hash  archikon-windows-amd64.zip" -Encoding ASCII
 Write-Host "+ $zip"
 Write-Host "+ SHA256 $hash"
+
+# latest.json — манифест канала обновлений (docs/distribution.md §3): по нему
+# служба заказчика узнаёт о выпуске, а человек скачивает архив. Ссылки
+# абсолютные, sha256 обязателен — манифест без него служба не примет.
+$manifest = [ordered]@{
+  version   = $Version
+  published = (Get-Date).ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ssZ")
+  notes     = if ($Notes) { $Notes.Trim() } else { "Выпуск $Version" }
+  assets    = @(
+    [ordered]@{
+      name   = "archikon-windows-amd64.zip"
+      url    = "$($ChannelBase.TrimEnd('/'))/archikon-windows-amd64.zip"
+      sha256 = $hash
+      size   = (Get-Item $zip).Length
+    }
+  )
+}
+$manifestPath = Join-Path $dist "latest.json"
+$manifest | ConvertTo-Json -Depth 5 | Set-Content -Path $manifestPath -Encoding UTF8
+Write-Host "+ $manifestPath"
+Write-Host "  канал: $($ChannelBase.TrimEnd('/'))/latest.json"
 
 if (-not $Publish) { return }
 
