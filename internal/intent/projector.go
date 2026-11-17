@@ -412,11 +412,11 @@ const SettingDBAliases = "db_aliases"
 // ScanSetting — где и как часто искать базы (v1.24). Every = "0" — сканер
 // выключен. Пустые SrvInfoPaths — стандартные места каталога кластера.
 type ScanSetting struct {
-	Every        string      `json:"every"`
-	SrvInfo      bool        `json:"srvinfo"`
-	SrvInfoPaths []string    `json:"srvinfo_paths,omitempty"`
-	V8i          bool        `json:"v8i"`
-	Dirs         []string    `json:"dirs,omitempty"`
+	Every        string   `json:"every"`
+	SrvInfo      bool     `json:"srvinfo"`
+	SrvInfoPaths []string `json:"srvinfo_paths,omitempty"`
+	V8i          bool     `json:"v8i"`
+	Dirs         []string `json:"dirs,omitempty"`
 	// Ras — серверы администрирования 1С (ras, порт 1545) для удалённого
 	// обнаружения кластеров. Полные параметры баз требуют учётки администратора
 	// кластера (решение 17.11.2026: ras — приоритет, шара srvinfo — запасная).
