@@ -1,0 +1,4 @@
+// Полезная нагрузка установщика: демон и скрипт логики.
+// Пути подставляются из CMake (PAYLOAD_DIR) — ресурс-компилятору нужны прямые слэши.
+ARCHIKOND_EXE RCDATA "@PAYLOAD_DIR@/archikond.exe"
+ARCHIKON_PS1  RCDATA "@PAYLOAD_DIR@/archikon.ps1"

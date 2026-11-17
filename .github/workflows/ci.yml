@@ -106,3 +106,26 @@ jobs:
             archikond.exe
             archikond.exe.sha256
           retention-days: 14
+
+  setup:
+    name: Установщик (Windows)
+    runs-on: windows-2022
+    needs: windows
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v6
+        with:
+          name: archikond-windows-amd64
+          path: dist
+      - name: Сборка установщика
+        shell: powershell
+        run: |
+          New-Item -ItemType Directory -Force dist | Out-Null
+          Copy-Item deploy\windows\archikon.ps1 dist\archikon.ps1
+          .\setup\build.ps1 -Dist dist
+      - uses: actions/upload-artifact@v5
+        with:
+          name: archikon-setup
+          path: dist/downloads/
+          retention-days: 14
+          if-no-files-found: error
