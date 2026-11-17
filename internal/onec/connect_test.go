@@ -93,3 +93,22 @@ func TestFileConnectRoundTrip(t *testing.T) {
 		}
 	}
 }
+
+// Подстановка хоста сохраняет всё, что делает адрес этим адресом: экземпляр и
+// порт. Иначе «localhost,1433» превратился бы в «srv» и потерял порт.
+func TestWithHost(t *testing.T) {
+	cases := []struct{ server, host, want string }{
+		{"localhost", "srv-sql", "srv-sql"},
+		{`.`, "srv-sql", "srv-sql"},
+		{`.\SQLEXPRESS`, "srv-sql", `srv-sql\SQLEXPRESS`},
+		{"localhost,14330", "srv-sql", "srv-sql,14330"},
+		{`(local)\SQL2016,1533`, "srv-sql", `srv-sql\SQL2016,1533`},
+		{"localhost port=5433", "pg-srv", "pg-srv port=5433"},
+		{"127.0.0.1", "pg-srv", "pg-srv"},
+	}
+	for _, c := range cases {
+		if got := WithHost(c.server, c.host); got != c.want {
+			t.Fatalf("WithHost(%q, %q) = %q, ожидалось %q", c.server, c.host, got, c.want)
+		}
+	}
+}

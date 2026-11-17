@@ -57,6 +57,9 @@ func (p *SrvInfoProvider) Discover(ctx context.Context) ([]Candidate, error) {
 			// Нет каталога — на этой машине нет сервера 1С. Это не поломка.
 			continue
 		}
+		// Реестр может лежать по сети: тогда «локальный» адрес СУБД в нём
+		// относится к хосту шары, а не к машине Архикона (v1.31).
+		registryHost, _ := ShareHost(root)
 
 		registries, err := clusterRegistries(root)
 		if err != nil {
@@ -66,7 +69,7 @@ func (p *SrvInfoProvider) Discover(ctx context.Context) ([]Candidate, error) {
 			if err := ctx.Err(); err != nil {
 				return found, err
 			}
-			candidates, err := p.readRegistry(path)
+			candidates, err := p.readRegistry(path, registryHost)
 			if err != nil {
 				problems = append(problems, err.Error())
 				continue
@@ -110,7 +113,7 @@ func clusterRegistries(root string) ([]string, error) {
 	return out, nil
 }
 
-func (p *SrvInfoProvider) readRegistry(path string) ([]Candidate, error) {
+func (p *SrvInfoProvider) readRegistry(path, registryHost string) ([]Candidate, error) {
 	raw, err := os.ReadFile(path)
 	if err != nil {
 		return nil, fmt.Errorf("прочитать %s: %w", path, err)
@@ -119,7 +122,24 @@ func (p *SrvInfoProvider) readRegistry(path string) ([]Candidate, error) {
 	if err != nil {
 		return nil, fmt.Errorf("%s: %w", path, err)
 	}
-	return cluster.Candidates(), nil
+	return cluster.CandidatesForHost(registryHost), nil
+}
+
+// ShareHost — хост UNC-пути (`\\srv\share\srvinfo`), если путь сетевой.
+// Пусто для локального: там «локальный» адрес СУБД и так означает эту машину.
+func ShareHost(root string) (string, bool) {
+	r := strings.ReplaceAll(strings.TrimSpace(root), "/", `\`)
+	if !strings.HasPrefix(r, `\\`) {
+		return "", false
+	}
+	host := strings.TrimLeft(r, `\`)
+	if i := strings.Index(host, `\`); i >= 0 {
+		host = host[:i]
+	}
+	if host == "" || host == "." || strings.EqualFold(host, "localhost") {
+		return "", false
+	}
+	return host, true
 }
 
 // Cluster — то, что удалось прочитать из реестра.
@@ -194,7 +214,16 @@ func ParseClusterRegistry(text string) (Cluster, error) {
 }
 
 // Candidates переводит записи реестра в кандидатов сканера.
-func (c Cluster) Candidates() []Candidate {
+func (c Cluster) Candidates() []Candidate { return c.CandidatesForHost("") }
+
+// CandidatesForHost — то же, но с известным хостом реестра.
+//
+// «Локальный» адрес СУБД (`.`, `localhost`, `(local)`) в реестре означает хост
+// сервера 1С, а не машину Архикона: читая реестр по сети, мы знаем этот хост и
+// записываем его кандидату. Координата при этом остаётся как её видит 1С —
+// разрешение адреса делает подключение (runtime.MergeConnDB), чтобы не
+// переименовывать источники на живой установке (v1.31, мастер §15).
+func (c Cluster) CandidatesForHost(registryHost string) []Candidate {
 	out := make([]Candidate, 0, len(c.Bases))
 	for _, base := range c.Bases {
 		engine := engineOf(base.DBType)
@@ -213,6 +242,7 @@ func (c Cluster) Candidates() []Candidate {
 			DBName:         base.DBName,
 			PlatformID:     base.UUID,
 			DiscoveredBy:   ProviderSrvInfo,
+			RegistryHost:   registryHost,
 		})
 	}
 	return out

@@ -488,3 +488,65 @@ func TestSrvInfoPrefersCurrentRegistry(t *testing.T) {
 		t.Fatalf("без основного реестра копия не прочитана: %+v %v", found, err)
 	}
 }
+
+// Хост реестра: «локальный» адрес СУБД разрешается им, а координата остаётся
+// такой, какой её записала 1С, — иначе источники на живой установке
+// переименовались бы и защита разъехалась (v1.31).
+func TestShareHost(t *testing.T) {
+	cases := []struct {
+		root, want string
+		ok         bool
+	}{
+		{`\\192.168.78.121\srvinfo`, "192.168.78.121", true},
+		{`//srv-sql/srvinfo`, "srv-sql", true},
+		{`\\srv-sql\srvinfo\`, "srv-sql", true},
+		{`C:\Program Files\1cv8\srvinfo`, "", false},
+		{``, "", false},
+		{`\\`, "", false},
+	}
+	for _, c := range cases {
+		got, ok := ShareHost(c.root)
+		if got != c.want || ok != c.ok {
+			t.Fatalf("ShareHost(%q) = %q %v, ожидалось %q %v", c.root, got, ok, c.want, c.ok)
+		}
+	}
+}
+
+func TestCandidatesForHost(t *testing.T) {
+	registry := `{1,
+{d7a5a4b0-3f2e-4c11-9d33-11aa22bb33cc,"Локальный кластер",1541,"SRV-1C",1,1560,0,0,0},
+{b91af688-3f07-4970-92f7-99c0664b3044,"buh_local","","MSSQLServer","localhost","buh_local","","","",0},
+{b91af688-3f07-4970-92f7-99c0664b3045,"buh_net","","MSSQLServer","WIN-JMPM","buh_net","","","",0}
+}`
+	cluster, err := ParseClusterRegistry(registry)
+	if err != nil {
+		t.Fatal(err)
+	}
+	candidates := cluster.CandidatesForHost("192.168.78.121")
+	if len(candidates) != 2 {
+		t.Fatalf("кандидатов %d, ожидалось 2: %+v", len(candidates), candidates)
+	}
+	for _, c := range candidates {
+		if c.RegistryHost != "192.168.78.121" {
+			t.Fatalf("%s: хост реестра не записан", c.Coordinate)
+		}
+		// Координата — идентичность: она остаётся такой, какой её видит 1С.
+		switch c.Name {
+		case "buh_local":
+			if c.Coordinate != "localhost:1433/buh_local" {
+				t.Fatalf("координата локальной базы переписана: %s", c.Coordinate)
+			}
+		case "buh_net":
+			if c.Coordinate != "win-jmpm:1433/buh_net" {
+				t.Fatalf("координата сетевой базы изменилась: %s", c.Coordinate)
+			}
+		}
+	}
+	// Без хоста реестра (локальный каталог) поведение прежнее.
+	plain := cluster.Candidates()
+	for _, c := range plain {
+		if c.RegistryHost != "" {
+			t.Fatalf("%s: хост реестра появился без сети", c.Name)
+		}
+	}
+}

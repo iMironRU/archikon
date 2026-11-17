@@ -35,3 +35,5 @@ Thumbs.db
 # логи инструментов, запущенных в каталоге проекта (MCP-сервер 1c-platform)
 *.log
 *.log.*
+
+secrets.local.md

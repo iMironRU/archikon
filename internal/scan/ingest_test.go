@@ -403,3 +403,37 @@ func mustExec(t *testing.T, db *sql.DB, query string, args ...any) {
 		t.Fatalf("%s: %v", query, err)
 	}
 }
+
+// Перескан знакомой координаты обновляет observed-адрес СУБД: хост реестра
+// появляется у уже заведённых источников, иначе «локальный» адрес так и
+// остался бы неразрешённым и база не копировалась бы (v1.31).
+func TestTouchSourceRefreshesConnectionDB(t *testing.T) {
+	db := openDB(t)
+	ctx := context.Background()
+
+	candidate := mssqlCandidate("Бухгалтерия", "localhost:1433/buh", "localhost", "buh")
+	first, err := Ingest(ctx, db, candidate, "", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := sourceField(t, db, first.SourceID, "connection_db"); got != `{"server":"localhost","database":"buh"}` {
+		t.Fatalf("подключение без хоста реестра: %s", got)
+	}
+
+	candidate.RegistryHost = "192.168.78.121"
+	again, err := Ingest(ctx, db, candidate, "", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if again.Outcome != OutcomeKnown || again.SourceID != first.SourceID {
+		t.Fatalf("итог %+v, ожидалась знакомая координата", again)
+	}
+	if got := sourceField(t, db, first.SourceID, "connection_db"); got !=
+		`{"server":"localhost","database":"buh","registry_host":"192.168.78.121"}` {
+		t.Fatalf("хост реестра не записан при перескане: %s", got)
+	}
+	// Координата — идентичность: перескан её не меняет.
+	if got := sourceField(t, db, first.SourceID, "normalized_coordinate"); got != "localhost:1433/buh" {
+		t.Fatalf("координата изменилась при перескане: %s", got)
+	}
+}

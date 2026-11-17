@@ -132,6 +132,34 @@ func IsLoopbackHost(host string) bool {
 	return false
 }
 
+// WithHost подставляет другой хост в адрес СУБД, сохраняя экземпляр и порт:
+// `host\instance,port` (MSSQL) → `newhost\instance,port`, `host port=5433`
+// (PostgreSQL) → `newhost port=5433`.
+//
+// Нужен там, где адрес локален для того, кто его записал: `.` / `localhost` в
+// реестре кластера означают хост сервера 1С, а не машину Архикона (мастер §15).
+func WithHost(server, host string) string {
+	if i := strings.Index(strings.ToLower(server), "port="); i >= 0 {
+		port := strings.TrimSpace(server[i+len("port="):])
+		if end := strings.IndexAny(port, " ;"); end >= 0 {
+			port = port[:end]
+		}
+		if port == "" {
+			return host
+		}
+		return host + " port=" + port
+	}
+	_, instance, port := SplitDBServer(server)
+	out := host
+	if instance != "" {
+		out += `\` + instance
+	}
+	if port != "" {
+		out += "," + port
+	}
+	return out
+}
+
 // FileConnect собирает строку подключения файловой базы так, как её пишет сама
 // платформа: `File="D:\bases\buh";`. Обратные слэши не экранируются — это не
 // строковый литерал Go.

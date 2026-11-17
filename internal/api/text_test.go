@@ -2,6 +2,7 @@ package api
 
 import (
 	"bytes"
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -97,6 +98,69 @@ func TestDestinationRename(t *testing.T) {
 	} {
 		if rec := env.do(t, http.MethodPut, tc.path, tc.token, map[string]string{"name": tc.name}); rec.Code != tc.code {
 			t.Fatalf("%s %q: код %d, ожидался %d", tc.path, tc.name, rec.Code, tc.code)
+		}
+	}
+}
+
+// Квота хранилища меняется без пересоздания назначения: точки привязаны к нему,
+// и пересоздание потеряло бы каталог (v1.32).
+func TestDestinationQuota(t *testing.T) {
+	env := newEnv(t, true)
+	// Стенд засевает dst-1 с пустым описанием: для проверки нужен живой путь.
+	if _, err := env.db.Exec(`INSERT INTO R_Destinations (id, name, plugin_type, connection_endpoint, capabilities_json)
+		VALUES ('dst-quota','Папка квоты','local','{"path":"D:\\b"}','{}')`); err != nil {
+		t.Fatal(err)
+	}
+
+	rec := env.do(t, http.MethodPut, "/api/v1/destinations/dst-quota/quota", operatorToken,
+		map[string]any{"quota_bytes": int64(1) << 40})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("код %d: %s", rec.Code, rec.Body)
+	}
+	var endpoint string
+	if err := env.db.QueryRow(`SELECT connection_endpoint FROM R_Destinations WHERE id = 'dst-quota'`).Scan(&endpoint); err != nil {
+		t.Fatal(err)
+	}
+	var cfg map[string]any
+	if err := json.Unmarshal([]byte(endpoint), &cfg); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := cfg["quota_bytes"].(float64); int64(got) != 1<<40 {
+		t.Fatalf("квота не записалась: %s", endpoint)
+	}
+	// Путь назначения квота не трогает.
+	if cfg["path"] == nil {
+		t.Fatalf("путь назначения потерян: %s", endpoint)
+	}
+	// Ноль — снять квоту.
+	if rec := env.do(t, http.MethodPut, "/api/v1/destinations/dst-quota/quota", operatorToken,
+		map[string]any{"quota_bytes": 0}); rec.Code != http.StatusOK {
+		t.Fatalf("снятие квоты: код %d: %s", rec.Code, rec.Body)
+	}
+	if err := env.db.QueryRow(`SELECT connection_endpoint FROM R_Destinations WHERE id = 'dst-quota'`).Scan(&endpoint); err != nil {
+		t.Fatal(err)
+	}
+	cfg = map[string]any{}
+	if err := json.Unmarshal([]byte(endpoint), &cfg); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := cfg["quota_bytes"]; ok {
+		t.Fatalf("квота не снята: %s", endpoint)
+	}
+
+	for _, tc := range []struct {
+		id    string
+		token string
+		quota int64
+		code  int
+	}{
+		{"dst-quota", operatorToken, -1, http.StatusBadRequest},
+		{"dst-нет", operatorToken, 1024, http.StatusNotFound},
+		{"dst-quota", viewerToken, 1024, http.StatusForbidden},
+	} {
+		if rec := env.do(t, http.MethodPut, "/api/v1/destinations/"+tc.id+"/quota", tc.token,
+			map[string]any{"quota_bytes": tc.quota}); rec.Code != tc.code {
+			t.Fatalf("%s квота %d: код %d, ожидался %d", tc.id, tc.quota, rec.Code, tc.code)
 		}
 	}
 }

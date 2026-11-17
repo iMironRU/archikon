@@ -320,3 +320,49 @@ func TestScheduleOnlyDestinationIsThrottled(t *testing.T) {
 		t.Fatal("испорченное расписание молча проигнорировано")
 	}
 }
+
+// Локальный адрес СУБД разрешается хостом реестра: реестр прочитан с сервера
+// 1С, и `localhost` в нём — это он, а не машина Архикона (v1.31). Без
+// registry_host подключение не меняется: догадка вместо факта недопустима.
+func TestMergeConnDBResolvesLocalDBHost(t *testing.T) {
+	cases := []struct {
+		observed, settings, want string
+	}{
+		{`{"server":"localhost","database":"buh","registry_host":"srv-sql"}`, "",
+			`{"database":"buh","registry_host":"srv-sql","server":"srv-sql"}`},
+		{`{"server":".","database":"buh","registry_host":"srv-sql"}`, "",
+			`{"database":"buh","registry_host":"srv-sql","server":"srv-sql"}`},
+		{`{"server":"localhost,14330","database":"buh","registry_host":"srv-sql"}`, "",
+			`{"database":"buh","registry_host":"srv-sql","server":"srv-sql,14330"}`},
+		// Сетевой адрес не трогаем: он и так осмыслен из сегмента Архикона.
+		{`{"server":"SRV-SQL","database":"buh","registry_host":"srv-sql"}`, "",
+			`{"server":"SRV-SQL","database":"buh","registry_host":"srv-sql"}`},
+		// Без хоста реестра — прежнее поведение байт в байт.
+		{`{"server":"localhost","database":"buh"}`, "", `{"server":"localhost","database":"buh"}`},
+	}
+	for _, c := range cases {
+		got, err := MergeConnDB(c.observed, c.settings)
+		if err != nil {
+			t.Fatalf("%s: %v", c.observed, err)
+		}
+		if got != c.want {
+			t.Fatalf("MergeConnDB(%s) = %s, ожидалось %s", c.observed, got, c.want)
+		}
+	}
+	// Настройки метода по-прежнему не подменяют observed-адрес.
+	got, err := MergeConnDB(`{"server":"localhost","database":"buh","registry_host":"srv-sql"}`,
+		`{"staging":{"sql_server_path":"C:\\stage","local_path":"\\\\srv-sql\\stage"},"server":"подмена"}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var cfg map[string]any
+	if err := json.Unmarshal([]byte(got), &cfg); err != nil {
+		t.Fatal(err)
+	}
+	if cfg["server"] != "srv-sql" {
+		t.Fatalf("адрес СУБД подменён не тем: %s", got)
+	}
+	if cfg["staging"] == nil {
+		t.Fatalf("staging из настроек потерян: %s", got)
+	}
+}

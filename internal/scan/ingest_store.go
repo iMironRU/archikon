@@ -149,9 +149,16 @@ func connection1C(candidate Candidate) any {
 
 // connectionDB собирает observed-адрес СУБД для клиент-серверного источника.
 // Секретов тут нет: креды бэкапа отдельно, в S_Secrets.
+//
+// registry_host — не факт от 1С, а факт наблюдения: с какого хоста прочитан
+// реестр кластера. По нему разрешается «локальный» адрес СУБД (v1.31).
 func connectionDB(candidate Candidate) any {
 	if candidate.Kind != KindClientServer || candidate.DBServer == "" {
 		return nil
+	}
+	if candidate.RegistryHost != "" {
+		return fmt.Sprintf(`{"server":%q,"database":%q,"registry_host":%q}`,
+			candidate.DBServer, candidate.DBName, candidate.RegistryHost)
 	}
 	return fmt.Sprintf(`{"server":%q,"database":%q}`, candidate.DBServer, candidate.DBName)
 }
@@ -204,8 +211,9 @@ func touchSource(ctx context.Context, db *sql.DB, sourceID string, candidate Can
 		`UPDATE R_Sources
 		    SET last_scan_at = CURRENT_TIMESTAMP,
 		        status = CASE WHEN status IN ('LOST','DEGRADED','DISCOVERED') THEN 'OK' ELSE status END,
-		        connection_1c = COALESCE(?, connection_1c)
-		  WHERE native_id = ?`, connection1C(candidate), sourceID); err != nil {
+		        connection_1c = COALESCE(?, connection_1c),
+		        connection_db = COALESCE(?, connection_db)
+		  WHERE native_id = ?`, connection1C(candidate), connectionDB(candidate), sourceID); err != nil {
 		return fmt.Errorf("отметить источник %s как видимый: %w", sourceID, err)
 	}
 	return nil

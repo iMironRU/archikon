@@ -19,6 +19,7 @@ import (
 	"github.com/archikon/archikon/internal/methods/mssql"
 	"github.com/archikon/archikon/internal/methods/pgdump"
 	"github.com/archikon/archikon/internal/methods/vss"
+	"github.com/archikon/archikon/internal/onec"
 	"github.com/archikon/archikon/internal/plugins/ftp"
 	"github.com/archikon/archikon/internal/plugins/local"
 	"github.com/archikon/archikon/internal/plugins/s3"
@@ -221,7 +222,22 @@ func newLocalStorage(endpoint json.RawMessage) (sdk.StoragePlugin, error) {
 // заданные оператором (method_settings: staging, сжатие, раскладка), плюс
 // observed-адрес СУБД от 1С (connection_db). Адрес и имя базы — только из
 // observed: это то, что сообщила 1С (инв. 10), и настройкой их не подменить.
+//
+// Локальный адрес СУБД разрешается в хост сервера 1С (v1.31, мастер §15):
+// `localhost` в реестре кластера означает не машину Архикона, а ту, где лежит
+// реестр, — сканер записывает её в registry_host. Подстановка делается здесь,
+// на единственном пути observed → стратегия, чтобы ею же пользовались проба,
+// копия, verify и restore.
 func MergeConnDB(observed, settings string) (string, error) {
+	merged, err := mergeConnDB(observed, settings)
+	if err != nil {
+		return "", err
+	}
+	resolved, _, err := resolveLocalDBHost(merged)
+	return resolved, err
+}
+
+func mergeConnDB(observed, settings string) (string, error) {
 	if strings.TrimSpace(settings) == "" {
 		return observed, nil
 	}
@@ -243,6 +259,55 @@ func MergeConnDB(observed, settings string) (string, error) {
 		return "", fmt.Errorf("собрать подключение к СУБД: %w", err)
 	}
 	return string(raw), nil
+}
+
+// resolveLocalDBHost подставляет хост сервера 1С вместо локального адреса
+// СУБД. Без registry_host подключение остаётся байт в байт прежним: молча
+// менять адрес, которого мы не понимаем, нельзя (инв. 10).
+func resolveLocalDBHost(cfg string) (string, bool, error) {
+	if strings.TrimSpace(cfg) == "" {
+		return cfg, false, nil
+	}
+	var merged map[string]json.RawMessage
+	if err := json.Unmarshal([]byte(cfg), &merged); err != nil {
+		return "", false, fmt.Errorf("разобрать подключение к СУБД: %w", err)
+	}
+	var server, registryHost string
+	if raw, ok := merged["server"]; ok {
+		if err := json.Unmarshal(raw, &server); err != nil {
+			return "", false, fmt.Errorf("разобрать адрес СУБД: %w", err)
+		}
+	}
+	if raw, ok := merged["registry_host"]; ok {
+		if err := json.Unmarshal(raw, &registryHost); err != nil {
+			return "", false, fmt.Errorf("разобрать хост реестра кластера: %w", err)
+		}
+	}
+	if registryHost == "" || server == "" || !isLocalDBServer(server) {
+		return cfg, false, nil
+	}
+	replaced, err := json.Marshal(onec.WithHost(server, registryHost))
+	if err != nil {
+		return "", false, err
+	}
+	merged["server"] = replaced
+	raw, err := json.Marshal(merged)
+	if err != nil {
+		return "", false, fmt.Errorf("собрать подключение к СУБД: %w", err)
+	}
+	return string(raw), true, nil
+}
+
+// isLocalDBServer — адрес СУБД означает «эта же машина» для того, кто его
+// записал. Формы разные: `host\instance,port` у MSSQL и `host port=5433` у
+// PostgreSQL — порт у второй части самого адреса, и SplitDBServer его не видит.
+func isLocalDBServer(server string) bool {
+	if strings.Contains(strings.ToLower(server), "port=") {
+		host, _ := onec.SplitPGServer(server)
+		return onec.IsLoopbackHost(host)
+	}
+	host, _, _ := onec.SplitDBServer(server)
+	return onec.IsLoopbackHost(host)
 }
 
 // Methods — подбор реализаций методов с настройками инстанса.
