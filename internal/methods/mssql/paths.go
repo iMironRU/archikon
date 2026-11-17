@@ -3,7 +3,6 @@ package mssql
 import (
 	"fmt"
 	"net/url"
-	"path/filepath"
 	"strings"
 	"time"
 
@@ -77,13 +76,43 @@ func joinSQLPath(dir, name string) string {
 // SQL Server. Если файл лежит вне staging-каталога, отдаём как есть: сервер
 // либо увидит его сам (общий хост), либо честно откажет — молча подставлять
 // чужой путь хуже.
+//
+// Пути приходят от SQL Server — они Windows-ные (диск или UNC), на какой бы ОС
+// ни работал Архикон. Поэтому сравниваем их сами, а не через filepath: на Linux
+// и macOS разделитель другой, и filepath.Rel вернул бы не то (живой тест на
+// darwin это и ловил).
 func sqlSideOf(st Staging, localPath string) string {
 	if st.LocalPath == "" || st.SQLServerPath == "" {
 		return localPath
 	}
-	rel, err := filepath.Rel(st.LocalPath, localPath)
-	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+	rel, ok := relUnder(st.LocalPath, localPath)
+	if !ok {
 		return localPath
 	}
-	return joinSQLPath(st.SQLServerPath, filepath.ToSlash(rel))
+	if rel == "" {
+		return st.SQLServerPath
+	}
+	return joinSQLPath(st.SQLServerPath, rel)
+}
+
+// relUnder — хвост target относительно каталога base, в слэшах.
+//
+// base и target — Windows-пути (`D:\stage`, `\\SRV\stage\a.bak`); регистр не
+// различаем (Windows его тоже не различает), разделители приводим к одному.
+func relUnder(base, target string) (string, bool) {
+	b := strings.TrimRight(strings.ReplaceAll(strings.TrimSpace(base), `\`, "/"), "/")
+	t := strings.TrimRight(strings.ReplaceAll(strings.TrimSpace(target), `\`, "/"), "/")
+	if b == "" || t == "" {
+		return "", false
+	}
+	if len(t) == len(b) {
+		if strings.EqualFold(t, b) {
+			return "", true
+		}
+		return "", false
+	}
+	if len(t) > len(b) && strings.EqualFold(t[:len(b)], b) && t[len(b)] == '/' {
+		return t[len(b)+1:], true
+	}
+	return "", false
 }

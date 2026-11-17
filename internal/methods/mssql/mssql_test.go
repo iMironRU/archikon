@@ -205,6 +205,26 @@ func TestSQLSideOfTranslatesStagingPath(t *testing.T) {
 	}
 }
 
+// Перевод путей не зависит от ОС, на которой работает Архикон: пути-то
+// Windows-ные. Раньше здесь был filepath.Rel, и на darwin/linux тест падал.
+func TestSQLSideOfPortable(t *testing.T) {
+	st := Staging{SQLServerPath: `D:\backup`, LocalPath: `\\SRV-SQL\Backup`}
+	cases := []struct{ local, want string }{
+		// Регистр Windows не различает — и мы тоже.
+		{`\\srv-sql\backup\a.bak`, `D:\backup\a.bak`},
+		{`\\SRV-SQL\Backup`, `D:\backup`},
+		// Похожий, но чужой каталог: префикс не должен «съесть» соседа.
+		{`\\SRV-SQL\Backup2\a.bak`, `\\SRV-SQL\Backup2\a.bak`},
+		// Путь вне staging отдаём как есть.
+		{`D:\stage\a.bak`, `D:\stage\a.bak`},
+	}
+	for _, c := range cases {
+		if got := sqlSideOf(st, c.local); got != c.want {
+			t.Fatalf("sqlSideOf(%q) = %q, ожидалось %q", c.local, got, c.want)
+		}
+	}
+}
+
 func TestJoinSQLPathKeepsWindowsSeparators(t *testing.T) {
 	if got := joinSQLPath(`D:\backup\`, "a.bak"); got != `D:\backup\a.bak` {
 		t.Fatalf("склейка windows-пути = %q", got)
