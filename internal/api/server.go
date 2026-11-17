@@ -16,6 +16,7 @@ import (
 	"github.com/archikon/archikon/internal/core"
 	"github.com/archikon/archikon/internal/crypto"
 	"github.com/archikon/archikon/internal/runtime"
+	"github.com/archikon/archikon/internal/updates"
 )
 
 // Роли локального RBAC (§12.4). Кросс-инстансной авторизации нет.
@@ -44,6 +45,9 @@ type Server struct {
 
 	// Scanner — сканер баз: настройка и последний проход (v1.13).
 	Scanner Scanner
+
+	// Updates — канал обновлений (v1.35): только сведения, без скачивания.
+	Updates *updates.Checker
 
 	// Version — версия сборки (v1.17): /state и /me, установщику и интерфейсу.
 	Version string
@@ -131,6 +135,9 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/v1/settings/selfbackup/run", s.handleSelfBackupRun)
 	mux.HandleFunc("GET /api/v1/settings/scan", s.handleScanStatus)
 	mux.HandleFunc("PUT /api/v1/settings/scan", s.handleScanSettings)
+	mux.HandleFunc("GET /api/v1/updates", s.handleUpdates)
+	mux.HandleFunc("POST /api/v1/updates/check", s.handleUpdatesCheck)
+	mux.HandleFunc("PUT /api/v1/settings/updates", s.handleUpdatesSettings)
 	mux.HandleFunc("GET /api/v1/settings/db-aliases", s.handleDBAliases)
 	mux.HandleFunc("PUT /api/v1/settings/db-aliases", s.handleDBAliasesUpdate)
 	mux.HandleFunc("POST /api/v1/settings/scan/run", s.handleScanRun)

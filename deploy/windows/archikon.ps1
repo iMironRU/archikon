@@ -331,7 +331,7 @@ function Test-LocalAccount([string]$name) {
 }
 
 # New-RandomPassword: без кавычек, пробелов и обратных слэшей — такой пароль
-# безопасно передать службе и сохранить в Vault.
+# безопасно передать службе и записать в файл.
 function New-RandomPassword {
   $alphabet = "abcdefghijkmnopqrstuvwxyzABCDEFGHJKLMNPQRSTUVWXYZ23456789-_."
   $bytes = New-Object byte[] 24
@@ -426,7 +426,7 @@ function Resolve-ServiceIdentity {
     if (-not $password) {
       $password = New-RandomPassword
       Warn "Пароль учётки сгенерирован: $password"
-      Warn "Сохраните его в Vault. В рабочей группе такую же учётку с ТЕМ ЖЕ паролем надо завести на хосте СУБД."
+      Warn "Запишите этот пароль: он больше не покажется. В рабочей группе такую же учётку с ТЕМ ЖЕ паролем надо завести на хосте СУБД."
     }
     New-ServiceAccount $name $password
   } elseif ($name -notmatch "\\" -and -not (Test-LocalAccount $name)) {

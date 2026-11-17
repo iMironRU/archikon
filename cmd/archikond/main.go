@@ -13,6 +13,7 @@ package main
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
@@ -22,6 +23,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"strings"
 	"sync"
 	"syscall"
 	"time"
@@ -35,8 +37,10 @@ import (
 	"github.com/archikon/archikon/internal/api"
 	"github.com/archikon/archikon/internal/core"
 	"github.com/archikon/archikon/internal/crypto"
+	"github.com/archikon/archikon/internal/intent"
 	"github.com/archikon/archikon/internal/runtime"
 	"github.com/archikon/archikon/internal/store"
+	"github.com/archikon/archikon/internal/updates"
 	"github.com/archikon/archikon/internal/webui"
 	"github.com/archikon/archikon/pkg/sdk"
 )
@@ -284,6 +288,19 @@ func run(ctx context.Context, cfg config) error {
 		defer close(readyDone)
 		readinessLoop(selfCtx, &core.ReadinessMonitor{DB: db, Methods: methods.For, Connections: connections}, cfg.checkEvery)
 	}()
+	// Канал обновлений (v1.35): только сведения, без скачивания. Адрес —
+	// настройка инстанса, иначе окружение, иначе адрес по умолчанию; у
+	// закрытых контуров пусто — проверка выключена.
+	updatesChecker := updates.NewChecker(updates.Config{
+		URL:     updatesURL(ctx, db),
+		Current: version,
+	})
+	updatesDone := make(chan struct{})
+	go func() {
+		defer close(updatesDone)
+		updatesLoop(selfCtx, updatesChecker, updatesEvery)
+	}()
+
 	// Доставка уведомлений — своей горутиной (v1.26): алерт не ждёт, пока
 	// главный цикл закончит ночные копии; сбой канала бэкап не задевает.
 	notifyDone := make(chan struct{})
@@ -297,6 +314,7 @@ func run(ctx context.Context, cfg config) error {
 		<-spaceDone
 		<-readyDone
 		<-notifyDone
+		<-updatesDone
 	}()
 
 	scanner := newScanRunner(db)
@@ -304,7 +322,7 @@ func run(ctx context.Context, cfg config) error {
 		log.Printf("archikon: скан включён (%s), период %s, поставщиков %d", p.source, p.every, len(p.providers))
 	}
 
-	server, err := startAPI(ctx, db, keyring, registry, methods, connections, jobs, selfBackup, progress, scanner, stagingDir, restoredPath, listen)
+	server, err := startAPI(ctx, db, keyring, registry, methods, connections, jobs, selfBackup, updatesChecker, progress, scanner, stagingDir, restoredPath, listen)
 	if err != nil {
 		return err
 	}
@@ -485,7 +503,7 @@ func verifyPass(ctx context.Context, verifier *core.Verifier, after time.Duratio
 func startAPI(
 	ctx context.Context, db *sql.DB, keyring *crypto.Keyring, registry *runtime.Registry, methods runtime.Methods,
 	connections core.ConnectionResolver, jobs api.Jobs, selfBackup api.SelfBackup,
-	progress *core.Progress, scanner api.Scanner,
+	updatesChecker *updates.Checker, progress *core.Progress, scanner api.Scanner,
 	stagingDir, restoredPath, listen string,
 ) (*http.Server, error) {
 	instance, err := api.NewInstance(ctx, db)
@@ -509,6 +527,7 @@ func startAPI(
 		Connections: connections,
 		Jobs:        jobs,
 		SelfBackup:  selfBackup,
+		Updates:     updatesChecker,
 		Progress:    progress,
 		Scanner:     scanner,
 		StagingDir:  stagingDir,
@@ -634,5 +653,63 @@ func connectionResolver(db *sql.DB, keyring *crypto.Keyring) core.ConnectionReso
 			ConnDB: merged,
 			Creds:  creds,
 		}, nil
+	}
+}
+
+// updatesEvery — как часто спрашивать канал обновлений. Раз в сутки: чаще
+// незачем, реже — оператор узнаёт о выпуске с опозданием.
+const updatesEvery = 24 * time.Hour
+
+// updatesURL — адрес канала обновлений: настройка инстанса → окружение →
+// адрес по умолчанию. Пусто — проверка выключена (закрытый контур).
+func updatesURL(ctx context.Context, db *sql.DB) string {
+	var raw sql.NullString
+	err := db.QueryRowContext(ctx,
+		`SELECT value FROM R_InstanceSettings WHERE key = ?`, intent.SettingUpdates).Scan(&raw)
+	if err == nil && raw.Valid && strings.TrimSpace(raw.String) != "" {
+		var cfg struct {
+			URL string `json:"url"`
+		}
+		if json.Unmarshal([]byte(raw.String), &cfg) == nil && strings.TrimSpace(cfg.URL) != "" {
+			return strings.TrimSpace(cfg.URL)
+		}
+		// Настройка есть, но пустая — это осознанное «не проверять».
+		if raw.Valid {
+			return ""
+		}
+	}
+	if env := strings.TrimSpace(os.Getenv("ARCHIKON_UPDATE_URL")); env != "" {
+		return env
+	}
+	return updates.DefaultFeed
+}
+
+// updatesLoop — фоновая проверка канала: первый раз через минуту после старта
+// (не мешать разбору состояния), дальше раз в сутки.
+func updatesLoop(ctx context.Context, checker *updates.Checker, every time.Duration) {
+	if checker.State().Mode == updates.ModeOff {
+		return
+	}
+	first := time.NewTimer(time.Minute)
+	defer first.Stop()
+	select {
+	case <-ctx.Done():
+		return
+	case <-first.C:
+	}
+	for {
+		st := checker.Check(ctx)
+		if st.Error != "" {
+			log.Printf("archikon: канал обновлений: %s", st.Error)
+		} else if st.Available && st.Latest != nil {
+			log.Printf("archikon: доступна версия %s (установлена %s)", st.Latest.Version, st.Current)
+		}
+		t := time.NewTimer(every)
+		select {
+		case <-ctx.Done():
+			t.Stop()
+			return
+		case <-t.C:
+		}
 	}
 }
