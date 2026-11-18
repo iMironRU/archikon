@@ -477,6 +477,14 @@ function fmtBytes(n) {
   const v = n / 1024 ** i;
   return `${v.toLocaleString("ru-RU", { maximumFractionDigits: i && v < 100 ? 1 : 0 })} ${u[i]}`;
 }
+// fmtSpeed — «1,3 МБ/с»: скорость фазы; видно, насколько забит канал (v1.x).
+function fmtSpeed(bps) {
+  if (!bps) return "";
+  const u = ["Б/с", "КБ/с", "МБ/с", "ГБ/с"];
+  const i = Math.min(u.length - 1, Math.floor(Math.log(bps) / Math.log(1024)));
+  const v = bps / 1024 ** i;
+  return `${v.toLocaleString("ru-RU", { maximumFractionDigits: i && v < 100 ? 1 : 0 })} ${u[i]}`;
+}
 const shortKey = (k) => (k || "").split("/").pop();
 
 // Время — в поясе браузера оператора: ночью ему важно «во сколько по-моему».
@@ -550,6 +558,7 @@ function progressText(pr) {
   const parts = [PHASES[pr.phase] || pr.phase];
   if (pr.percent != null) parts.push(`${pr.percent}%`);
   else if (pr.done_bytes) parts.push(fmtBytes(pr.done_bytes));
+  if (pr.speed_bps) parts.push(fmtSpeed(pr.speed_bps));
   if (pr.eta_seconds >= 1) parts.push(`~${fmtDuration(pr.eta_seconds * 1000)}`);
   return parts.join(" · ");
 }

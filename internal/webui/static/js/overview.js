@@ -261,6 +261,7 @@ function tasksPanel(tasks, sources, restores = []) {
       pr?.eta_seconds >= 1 ? `~${fmtDuration(pr.eta_seconds * 1000)}` : ""].filter(Boolean).join(" · ");
     const sub = [PHASES[pr?.phase] || "запускается",
       pr?.total_bytes ? `${fmtBytes(pr.done_bytes)} из ${fmtBytes(pr.total_bytes)}` : pr?.done_bytes ? fmtBytes(pr.done_bytes) : "",
+      pr?.speed_bps ? fmtSpeed(pr.speed_bps) : "",
       t.started_by === "operator" ? "по требованию" : ""].filter(Boolean).join(" · ");
     rows.push(el("a", { className: "item task running", href: routeHash("base", t.source_id) },
       el("div", { className: "task-line" }, dot("warn"), el("span", { className: "task-name" }, t.source_name || nameOf(t.source_id)),

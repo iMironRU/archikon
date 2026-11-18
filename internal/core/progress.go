@@ -175,6 +175,19 @@ func (s ProgressSnapshot) Percent() (int, bool) {
 	return int(min(s.Done*100/s.Total, 99)), true
 }
 
+// Speed — средняя скорость текущей фазы (байт/с) с её начала. Нужна, чтобы
+// оператор видел, насколько забит канал при загрузке копии в назначение.
+func (s ProgressSnapshot) Speed(now time.Time) (int64, bool) {
+	if s.Done <= 0 || s.PhaseStartedAt.IsZero() {
+		return 0, false
+	}
+	elapsed := now.Sub(s.PhaseStartedAt)
+	if elapsed <= 0 {
+		return 0, false
+	}
+	return int64(float64(s.Done) / elapsed.Seconds()), true
+}
+
 // ETA — сколько примерно осталось в текущей фазе: прошедшее время фазы,
 // растянутое на несделанную часть. Нет оценки объёма или сделано меньше
 // процента — оценки нет: в начале фазы через поток идут единицы байт

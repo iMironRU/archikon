@@ -178,7 +178,7 @@ function restoreRunning(r, point, where) {
   const at = phase === "apply" || phase === "restore" ? 1 : 0;
   const sub = [
     pr?.total_bytes ? `${fmtBytes(pr.done_bytes)} из ${fmtBytes(pr.total_bytes)}` : pr?.done_bytes ? fmtBytes(pr.done_bytes) : "",
-    "скорость без ограничения",
+    pr?.speed_bps ? fmtSpeed(pr.speed_bps) : "скорость без ограничения",
     pr?.eta_seconds >= 1 ? `осталось около ${fmtDuration(pr.eta_seconds * 1000)}` : "",
   ].filter(Boolean).join(" · ");
 

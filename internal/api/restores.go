@@ -20,6 +20,8 @@ type progressView struct {
 	Percent *int `json:"percent,omitempty"`
 	// ETASeconds — сколько примерно осталось в текущей фазе.
 	ETASeconds *int `json:"eta_seconds,omitempty"`
+	// SpeedBps — средняя скорость фазы, байт/с: видно, насколько забит канал.
+	SpeedBps *int64 `json:"speed_bps,omitempty"`
 }
 
 // progressOf — ход задачи копии или восстановления, если она идёт.
@@ -35,6 +37,9 @@ func (s *Server) progressOf(id string) *progressView {
 	if eta, ok := snap.ETA(time.Now()); ok {
 		secs := int(eta.Round(time.Second) / time.Second)
 		view.ETASeconds = &secs
+	}
+	if speed, ok := snap.Speed(time.Now()); ok {
+		view.SpeedBps = &speed
 	}
 	return view
 }
