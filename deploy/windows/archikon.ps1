@@ -425,7 +425,14 @@ function Resolve-ServiceIdentity {
   $name = $ServiceAccount.Trim()
   $password = $ServicePassword
   if ($CreateAccount) {
-    if (-not $password) {
+    if (Test-LocalAccount $name) {
+      # Учётка уже есть — у неё свой пароль, генерацию не делаем (она дала бы
+      # службе чужой пароль, см. 18.11.2026). Требуем явный.
+      if (-not $password) {
+        Fail "Локальная учётка $name уже существует. Укажите её пароль: -ServicePassword <пароль> (или -LocalSystem, если сетевые базы не нужны)."
+      }
+      Warn "Учётка $name уже есть — пароль не меняю, служба пойдёт под заданным"
+    } elseif (-not $password) {
       $password = New-RandomPassword
       Warn "Пароль учётки сгенерирован: $password"
       Warn "Запишите этот пароль: он больше не покажется. В рабочей группе такую же учётку с ТЕМ ЖЕ паролем надо завести на хосте СУБД."
