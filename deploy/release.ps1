@@ -107,6 +107,104 @@ $manifest | ConvertTo-Json -Depth 5 | Set-Content -Path $manifestPath -Encoding 
 Write-Host "+ $manifestPath"
 Write-Host "  канал: $($ChannelBase.TrimEnd('/'))/latest.json"
 
+# index.html — страница загрузки (#21). Собирается из того же манифеста, поэтому
+# версия, дата, суммы и заметки не расходятся с тем, что увидит служба.
+$assetsRows = ($manifest.assets | ForEach-Object {
+  $sizeMb = [math]::Round($_.size / 1MB, 1)
+  "<tr><td><a href=`"$($_.url)`">$($_.name)</a></td><td class=`"num`">$sizeMb МБ</td><td class=`"sha`">$($_.sha256)</td></tr>"
+}) -join "`n"
+$notesHtml = ($manifest.notes -split "`n" | ForEach-Object { "<p>$_</p>" }) -join "`n"
+$published = [datetime]::Parse($manifest.published).ToLocalTime().ToString("d MMMM yyyy, HH:mm")
+$setupAsset = $manifest.assets | Where-Object { $_.name -like "*.exe" } | Select-Object -First 1
+$zipAsset   = $manifest.assets | Where-Object { $_.name -like "*.zip" } | Select-Object -First 1
+$mainButton = if ($setupAsset) {
+  "<a class=`"btn primary`" href=`"$($setupAsset.url)`">Скачать установщик<small>ArchikonSetup $Version · $([math]::Round($setupAsset.size/1MB,0)) МБ</small></a>"
+} else {
+  "<a class=`"btn primary`" href=`"$($zipAsset.url)`">Скачать архив<small>archikon-windows-amd64.zip</small></a>"
+}
+$zipButton = if ($setupAsset -and $zipAsset) {
+  "<a class=`"btn`" href=`"$($zipAsset.url)`">Архив для тихой установки<small>install.cmd, archikon.ps1, update.cmd</small></a>"
+} else { "" }
+
+$html = @"
+<!DOCTYPE html>
+<html lang="ru"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Архикон $Version — загрузка</title>
+<style>
+:root{--fg:#12161c;--muted:#5b6675;--line:#e3e7ee;--bg:#fff;--card:#f7f9fc;--accent:#0b6b3a}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--fg);font:16px/1.6 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif}
+main{max-width:52rem;margin:0 auto;padding:3rem 1.25rem 4rem}
+h1{font-size:2rem;margin:0 0 .25rem}
+h2{font-size:1.1rem;margin:2.5rem 0 .75rem;text-transform:uppercase;letter-spacing:.04em;color:var(--muted)}
+p{margin:.4rem 0}
+.ver{display:inline-block;background:var(--card);border:1px solid var(--line);border-radius:999px;padding:.15rem .7rem;font-size:.9rem;color:var(--muted)}
+.lead{color:var(--muted);margin-top:.75rem}
+.dl{display:flex;gap:.75rem;flex-wrap:wrap;margin:2rem 0 1rem}
+.btn{display:block;flex:1 1 16rem;padding:.9rem 1.1rem;border:1px solid var(--line);border-radius:.7rem;text-decoration:none;color:inherit;background:var(--card)}
+.btn.primary{background:var(--accent);color:#fff;border-color:var(--accent)}
+.btn small{display:block;font-size:.8rem;opacity:.8;margin-top:.15rem}
+table{width:100%;border-collapse:collapse;font-size:.9rem}
+th,td{text-align:left;padding:.5rem .4rem;border-bottom:1px solid var(--line);vertical-align:top}
+th{color:var(--muted);font-weight:600}
+td.num{white-space:nowrap}
+td.sha{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:.78rem;word-break:break-all;color:var(--muted)}
+ol{padding-left:1.3rem}
+li{margin:.35rem 0}
+.note{background:var(--card);border:1px solid var(--line);border-left:3px solid var(--accent);border-radius:.5rem;padding:.8rem 1rem;margin:1rem 0}
+footer{margin-top:3rem;color:var(--muted);font-size:.85rem}
+a{color:var(--accent)}
+@media (prefers-color-scheme:dark){
+  :root{--fg:#e9edf3;--muted:#98a3b3;--line:#2a3240;--bg:#12161c;--card:#1a2130;--accent:#3fb27f}
+  .btn.primary{color:#0b1a12}
+}
+</style></head><body><main>
+<h1>Архикон</h1>
+<div><span class="ver">версия $Version</span> <span class="ver">$published</span></div>
+<p class="lead">Резервное копирование баз 1С: само находит базы, снимает полные копии, проверяет их и восстанавливает.
+Ставится у заказчика без внешних сервисов — нужны только Windows и права администратора.</p>
+
+<div class="dl">$mainButton$zipButton</div>
+<p style="font-size:.85rem;color:var(--muted)">Контрольные суммы ниже: сверьте их после скачивания (<code>certutil -hashfile &lt;файл&gt; SHA256</code>).</p>
+
+<h2>Что в этом выпуске</h2>
+$notesHtml
+
+<h2>Файлы</h2>
+<table><thead><tr><th>Файл</th><th>Размер</th><th>SHA256</th></tr></thead><tbody>
+$assetsRows
+</tbody></table>
+
+<h2>Что нужно на машине</h2>
+<ul>
+<li>Windows Server 2016 или новее, либо Windows 10/11.</li>
+<li>Права администратора: установка службы, VSS для файловых баз, доступ к папкам состояния.</li>
+<li>Учётная запись для службы. Мастер спросит, как установщик сервера 1С: создать локальную,
+указать существующую или работать от системы.</li>
+<li>Место под копии: бакет S3, сетевая папка или диск — по выбору на шаге «куда складывать».</li>
+</ul>
+
+<h2>Три шага после установки</h2>
+<ol>
+<li>Открыть <code>http://127.0.0.1:8787</code> и задать фразу шифрования — без неё копии не расшифровать,
+поэтому запишите её отдельно от машины.</li>
+<li>Сказать, где искать базы: локальные каталоги, шары кластера 1С или RAS.</li>
+<li>Принять базы под защиту одной пачкой и назначить расписание.</li>
+</ol>
+
+<div class="note"><b>Обновление.</b> Служба раз в сутки читает манифест канала и сообщает о новом выпуске.
+Скачивает и ставит человек — тихо подменённый exe антивирус справедливо считает подозрительным.
+В закрытом контуре интернета нет: положите архив рядом и запустите
+<code>update.cmd -ZipPath D:\archikon-windows-amd64.zip</code>.</div>
+
+<footer>Манифест канала: <a href="latest.json">latest.json</a> · суммы: <a href="SHA256SUMS">SHA256SUMS</a></footer>
+</main></body></html>
+"@
+$pagePath = Join-Path $dist "index.html"
+Set-Content -Path $pagePath -Value $html -Encoding UTF8
+Write-Host "+ $pagePath"
+
 if (-not $Publish) { return }
 
 $tag = "v$Version"
