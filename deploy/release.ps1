@@ -17,8 +17,11 @@ param(
   [switch]$Publish,
   # Описание релиза (Markdown, без BOM); не задано — список коммитов с прошлого тега.
   [string]$Notes,
-  # Базовый адрес канала обновлений: из него собираются ссылки в latest.json.
-  [string]$ChannelBase = "https://dl.ubitek.ru/archikon"
+  # Базовый адрес канала — только для справки в выводе: ссылки в манифесте относительные.
+  [string]$ChannelBase = "https://dl.ubitek.ru/archikon",
+  # Готовый установщик (ArchikonSetup_<версия>.exe): кладём в канал рядом с архивом,
+  # чтобы новый заказчик скачивал мастер, а не zip. Собирается в CI (windows-2022).
+  [string]$SetupExe = ""
 )
 
 $ErrorActionPreference = "Stop"
@@ -78,12 +81,27 @@ $manifest = [ordered]@{
   assets    = @(
     [ordered]@{
       name   = "archikon-windows-amd64.zip"
-      url    = "$($ChannelBase.TrimEnd('/'))/archikon-windows-amd64.zip"
+      url    = "archikon-windows-amd64.zip"
       sha256 = $hash
       size   = (Get-Item $zip).Length
     }
   )
 }
+if ($SetupExe) {
+  if (-not (Test-Path $SetupExe)) { throw "Установщик не найден: $SetupExe" }
+  $setupName = Split-Path $SetupExe -Leaf
+  Copy-Item $SetupExe (Join-Path $dist $setupName) -Force
+  $setupHash = (Get-FileHash (Join-Path $dist $setupName) -Algorithm SHA256).Hash.ToLower()
+  $manifest.assets += [ordered]@{
+    name   = $setupName
+    url    = $setupName
+    sha256 = $setupHash
+    size   = (Get-Item (Join-Path $dist $setupName)).Length
+  }
+  Add-Content -Path (Join-Path $dist "SHA256SUMS") -Value "$setupHash  $setupName" -Encoding ASCII
+  Write-Host "+ $setupName"
+}
+
 $manifestPath = Join-Path $dist "latest.json"
 $manifest | ConvertTo-Json -Depth 5 | Set-Content -Path $manifestPath -Encoding UTF8
 Write-Host "+ $manifestPath"

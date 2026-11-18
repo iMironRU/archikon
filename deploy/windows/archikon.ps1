@@ -7,7 +7,7 @@
              (доступ только SYSTEM и администраторам), автозапуск и перезапуск при сбое.
              Фраза шифрования и первый токен оператора задаются в браузере при первом
              открытии — установщик их не спрашивает и нигде не хранит.
-  update     обновить до свежего релиза с GitHub (или из -ZipPath): копия exe и базы,
+  update     обновить с канала обновлений (или из -ZipPath): копия exe и базы,
              замена, запуск, проверка версии; не поднялось — откат exe и базы.
   uninstall  снять службу и программу; данные остаются, если не указан -RemoveData.
   status     что установлено и отвечает ли служба.
@@ -41,9 +41,8 @@ param(
   # Конкретная версия релиза (например 0.1.0); пусто — последняя.
   [string]$Version = "",
   # Токен GitHub с правом чтения репозитория (он приватный).
-  [string]$GitHubToken = "",
+  [string]$ChannelUrl = "https://dl.ubitek.ru/archikon/latest.json",
   # Запомнить токен GitHub для следующих обновлений (под DPAPI машины).
-  [switch]$SaveToken,
   # Переустановить ту же версию.
   [switch]$Force,
   # При удалении стереть и данные (ключи, состояние, журналы).
@@ -73,14 +72,12 @@ Set-StrictMode -Version 1
 
 $ServiceName = "Archikon"
 $DisplayName = "Архикон"
-$Repo = "iMironRU/archikon"
 $AssetName = "archikon-windows-amd64.zip"
 $InstallDir = Join-Path $env:ProgramFiles "Archikon"
 $StateRoot = Join-Path $env:ProgramData "Archikon"
 $DataDir = Join-Path $StateRoot "data"
 $BackupDir = Join-Path $StateRoot "backups"
 $ConfigFile = Join-Path $StateRoot "install.json"
-$TokenFile = Join-Path $StateRoot "github.token"
 $ExePath = Join-Path $InstallDir "archikond.exe"
 $ShortcutPath = Join-Path $env:ProgramData "Microsoft\Windows\Start Menu\Programs\Архикон.url"
 $PackageFiles = @("archikond.exe", "archikon.ps1", "install.cmd", "update.cmd", "uninstall.cmd", "README.txt")
@@ -181,103 +178,44 @@ function Show-LogTail {
   }
 }
 
-# ── Пакет: рядом со скриптом, из архива или с GitHub ─────────────────────────
+# ── Пакет: рядом со скриптом, из файла или с канала обновлений ───────────────
 
 function Enable-Tls12 {
   [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
 }
 
-function Protect-Text([string]$text) {
-  Add-Type -AssemblyName System.Security
-  $bytes = [Text.Encoding]::UTF8.GetBytes($text)
-  $enc = [Security.Cryptography.ProtectedData]::Protect($bytes, $null, [Security.Cryptography.DataProtectionScope]::LocalMachine)
-  return [Convert]::ToBase64String($enc)
-}
-
-function Unprotect-Text([string]$b64) {
-  Add-Type -AssemblyName System.Security
-  $bytes = [Security.Cryptography.ProtectedData]::Unprotect([Convert]::FromBase64String($b64), $null, [Security.Cryptography.DataProtectionScope]::LocalMachine)
-  return [Text.Encoding]::UTF8.GetString($bytes)
-}
-
-# Get-GitHubToken: параметр → переменные окружения → сохранённый → gh → вопрос.
-function Get-GitHubToken {
-  $token = $GitHubToken
-  foreach ($name in @("ARCHIKON_GITHUB_TOKEN", "GH_TOKEN", "GITHUB_TOKEN")) {
-    if (-not $token) { $token = [Environment]::GetEnvironmentVariable($name) }
-  }
-  if (-not $token -and (Test-Path $TokenFile)) {
-    try { $token = Unprotect-Text (Get-Content $TokenFile -Raw).Trim() } catch { Warn "Сохранённый токен GitHub не читается — спрошу заново" }
-  }
-  if (-not $token -and (Get-Command gh -ErrorAction SilentlyContinue)) {
-    $out = & gh auth token 2>$null
-    if ($LASTEXITCODE -eq 0 -and $out) { $token = ([string]$out).Trim() }
-  }
-  if (-not $token) {
-    if ($Yes) { Fail "Нужен токен GitHub: репозиторий $Repo приватный. Передайте -GitHubToken или задайте ARCHIKON_GITHUB_TOKEN." }
-    Say "Репозиторий $Repo приватный: нужен токен GitHub с правом чтения (Contents: Read-only)."
-    $secure = Read-Host "Токен GitHub" -AsSecureString
-    $token = [Runtime.InteropServices.Marshal]::PtrToStringBSTR([Runtime.InteropServices.Marshal]::SecureStringToBSTR($secure))
-  }
-  if (-not $token) { Fail "Токен GitHub не задан." }
-  if ($SaveToken) {
-    New-Item -ItemType Directory -Force -Path $StateRoot | Out-Null
-    Set-Content -Path $TokenFile -Value (Protect-Text $token) -Encoding ASCII
-    Ok "Токен GitHub запомнен (DPAPI машины, $TokenFile)"
-  }
-  return $token
-}
-
-function Invoke-GitHub([string]$url, [string]$token) {
-  $headers = @{ Authorization = "Bearer $token"; Accept = "application/vnd.github+json"; "User-Agent" = "archikon-installer"; "X-GitHub-Api-Version" = "2022-11-28" }
-  return Invoke-RestMethod -Uri $url -Headers $headers
-}
-
-# Save-Asset скачивает файл релиза. GitHub отвечает переадресацией на
-# хранилище с подписанной ссылкой: туда идём уже без токена — иначе отказ.
-function Save-Asset($asset, [string]$token, [string]$out) {
-  $req = [Net.HttpWebRequest]::Create($asset.url)
-  $req.AllowAutoRedirect = $false
-  $req.Accept = "application/octet-stream"
-  $req.UserAgent = "archikon-installer"
-  $req.Headers.Add("Authorization", "Bearer $token")
-  $resp = $req.GetResponse()
-  try {
-    $code = [int]$resp.StatusCode
-    $location = $resp.Headers["Location"]
-  } finally { $resp.Close() }
-  if ($code -ge 300 -and $code -lt 400 -and $location) {
-    (New-Object Net.WebClient).DownloadFile($location, $out)
-  } else {
-    Fail ("Не удалось скачать {0}: ответ {1}" -f $asset.name, $code)
-  }
-}
-
-# Get-ReleasePackage — архив релиза с GitHub, проверенный по SHA256SUMS.
-function Get-ReleasePackage([string]$tmp) {
+# Get-ChannelPackage — архив релиза с канала обновлений (docs/distribution.md §3).
+# Манифест latest.json несёт версию, ссылки и sha256 каждого файла: сумму берём
+# из манифеста, поэтому подменённый по дороге архив не установится. Наш GitHub
+# тут больше не нужен — у заказчика не будет ни токена, ни доступа к репозиторию.
+function Get-ChannelPackage([string]$tmp) {
+  if (-not $ChannelUrl) { Fail "Канал обновлений не задан: укажите -ChannelUrl, а в закрытом контуре обновитесь из файла (-ZipPath)." }
   Enable-Tls12
-  $token = Get-GitHubToken
-  $url = "https://api.github.com/repos/$Repo/releases/latest"
-  if ($Version) { $url = "https://api.github.com/repos/$Repo/releases/tags/v$($Version.TrimStart('v'))" }
-  Step "Ищу релиз на GitHub ($Repo)"
-  try { $rel = Invoke-GitHub $url $token } catch { Fail ("Релиз не найден или нет доступа: {0}" -f $_.Exception.Message) }
-  $zip = $rel.assets | Where-Object { $_.name -eq $AssetName } | Select-Object -First 1
-  $sums = $rel.assets | Where-Object { $_.name -eq "SHA256SUMS" } | Select-Object -First 1
-  if (-not $zip) { Fail "В релизе $($rel.tag_name) нет $AssetName" }
-  $zipPath = Join-Path $tmp $AssetName
-  Step "Скачиваю $($rel.tag_name)"
-  Save-Asset $zip $token $zipPath
-  if ($sums) {
-    $sumsPath = Join-Path $tmp "SHA256SUMS"
-    Save-Asset $sums $token $sumsPath
-    $line = Get-Content $sumsPath | Where-Object { $_ -match [regex]::Escape($AssetName) } | Select-Object -First 1
-    $want = ($line -split "\s+")[0].ToLower()
-    $got = (Get-FileHash $zipPath -Algorithm SHA256).Hash.ToLower()
-    if ($want -ne $got) { Fail "Контрольная сумма архива не совпала — архив повреждён или подменён." }
-    Ok "Архив проверен (SHA256)"
-  } else {
-    Warn "В релизе нет SHA256SUMS — архив не проверен"
+  Step "Читаю канал обновлений"
+  try {
+    $manifest = Invoke-RestMethod -Uri $ChannelUrl -ErrorAction Stop
+  } catch {
+    Fail ("Канал недоступен ({0}). Обновление из файла: update.cmd -ZipPath <архив>" -f $_.Exception.Message)
   }
+  if (-not $manifest.version) { Fail "Манифест канала без версии — такую поставку не принимаю." }
+  if ($Version -and ($manifest.version -ne $Version)) { Fail "В канале версия $($manifest.version), запрошена $Version" }
+  $asset = $manifest.assets | Where-Object { $_.name -eq $AssetName } | Select-Object -First 1
+  if (-not $asset) { Fail "В выпуске $($manifest.version) нет $AssetName" }
+  if (-not $asset.sha256) { Fail "В манифесте нет sha256 для $AssetName — такую поставку не принимаю." }
+  # Ссылки в манифесте относительные: зеркало канала копируется одним каталогом
+  # и работает без правки манифеста, а закрытый контур может раздать его у себя.
+  $assetUrl = $asset.url
+  if (-not [Uri]::IsWellFormedUriString($assetUrl, [UriKind]::Absolute)) {
+    if (-not [Uri]::IsWellFormedUriString($ChannelUrl, [UriKind]::Absolute)) { Fail "Ссылка в манифесте относительная, а адрес канала — нет." }
+    $assetUrl = ([Uri]::new([Uri]::new($ChannelUrl), $assetUrl)).AbsoluteUri
+  }
+  $zipPath = Join-Path $tmp $AssetName
+  Step "Скачиваю $($manifest.version)"
+  try { (New-Object Net.WebClient).DownloadFile($assetUrl, $zipPath) } catch { Fail ("Не удалось скачать {0}: {1}" -f $assetUrl, $_.Exception.Message) }
+  $want = $asset.sha256.ToLower()
+  $got = (Get-FileHash $zipPath -Algorithm SHA256).Hash.ToLower()
+  if ($want -ne $got) { Fail "Контрольная сумма архива не совпала — архив повреждён или подменён." }
+  Ok "Архив проверен (SHA256 из манифеста канала)"
   return $zipPath
 }
 
@@ -289,7 +227,7 @@ function Get-Package([bool]$preferLocal) {
   if (-not $zip -and $preferLocal -and (Test-Path (Join-Path $PSScriptRoot "archikond.exe"))) {
     return $PSScriptRoot
   }
-  if (-not $zip) { $zip = Get-ReleasePackage $tmp }
+  if (-not $zip) { $zip = Get-ChannelPackage $tmp }
   if (-not (Test-Path $zip)) { Fail "Архив не найден: $zip" }
   $dir = Join-Path $tmp "package"
   Expand-Archive -Path $zip -DestinationPath $dir -Force
@@ -722,7 +660,7 @@ function Show-Status {
 function Save-Release {
   $tmp = Join-Path $env:TEMP ("archikon-" + [guid]::NewGuid().ToString("N"))
   New-Item -ItemType Directory -Path $tmp | Out-Null
-  $zip = Get-ReleasePackage $tmp
+  $zip = Get-ChannelPackage $tmp
   $out = Join-Path (Get-Location) $AssetName
   Copy-Item $zip $out -Force
   Ok "Скачано: $out"
