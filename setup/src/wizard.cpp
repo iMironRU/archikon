@@ -24,6 +24,12 @@
 #define IDC_SUMMARY        209
 #define IDC_OUTPUT         210
 #define IDC_FINISH         211
+#define IDD_PAGE_MAINTAIN  106
+#define IDC_MAINT_MODIFY   212
+#define IDC_MAINT_REPAIR   213
+#define IDC_MAINT_REMOVE   214
+#define IDC_MAINT_CLOSE    215
+#define IDC_MAINT_TEXT     216
 
 namespace setup {
 
@@ -31,6 +37,7 @@ namespace {
 
 WizardOptions* g = nullptr;
 bool g_success = false;
+std::wstring g_maintVer;  // версия для диалога обслуживания
 
 void setText(HWND d, int id, const std::wstring& s) { SetDlgItemTextW(d, id, s.c_str()); }
 
@@ -161,6 +168,30 @@ INT_PTR CALLBACK finishProc(HWND d, UINT m, WPARAM, LPARAM l) {
 }
 
 }  // namespace
+
+// --- диалог обслуживания ---
+INT_PTR CALLBACK maintainProc(HWND d, UINT m, WPARAM w, LPARAM) {
+    if (m == WM_INITDIALOG) {
+        std::wstring t = L"Архикон уже установлен (версия " + g_maintVer +
+                         L").\r\nВыберите действие.";
+        SetDlgItemTextW(d, IDC_MAINT_TEXT, t.c_str());
+    } else if (m == WM_COMMAND) {
+        switch (LOWORD(w)) {
+        case IDC_MAINT_MODIFY: EndDialog(d, 1); return TRUE;
+        case IDC_MAINT_REPAIR: EndDialog(d, 2); return TRUE;
+        case IDC_MAINT_REMOVE: EndDialog(d, 3); return TRUE;
+        case IDC_MAINT_CLOSE:  EndDialog(d, 0); return TRUE;
+        }
+    }
+    return 0;
+}
+
+int RunMaintenanceDialog(const std::wstring& dir, const std::wstring& ver) {
+    (void)dir;
+    g_maintVer = ver;
+    return (int)DialogBoxParamW(GetModuleHandleW(nullptr), MAKEINTRESOURCEW(IDD_PAGE_MAINTAIN),
+                                nullptr, maintainProc, 0);
+}
 
 int RunInstallWizard(WizardOptions& o) {
     g = &o;

@@ -129,9 +129,13 @@ bool writeUninstallEntry(const std::wstring& dir, std::wstring& error) {
                    (DWORD)((uninstall.size() + 1) * sizeof(wchar_t)));
     RegSetValueExW(key, L"DisplayIcon", 0, REG_SZ, (const BYTE*)exe.c_str(),
                    (DWORD)((exe.size() + 1) * sizeof(wchar_t)));
-    DWORD one = 1;
-    RegSetValueExW(key, L"NoModify", 0, REG_DWORD, (const BYTE*)&one, sizeof(one));
-    RegSetValueExW(key, L"NoRepair", 0, REG_DWORD, (const BYTE*)&one, sizeof(one));
+    // «Изменить» и «Исправить» — из «Установленных приложений».
+    std::wstring modify = L"\"" + exe + L"\" /modify";
+    std::wstring repair = L"\"" + exe + L"\" /repair";
+    RegSetValueExW(key, L"ModifyPath", 0, REG_SZ, (const BYTE*)modify.c_str(),
+                   (DWORD)((modify.size() + 1) * sizeof(wchar_t)));
+    RegSetValueExW(key, L"RepairPath", 0, REG_SZ, (const BYTE*)repair.c_str(),
+                   (DWORD)((repair.size() + 1) * sizeof(wchar_t)));
     RegCloseKey(key);
     return true;
 }
@@ -201,6 +205,7 @@ bool performInstall(WizardOptions& o) {
     if (!o.scanDirs.empty()) args += L" -ScanDirs \"" + o.scanDirs + L"\"";
     if (!o.srvinfo) args += L" -NoSrvinfo";
     args += o.lan ? L" -Access lan" : L" -Access local";
+    if (o.reconfigure) args += L" -Reconfigure";
     args += L" -Yes";
     int code = runPs1(o.dir + L"\\archikon.ps1", args, o.output);
     if (code != 0) {

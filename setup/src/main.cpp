@@ -23,6 +23,9 @@ struct Args {
     bool uninstall = false;
     bool check = false;
     bool quiet = false;
+    bool repair = false;
+    bool modify = false;
+    bool maintain = false;
     std::wstring dir;
     bool bad = false;
 };
@@ -38,6 +41,9 @@ Args parseArgs() {
         if (s == L"/uninstall") a.uninstall = true;
         else if (s == L"/check") a.check = true;
         else if (s == L"/quiet") a.quiet = true;
+        else if (s == L"/repair") a.repair = true;
+        else if (s == L"/modify") a.modify = true;
+        else if (s == L"/maintain") a.maintain = true;
         else if (s == L"/dir" && i + 1 < argc) a.dir = argv[++i];
         else a.bad = true;
     }
@@ -87,6 +93,54 @@ int doCheck(const Args& a) {
     return found ? 0 : 1;
 }
 
+int doRepair(const Args& a) {
+    std::wstring dir, ver;
+    if (!findInstalled(dir, ver)) {
+        if (!a.quiet) MessageBoxW(nullptr, L"Архикон не установлен.", L"Архикон",
+                                  MB_OK | MB_ICONINFORMATION);
+        return 1;
+    }
+    // Восстановить файлы из своей полезной нагрузки, службу не пересоздаём
+    // (учётка остаётся как была).
+    std::wstring error;
+    if (!extractPayload(dir, error)) {
+        if (!a.quiet) MessageBoxW(nullptr, error.c_str(), L"Архикон", MB_OK | MB_ICONERROR);
+        return 1;
+    }
+    std::wstring out;
+    int code = runPs1(dir + L"\\archikon.ps1", L"repair -Yes", out);
+    if (code != 0) {
+        if (!a.quiet) MessageBoxW(nullptr, out.c_str(), L"Архикон", MB_OK | MB_ICONERROR);
+        return 1;
+    }
+    if (!a.quiet) MessageBoxW(nullptr, L"Файлы восстановлены, служба работает.", L"Архикон",
+                              MB_OK | MB_ICONINFORMATION);
+    return 0;
+}
+
+int doModify(const Args& a) {
+    std::wstring dir, ver;
+    if (!findInstalled(dir, ver)) return doInstall(a);  // не установлено — обычная установка
+    WizardOptions o;
+    o.dir = dir;
+    o.reconfigure = true;  // переустановить поверх (смена учётки/каталогов)
+    if (a.quiet) return performInstall(o) ? 0 : 1;
+    return RunInstallWizard(o);
+}
+
+int doMaintain(const Args& a) {
+    std::wstring dir, ver;
+    if (!findInstalled(dir, ver)) return doInstall(a);
+    if (a.quiet) return 0;
+    int choice = RunMaintenanceDialog(dir, ver);
+    switch (choice) {
+    case 1: { Args m = a; m.modify = true; return doModify(m); }
+    case 2: { Args r = a; r.repair = true; return doRepair(r); }
+    case 3: { Args u = a; u.uninstall = true; return doUninstall(u); }
+    }
+    return 0;
+}
+
 }  // namespace
 
 int WINAPI wWinMain(HINSTANCE, HINSTANCE, LPWSTR, int) {
@@ -94,5 +148,12 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, LPWSTR, int) {
     if (a.bad) return 2;
     if (a.uninstall) return doUninstall(a);
     if (a.check) return doCheck(a);
+    if (a.repair) return doRepair(a);
+    if (a.modify) return doModify(a);
+    if (a.maintain) return doMaintain(a);
+    if (a.quiet) return doInstall(a);
+    // Уже установлено — экран обслуживания, иначе мастер установки.
+    std::wstring dir, ver;
+    if (findInstalled(dir, ver)) return doMaintain(a);
     return doInstall(a);
 }

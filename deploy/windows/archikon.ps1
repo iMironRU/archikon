@@ -26,7 +26,7 @@
 [CmdletBinding()]
 param(
   [Parameter(Position = 0)]
-  [ValidateSet("install", "update", "uninstall", "status", "download", "account", "")]
+  [ValidateSet("install", "repair", "update", "uninstall", "status", "download", "account", "")]
   [string]$Action = "",
   # local — интерфейс только с этой машины; lan — из локальной сети (правило брандмауэра).
   [ValidateSet("local", "lan", "")]
@@ -60,6 +60,8 @@ param(
   [switch]$LocalSystem,
   # Не добавлять учётку в группу администраторов (команда account на хосте СУБД).
   [switch]$NoAdmin,
+  # Переустановить заново (сменить учётку/каталоги), а не обновить поверх.
+  [switch]$Reconfigure,
   # Не задавать вопросов: значения по умолчанию.
   [switch]$Yes,
   # Служебный: запущен повторно с правами администратора.
@@ -491,10 +493,15 @@ function Set-ServiceEnvironment([string[]]$vars) {
 }
 
 function Install-Archikon {
-  if (Get-ArchikonService) {
+  if (Get-ArchikonService -and -not $Reconfigure) {
     Warn "Архикон уже установлен — обновляю"
     Update-Archikon
     return
+  }
+  if ($Reconfigure -and (Get-ArchikonService)) {
+    Step "Смена настроек: останавливаю и снимаю прежнюю службу"
+    Stop-Service -Name $ServiceName -Force -ErrorAction SilentlyContinue
+    & sc.exe delete $ServiceName | Out-Null
   }
 
   $access = $Access
@@ -673,6 +680,21 @@ function Uninstall-Archikon {
   Ok "Данные удалены: $StateRoot"
 }
 
+function Repair-Archikon {
+  if (-not (Get-ArchikonService)) { Install-Archikon; return }
+  $pkg = Get-Package $true
+  $newVersion = Get-ExeVersion (Join-Path $pkg "archikond.exe")
+  Step "Восстанавливаю файлы Архикона $newVersion"
+  Copy-Package $pkg
+  $svc = Get-ArchikonService
+  if ($svc.Status -ne "Running") { Start-Service -Name $ServiceName }
+  $cfg = Read-Config
+  $port = $Port
+  if ($cfg -and $cfg.port) { $port = [int]$cfg.port }
+  if (-not (Wait-Api $port "" 60)) { Show-LogTail; Fail "Служба не ответила за минуту." }
+  Ok "Файлы восстановлены, служба работает ($newVersion)"
+}
+
 function Show-Status {
   $svc = Get-ArchikonService
   if (-not $svc) { Say "Архикон не установлен."; return }
@@ -709,6 +731,7 @@ try {
   Ensure-Admin
   switch ($Action) {
     "install" { Install-Archikon }
+    "repair" { Repair-Archikon }
     "update" { Update-Archikon }
     "uninstall" { Uninstall-Archikon }
     "status" { Show-Status }

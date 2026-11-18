@@ -16,10 +16,15 @@ struct WizardOptions {
     bool srvinfo = true;                    // сканировать реестр кластера 1С
     bool lan = false;                       // интерфейс из сети (bind 0.0.0.0)
     bool cancelled = false;                 // мастер прерван
+    bool reconfigure = false;               // переустановить поверх (сменить настройки)
     std::wstring output;                    // вывод установки
 };
 
 // Показывает мастера установки. Возвращает 0 — установлено, 1 — отменено или ошибка.
 int RunInstallWizard(WizardOptions& o);
+
+// Экран обслуживания (изменить/восстановить/удалить). Возвращает 0=закрыто,
+// 1=изменить, 2=восстановить, 3=удалить.
+int RunMaintenanceDialog(const std::wstring& dir, const std::wstring& ver);
 
 }  // namespace setup

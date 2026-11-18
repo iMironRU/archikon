@@ -23,6 +23,12 @@ ARCHIKON_PS1  RCDATA "@PAYLOAD_DIR@/archikon.ps1"
 #define IDC_SUMMARY        209
 #define IDC_OUTPUT         210
 #define IDC_FINISH         211
+#define IDD_PAGE_MAINTAIN  106
+#define IDC_MAINT_MODIFY   212
+#define IDC_MAINT_REPAIR   213
+#define IDC_MAINT_REMOVE   214
+#define IDC_MAINT_CLOSE    215
+#define IDC_MAINT_TEXT     216
 
 // Страница 1 — приветствие и каталог установки.
 IDD_PAGE_WELCOME DIALOGEX 0, 0, 317, 143
@@ -91,4 +97,17 @@ CAPTION "Архикон"
 FONT 8, "MS Shell Dlg", 400, 0, 0x1
 BEGIN
     LTEXT "", IDC_FINISH, 15, 15, 285, 60
+END
+
+// Диалог обслуживания (когда Архикон уже установлен): изменить/восстановить/удалить.
+IDD_PAGE_MAINTAIN DIALOGEX 0, 0, 317, 143
+STYLE DS_SETFONT | DS_FIXEDSYS | WS_POPUP | WS_CAPTION | WS_SYSMENU
+CAPTION "Архикон — обслуживание"
+FONT 8, "MS Shell Dlg", 400, 0, 0x1
+BEGIN
+    LTEXT "", IDC_MAINT_TEXT, 15, 12, 285, 40
+    PUSHBUTTON "Изменить настройки…", IDC_MAINT_MODIFY, 15, 58, 285, 14, WS_TABSTOP
+    PUSHBUTTON "Восстановить файлы", IDC_MAINT_REPAIR, 15, 76, 285, 14, WS_TABSTOP
+    PUSHBUTTON "Удалить (данные сохраняются)", IDC_MAINT_REMOVE, 15, 94, 285, 14, WS_TABSTOP
+    DEFPUSHBUTTON "Закрыть", IDC_MAINT_CLOSE, 15, 118, 285, 14
 END
