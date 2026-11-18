@@ -47,7 +47,7 @@ func TestSendPostsAlert(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	raw, _ := json.Marshal(map[string]string{"url": srv.URL + "/hook", "token_header": "X-Auth-Token"})
+	raw, _ := json.Marshal(map[string]string{"url": srv.URL + "/hook", "auth_header": "X-Auth-Token"})
 	p, err := New(raw)
 	if err != nil {
 		t.Fatal(err)
@@ -81,7 +81,7 @@ func TestSendErrorHidesToken(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	raw, _ := json.Marshal(map[string]string{"url": srv.URL, "token_header": "Authorization", "token_prefix": "Bearer"})
+	raw, _ := json.Marshal(map[string]string{"url": srv.URL, "auth_header": "Authorization", "auth_prefix": "Bearer"})
 	p, err := New(raw)
 	if err != nil {
 		t.Fatal(err)
@@ -106,7 +106,7 @@ func TestNewValidatesConfig(t *testing.T) {
 		{"не адрес", `{"url":"не-адрес"}`},
 		{"чужая схема", `{"url":"ftp://h/p"}`},
 		{"учётные данные в адресе", `{"url":"http://u:p@h/p"}`},
-		{"плохое имя заголовка", `{"url":"http://h/p","token_header":"Плохой Заголовок"}`},
+		{"плохое имя заголовка", `{"url":"http://h/p","auth_header":"Плохой Заголовок"}`},
 		{"отрицательный таймаут", `{"url":"http://h/p","timeout_s":-1}`},
 	}
 	for _, c := range cases {
@@ -122,6 +122,6 @@ func TestNewValidatesConfig(t *testing.T) {
 		t.Fatal(err)
 	}
 	if err := p.Send(context.Background(), msg(), []byte("лишний-секрет")); err == nil {
-		t.Fatal("секрет без token_header должен отвергаться")
+		t.Fatal("секрет без auth_header должен отвергаться")
 	}
 }

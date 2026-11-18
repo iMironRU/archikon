@@ -51,13 +51,17 @@ type Config struct {
 	URL string `json:"url"`
 	// TimeoutS — таймаут запроса в секундах; 0 — 15, максимум 60.
 	TimeoutS int `json:"timeout_s,omitempty"`
-	// TokenHeader — имя заголовка, в который положить секрет канала
+	// AuthHeader — имя заголовка, в который положить секрет канала
 	// (например, Authorization или X-Auth-Token). Пусто — заголовок не
 	// отправляется, и секрет канала не нужен вовсе.
-	TokenHeader string `json:"token_header,omitempty"`
-	// TokenPrefix — что поставить перед токеном в заголовке: «Bearer» для
+	//
+	// Имя намеренно без слова «token»: журнал намерений (и всё, что из него
+	// экспортируется) отвергает поля, похожие на креды, — и правильно делает.
+	// Здесь лежит ИМЯ заголовка, а не секрет, но правило общее и полезное.
+	AuthHeader string `json:"auth_header,omitempty"`
+	// AuthPrefix — что поставить перед секретом в заголовке: «Bearer» для
 	// Authorization, пусто для собственного заголовка.
-	TokenPrefix string `json:"token_prefix,omitempty"`
+	AuthPrefix string `json:"auth_prefix,omitempty"`
 }
 
 // Plugin — канал «Webhook».
@@ -82,9 +86,9 @@ func New(raw json.RawMessage) (*Plugin, error) {
 	if err != nil {
 		return nil, err
 	}
-	cfg.TokenHeader = strings.TrimSpace(cfg.TokenHeader)
-	if cfg.TokenHeader != "" && !validHeaderName(cfg.TokenHeader) {
-		return nil, fmt.Errorf("канал webhook: %q — не имя HTTP-заголовка", cfg.TokenHeader)
+	cfg.AuthHeader = strings.TrimSpace(cfg.AuthHeader)
+	if cfg.AuthHeader != "" && !validHeaderName(cfg.AuthHeader) {
+		return nil, fmt.Errorf("канал webhook: %q — не имя HTTP-заголовка", cfg.AuthHeader)
 	}
 	if cfg.TimeoutS < 0 {
 		return nil, errors.New("канал webhook: timeout_s не может быть отрицательным")
@@ -178,13 +182,16 @@ type envelope struct {
 
 // Send отправляет алерт. Ошибка — без токена и без адреса приёмника.
 func (p *Plugin) Send(ctx context.Context, msg sdk.Message, creds []byte) error {
-	token := strings.TrimSpace(string(creds))
-	if p.cfg.TokenHeader != "" && token == "" {
-		return fmt.Errorf("канал webhook: задан заголовок %s, а секрет канала пуст", p.cfg.TokenHeader)
+	token, err := parseSecret(creds)
+	if err != nil {
+		return err
 	}
-	if p.cfg.TokenHeader == "" && token != "" {
+	if p.cfg.AuthHeader != "" && token == "" {
+		return fmt.Errorf("канал webhook: задан заголовок %s, а секрет канала пуст", p.cfg.AuthHeader)
+	}
+	if p.cfg.AuthHeader == "" && token != "" {
 		// Секрет есть, а класть его некуда — молча терять его нельзя.
-		return errors.New("канал webhook: секрет задан, но token_header не указан")
+		return errors.New("канал webhook: секрет задан, но auth_header не указан")
 	}
 
 	body := envelope{
@@ -217,12 +224,12 @@ func (p *Plugin) Send(ctx context.Context, msg sdk.Message, creds []byte) error 
 	}
 	req.Header.Set("Content-Type", "application/json; charset=utf-8")
 	req.Header.Set("User-Agent", "archikon-notifier")
-	if p.cfg.TokenHeader != "" && token != "" {
+	if p.cfg.AuthHeader != "" && token != "" {
 		value := token
-		if p.cfg.TokenPrefix != "" {
-			value = p.cfg.TokenPrefix + " " + token
+		if p.cfg.AuthPrefix != "" {
+			value = p.cfg.AuthPrefix + " " + token
 		}
-		req.Header.Set(p.cfg.TokenHeader, value)
+		req.Header.Set(p.cfg.AuthHeader, value)
 	}
 
 	resp, err := p.client.Do(req)
@@ -238,12 +245,35 @@ func (p *Plugin) Send(ctx context.Context, msg sdk.Message, creds []byte) error 
 	tail, _ := io.ReadAll(io.LimitReader(resp.Body, maxResponse))
 	hint := ""
 	if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {
-		hint = " — проверьте token_header и секрет канала"
+		hint = " — проверьте auth_header и секрет канала"
 	}
 	if resp.StatusCode == http.StatusNotFound {
 		hint = " — проверьте путь в url"
 	}
 	return fmt.Errorf("приёмник ответил %d%s: %s", resp.StatusCode, hint, scrubErr(tail, token))
+}
+
+// parseSecret читает секрет канала: объект {"token": …} (так его кладёт API),
+// голая JSON-строка или просто текст. Содержимое в ошибку не попадает.
+func parseSecret(raw []byte) (string, error) {
+	t := bytes.TrimSpace(raw)
+	if len(t) == 0 {
+		return "", nil
+	}
+	if t[0] == '{' {
+		var obj struct {
+			Token string `json:"token"`
+		}
+		if err := json.Unmarshal(t, &obj); err != nil {
+			return "", errors.New("не удалось разобрать секрет канала webhook")
+		}
+		return strings.TrimSpace(obj.Token), nil
+	}
+	var s string
+	if err := json.Unmarshal(t, &s); err == nil {
+		return strings.TrimSpace(s), nil
+	}
+	return string(t), nil
 }
 
 // scrub убирает токен из текста.

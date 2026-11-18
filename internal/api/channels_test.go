@@ -136,3 +136,57 @@ func TestChannelsLifecycle(t *testing.T) {
 		t.Fatalf("после удаления: %+v", l)
 	}
 }
+
+// Список каналов должен открываться и после первой доставки: ядро пишет
+// sent_at через CURRENT_TIMESTAMP, то есть ТЕКСТОМ, и колонка не читается как
+// sql.NullTime. Баг был живым: ровно в момент, когда алерт дошёл, экран
+// «Уведомления» начинал отвечать 500.
+func TestChannelsListAfterDelivery(t *testing.T) {
+	env := newEnv(t, true)
+	srv, _ := fakeTelegram(t)
+	config := map[string]any{"chat_id": "-100123", "api_url": srv.URL}
+
+	rec := env.do(t, http.MethodPost, "/api/v1/channels", operatorToken, map[string]any{
+		"name": "почта дежурного", "plugin_type": "telegram",
+		"subscribed_classes": []string{"OPERATIONAL"}, "config": config,
+		"credentials": map[string]string{"token": testBotToken},
+	})
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("создание: код %d: %s", rec.Code, rec.Body)
+	}
+	var created struct {
+		ID string `json:"id"`
+	}
+	_ = json.Unmarshal(rec.Body.Bytes(), &created)
+
+	if _, err := env.db.Exec(`INSERT INTO D_Alerts (id, alert_class, alert_type, severity, payload_json)
+		VALUES ('al-1', 'OPERATIONAL', 'BACKUP_FAILED', 'HIGH', '{}')`); err != nil {
+		t.Fatalf("подготовка алерта: %v", err)
+	}
+	if _, err := env.db.Exec(`INSERT INTO S_AlertDeliveries (alert_ref, channel_ref, status, sent_at, attempts)
+		VALUES ('al-1', ?, 'SENT', CURRENT_TIMESTAMP, 1)`, created.ID); err != nil {
+		t.Fatalf("подготовка доставки: %v", err)
+	}
+
+	rec = env.do(t, http.MethodGet, "/api/v1/channels", operatorToken, nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("список после доставки: код %d: %s", rec.Code, rec.Body)
+	}
+	var list struct {
+		Channels []struct {
+			Delivery struct {
+				Sent24h    int     `json:"sent_24h"`
+				LastSentAt *string `json:"last_sent_at"`
+			} `json:"delivery"`
+		} `json:"channels"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &list); err != nil {
+		t.Fatal(err)
+	}
+	if len(list.Channels) != 1 || list.Channels[0].Delivery.Sent24h != 1 {
+		t.Fatalf("доставка не учтена: %s", rec.Body)
+	}
+	if list.Channels[0].Delivery.LastSentAt == nil {
+		t.Fatalf("время последней доставки потеряно: %s", rec.Body)
+	}
+}

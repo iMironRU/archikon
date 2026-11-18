@@ -46,6 +46,30 @@ type deliveryView struct {
 
 var knownClasses = map[string]bool{sdk.ClassOperational: true, sdk.ClassGovernance: true, sdk.ClassInfo: true}
 
+// storedTime читает метку времени из ТЕКСТОВОЙ колонки: ядро пишет их
+// CURRENT_TIMESTAMP («2006-01-02 15:04:05»), а не драйверным типом, поэтому
+// sql.NullTime на таких колонках падает с «unsupported Scan, storing driver.Value
+// type string into type *time.Time» — и список каналов перестаёт открываться
+// ровно в тот момент, когда появилась первая доставка, то есть когда он нужнее
+// всего. Понимаем оба вида: и sqlite-штамп, и RFC 3339.
+func storedTime(s sql.NullString) *time.Time {
+	if !s.Valid || strings.TrimSpace(s.String) == "" {
+		return nil
+	}
+	for _, layout := range []string{
+		time.RFC3339Nano,
+		"2006-01-02 15:04:05.999999999-07:00",
+		"2006-01-02T15:04:05",
+		"2006-01-02 15:04:05",
+	} {
+		if t, err := time.Parse(layout, s.String); err == nil {
+			at := t.UTC()
+			return &at
+		}
+	}
+	return nil
+}
+
 func (s *Server) handleChannels(w http.ResponseWriter, r *http.Request) {
 	rows, err := s.DB.QueryContext(r.Context(),
 		`SELECT c.id, c.name, c.plugin_type, c.subscribed_classes, c.config_json, c.enabled, c.subscribed_since,
@@ -93,7 +117,7 @@ func (s *Server) handleChannels(w http.ResponseWriter, r *http.Request) {
 				}
 			}
 		}
-		var lastSent, lastErrAt sql.NullTime
+		var lastSent, lastErrAt sql.NullString
 		var lastErr sql.NullString
 		if err := s.DB.QueryRowContext(r.Context(),
 			`SELECT
@@ -114,7 +138,7 @@ func (s *Server) handleChannels(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusInternalServerError, err.Error())
 			return
 		}
-		v.Delivery.LastSentAt, v.Delivery.LastErrorAt = utcPtr(lastSent), utcPtr(lastErrAt)
+		v.Delivery.LastSentAt, v.Delivery.LastErrorAt = storedTime(lastSent), storedTime(lastErrAt)
 		v.Delivery.LastError = lastErr.String
 	}
 	if out == nil {
