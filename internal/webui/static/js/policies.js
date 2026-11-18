@@ -78,6 +78,7 @@ function policyPanel(p, d) {
     case "yadisk": return yadiskEditor();
     case "rename": return renameEditor(d.destinations.find((x) => x.id === p.id));
     case "access": return accessEditor(d.destinations.find((x) => x.id === p.id));
+    case "quota": return quotaEditor(d.destinations.find((x) => x.id === p.id), d);
   }
   return null;
 }
@@ -456,7 +457,7 @@ function storageCards(d) {
       checkBtn.disabled = false;
     } });
 
-    const open = ["throttle", "rename", "access"].includes(PolicyUI.panel?.kind) && PolicyUI.panel.id === x.id;
+    const open = ["throttle", "rename", "access", "quota"].includes(PolicyUI.panel?.kind) && PolicyUI.panel.id === x.id;
     return el("article", { className: `pcard${open ? " on" : ""}` },
       el("div", { className: "pcard-head" },
         icon(storageIcon(x.plugin_type), 18, "muted"),
@@ -473,6 +474,7 @@ function storageCards(d) {
       result,
       el("div", { className: "pcard-actions" }, checkBtn,
         canOperate() ? button("Скорость", { size: "md", onclick: () => openPanel({ tab: "storage", kind: "throttle", id: x.id }) }) : "",
+        canOperate() ? button("Квота", { size: "md", onclick: () => openPanel({ tab: "storage", kind: "quota", id: x.id }) }) : "",
         canOperate() ? button("Переименовать", { kind: "outline", size: "md", onclick: () => openPanel({ tab: "storage", kind: "rename", id: x.id }) }) : "",
         canOperate() && x.plugin_type !== "local" ? button("Сменить доступ", { kind: "outline", size: "md", onclick: () => openPanel({ tab: "storage", kind: "access", id: x.id }) }) : "",
         // Удалить можно только неиспользованное (v1.23); сервер проверит
@@ -727,6 +729,51 @@ function renameEditor(x) {
     panelTitle(`Переименовать хранилище`, "Имя — для людей: копии лежат по ключам и никуда не двигаются, политики продолжат писать сюда же."),
     brokenText(x.name) ? el("div", { className: "warn-note" }, "Прежнее имя испорчено кодировкой при создании: исходные буквы не сохранились.") : "",
     field("Имя", name),
+    err,
+    el("div", { className: "side-actions" }, save, button("Отмена", { kind: "ghost-plain", onclick: closePanel })),
+  );
+}
+
+// quotaEditor — квота хранилища (v1.32, экран с 18.11.2026): меняется на месте,
+// без пересоздания назначения (пересоздание потеряло бы каталог — инв. 1).
+// Подсказка считает не «сколько влезет», а сколько нужно: полный набор всех баз
+// умножить на число копий GFS, иначе квота кончится на третью ночь.
+function quotaEditor(x, d) {
+  if (!x) return null;
+  const cur = x.endpoint?.quota_bytes || 0;
+  const input = el("input", { type: "number", min: "0", step: "1", className: "num-input wide",
+    placeholder: "0 — без квоты", value: cur ? String(+(cur / 1024 ** 3).toFixed(1)) : "", autofocus: true });
+  const err = el("div", { className: "err" });
+  const fullSet = (d?.points || []).reduce((sum, p) => sum + (p.artifact_state === "ALIVE" ? (p.size_bytes || 0) : 0), 0);
+  const hint = cur
+    ? `Сейчас: ${fmtBytes(cur)}. Занято ${x.space?.total_bytes ? `${fmtBytes(x.space.total_bytes - x.space.free_bytes)} из ${fmtBytes(x.space.total_bytes)}` : "— не замерено"}.`
+    : "Квота не задана — место для Архикона не меряется, копии растут, пока не кончится диск.";
+  const need = fullSet ? `Полный набор копий сейчас — ${fmtBytes(fullSet)}; при GFS 7/4/6 их помещается 14–15 на базу.` : "";
+  const save = button("Сохранить", { kind: "primary", onclick: async () => {
+    err.textContent = "";
+    const gib = Number(input.value);
+    if (!Number.isFinite(gib) || gib < 0) { err.textContent = "Квота — неотрицательное число гибибайт (0 — без квоты)."; return; }
+    const bytes = gib > 0 ? Math.round(gib * 1024 ** 3) : 0;
+    if (fullSet && bytes > 0 && bytes < fullSet) {
+      const ok = await confirmDialog({
+        title: "Квоты меньше полного набора",
+        text: `Полный набор копий уже занимает ${fmtBytes(fullSet)}. С квотой ${fmtBytes(bytes)} pre-flight откажет по месту — копии не начнутся.`,
+        ok: "Всё равно сохранить",
+      });
+      if (!ok) return;
+    }
+    save.disabled = true;
+    try {
+      await api(`/destinations/${x.id}/quota`, { method: "PUT", body: { quota_bytes: bytes } });
+      toast("Квота сохранена");
+      closePanel();
+      reroute({ soft: true });
+    } catch (e) { err.textContent = e.message; save.disabled = false; }
+  } });
+  return el("section", { className: "side-panel" },
+    panelTitle(`Квота · ${x.name}`, "Меняется на месте: адрес, ключи и путь не трогаются, копии остаются на месте (v1.32)."),
+    field("Квота, ГиБ", input, el("div", { className: "hint" }, hint)),
+    need ? el("div", { className: "hint" }, need) : "",
     err,
     el("div", { className: "side-actions" }, save, button("Отмена", { kind: "ghost-plain", onclick: closePanel })),
   );
