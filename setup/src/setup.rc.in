@@ -1,6 +1,35 @@
 // Ресурсы установщика Архикона. Идентификаторы продублированы в wizard.cpp (держать в sync).
 #include <windows.h>
 
+// Версия в свойствах файла (Explorer → Свойства → Подробно).
+1 VERSIONINFO
+FILEVERSION @ARCHIKON_VER_COMMAS@
+PRODUCTVERSION @ARCHIKON_VER_COMMAS@
+FILEFLAGSMASK 0x3fL
+FILEFLAGS 0x0L
+FILEOS 0x40004L
+FILETYPE 0x1L
+FILESUBTYPE 0x0L
+BEGIN
+    BLOCK "StringFileInfo"
+    BEGIN
+        BLOCK "040904b0"
+        BEGIN
+            VALUE "CompanyName", "iMiron"
+            VALUE "FileDescription", "Архикон — установщик"
+            VALUE "FileVersion", "@ARCHIKON_PRODUCT_VERSION@"
+            VALUE "InternalName", "ArchikonSetup"
+            VALUE "OriginalFilename", "ArchikonSetup.exe"
+            VALUE "ProductName", "Архикон"
+            VALUE "ProductVersion", "@ARCHIKON_PRODUCT_VERSION@"
+        END
+    END
+    BLOCK "VarFileInfo"
+    BEGIN
+        VALUE "Translation", 0x409, 1200
+    END
+END
+
 // Полезная нагрузка (пути подставляются из CMake — ресурс-компилятору нужны прямые слэши).
 ARCHIKOND_EXE RCDATA "@PAYLOAD_DIR@/archikond.exe"
 ARCHIKON_PS1  RCDATA "@PAYLOAD_DIR@/archikon.ps1"

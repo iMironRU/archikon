@@ -39,6 +39,14 @@ target_compile_definitions(setup_core PUBLIC ARCHIKON_VERSION="${PROJECT_VERSION
 target_compile_options(setup_core PUBLIC /utf-8 /EHsc /W3)
 target_link_libraries(setup_core PUBLIC advapi32)
 
+# Версия для VERSIONINFO: "0.1.0" → "0,1,0,0" (major,minor,patch,build).
+string(REPLACE "." ";" _ver_list "${ARCHIKON_PRODUCT_VERSION}")
+list(LENGTH _ver_list _ver_n)
+while(_ver_n LESS 4)
+  list(APPEND _ver_list 0)
+  list(LENGTH _ver_list _ver_n)
+endwhile()
+list(JOIN _ver_list "," ARCHIKON_VER_COMMAS)
 configure_file(src/setup.rc.in "${CMAKE_CURRENT_BINARY_DIR}/setup.rc" @ONLY)
 add_executable(ArchikonSetup WIN32 src/main.cpp src/wizard.cpp "${CMAKE_CURRENT_BINARY_DIR}/setup.rc")
 target_link_libraries(ArchikonSetup PRIVATE setup_core comctl32 shell32)
