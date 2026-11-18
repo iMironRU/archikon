@@ -8,6 +8,9 @@ import (
 	"time"
 )
 
+// reAnyGUID — любой GUID в тексте.
+var reAnyGUID = regexp.MustCompile(`[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}`)
+
 // reTableName — имя таблицы в описании: оно идёт первым, в кавычках.
 var reTableName = regexp.MustCompile(`^\s*\{\s*"([^"]+)"`)
 

@@ -396,10 +396,26 @@ func (r *reader) configFromTable(s tableSchema) (name, version string, modified,
 		fmt.Fprintf(os.Stderr, "root: %q\n", dump)
 	}
 	clean := reClean.ReplaceAllString(rawText, "")
-	// В части баз корневая запись сама содержит шапку конфигурации — тогда
-	// ссылки на следующую запись нет, и идти по ней некуда.
-	if name, version, incomplete := parseConfigInfo(rawText); name != "" {
-		return name, version, modified, incomplete, nil
+	// В части баз корневая запись сама содержит шапку конфигурации — короткую:
+	// имя есть, версии нет. Полный объект конфигурации лежит в записи, имя
+	// которой совпадает с GUID из этой шапки, — там же поставщик и версия.
+	if inlineName, _, _ := parseConfigInfo(rawText); inlineName != "" {
+		if g := reAnyGUID.FindString(rawText); g != "" {
+			if goff, ok := findRecord(data, g); ok {
+				if grec, ok, _ := r.blobRef(data, goff, blobObj); ok {
+					if gbuf, err := r.blobData(blobObj, grec.blobIndex, grec.blobLength); err == nil {
+						n2, v2, inc2 := parseConfigInfo(string(gbuf))
+						if v2 != "" {
+							return inlineName, v2, modified, inc2, nil
+						}
+						if n2 == "" && inc2 {
+							return inlineName, "", modified, inc2, nil
+						}
+					}
+				}
+			}
+		}
+		return inlineName, "", modified, false, nil
 	}
 	m := reRootLink.FindStringSubmatch(clean)
 	if m == nil {
@@ -444,8 +460,11 @@ var (
 	// Вид 2 (корневая запись сама содержит шапку конфигурации):
 	//   {1,0,<guid>},"Силуэт",{1,"ru","Силуэт"},"",0,0,<guid>
 	reConfigNameInline = regexp.MustCompile(`\{1,0,[0-9a-fA-F-]{36}\},"([^"]*)"`)
-	// Версия — за строкой поставщика: ,"Поставщик","1.2.3",""
-	reConfigVersion = regexp.MustCompile(`,"[^"]*","(\d+(?:\.\d+){1,3})","",`)
+	// Версия — строка вида «1.2.3» в кавычках, за которой идёт ещё одна строка:
+	//   ,"Фирма ""1С""","3.0.132.34","http://downloads.v8.1c.ru/…"
+	//   ,"Поставщик","1.1",""
+	// Требуем минимум «мажор.минор», иначе под шаблон попал бы год или счётчик.
+	reConfigVersion = regexp.MustCompile(`"(\d+\.\d+(?:\.\d+){0,2})","`)
 )
 
 // parseConfigInfo вытаскивает имя и версию конфигурации из распакованного описания.
