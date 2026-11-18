@@ -97,7 +97,8 @@ jobs:
           cache-dependency-path: go.sum
       - name: Сборка (как в deploy/release.ps1)
         run: |
-          GOOS=windows GOARCH=amd64 CGO_ENABLED=0 go build -trimpath -o archikond.exe ./cmd/archikond
+          VERSION=$(tr -d '[:space:]' < VERSION)
+          GOOS=windows GOARCH=amd64 CGO_ENABLED=0 go build -trimpath -ldflags "-s -w -X main.version=${VERSION}" -o archikond.exe ./cmd/archikond
           sha256sum archikond.exe | tee archikond.exe.sha256
       - uses: actions/upload-artifact@v5
         with:
