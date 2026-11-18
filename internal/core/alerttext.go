@@ -34,6 +34,7 @@ var alertTitles = map[string]string{
 	AlertStorageUnreachable:      "Хранилище недоступно",
 	AlertSelfBackupNotConfigured: "Самобэкап не настроен",
 	AlertScanSourceFailed:        "Сканер не видит источник баз",
+	AlertScanNewBase:             "Новая база, ещё не под защитой",
 	AlertRotationDone:            "Ротация отработала",
 	AlertRotationDeleteFailed:    "Ротация не смогла удалить копии",
 	AlertTypeTest:                "Проверка канала уведомлений",
@@ -138,6 +139,11 @@ func AlertBody(alertType string, payload map[string]any) string {
 			prefix = "Источник «" + p + "»: "
 		}
 		return prefix + or(reason, "не читается") + ". Новые и пропавшие базы там не будут замечены."
+	case AlertScanNewBase:
+		if name := str("база"); name != "" {
+			return "Сканер нашёл новую базу «" + name + "», ещё не под защитой."
+		}
+		return "Сканер нашёл новую базу — возьмите её под защиту."
 	case "COPY_DETECTED":
 		return "Похожа на копию защищаемой базы: копия персональных данных оказалась в новом месте. Нужен ответ — самостоятельная это база или копия."
 	case AlertForkCreated:

@@ -21,6 +21,8 @@ const (
 	AlertSelfBackupNotConfigured = "SELFBACKUP_NOT_CONFIGURED"
 	// AlertScanSourceFailed — источник обнаружения не читается: слепое пятно.
 	AlertScanSourceFailed = "SCAN_SOURCE_FAILED"
+	// AlertScanNewBase — сканер нашёл новую базу, ещё не под защитой (не пропустить).
+	AlertScanNewBase = "SCAN_NEW_BASE"
 )
 
 // ReadinessDaily — напоминание о невозможности — раз в сутки на объект.

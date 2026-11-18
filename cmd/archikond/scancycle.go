@@ -234,6 +234,23 @@ func (r *scanRunner) maybeRun(ctx context.Context) {
 	}
 	found := summarize(report)
 
+	// Новая база, ещё не под защитой (v1.x): не пропустить — оператор должен
+	// взять её под защиту, пока свежая (решение 18.11.2026, issue №11).
+	for _, o := range report.Outcomes {
+		if o.Outcome != scan.OutcomeNew {
+			continue
+		}
+		if err := core.RaiseOnce(ctx, r.db, core.Alert{
+			Class:    sdk.ClassOperational,
+			Type:     core.AlertScanNewBase,
+			Severity: sdk.SeverityMedium,
+			SourceID: o.SourceID,
+			Payload:  map[string]any{"база": o.Candidate.Name},
+		}, 24*time.Hour); err != nil {
+			log.Printf("archikon: алерт о новой базе %s не записан: %v", o.Candidate.Name, err)
+		}
+	}
+
 	missing, err := scan.MarkMissing(ctx, r.db, report, kinds, p.fileRoots)
 	if err != nil {
 		log.Printf("archikon: пометка пропавших: %v", err)
