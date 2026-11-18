@@ -35,6 +35,9 @@ type scanRunner struct {
 	keys *crypto.Keyring // кластерные пароли ras (ScopeRas); nil — только summary
 	env  *intent.ScanSetting
 	now  func() time.Time
+	// prober — чтение конфигурации файловых баз через archikon-1cdinfo.
+	// nil — помощника нет, поля конфигурации останутся пустыми.
+	prober *scan.ConfigProber
 
 	// wake — «искать сейчас» (v1.24): будит цикл демона, не дожидаясь тика.
 	wake chan struct{}
@@ -51,7 +54,8 @@ type scanRunner struct {
 const defaultScanEvery = 15 * time.Minute
 
 func newScanRunner(db *sql.DB, keys *crypto.Keyring) *scanRunner {
-	return &scanRunner{db: db, keys: keys, env: scanFromEnv(), now: time.Now, wake: make(chan struct{}, 1)}
+	return &scanRunner{db: db, keys: keys, env: scanFromEnv(), now: time.Now,
+		wake: make(chan struct{}, 1), prober: &scan.ConfigProber{}}
 }
 
 // scanFromEnv — настройка из ARCHIKON_SCAN_*; nil, если не задано ничего.
@@ -195,7 +199,7 @@ func (r *scanRunner) maybeRun(ctx context.Context) {
 		r.mu.Unlock()
 	}()
 
-	report, err := scan.Cycle(ctx, r.db, p.providers...)
+	report, err := scan.CycleWith(ctx, r.db, r.prober, p.providers...)
 	if err != nil {
 		log.Printf("archikon: скан прерван: %v", err)
 		r.remember(nil, err.Error(), nil)

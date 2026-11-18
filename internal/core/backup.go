@@ -36,16 +36,19 @@ type BackupRequest struct {
 	// получает номер заранее, чтобы оператор видел её в истории (v1.9).
 	TaskID string
 
-	SourceRef     string
-	SourceName    string // настоящее имя базы, для meta.yml
-	Engine        string
-	Lineage       string
-	Coordinate    string
-	DataCategory  string
-	PolicyID      string
-	PolicyVersion int
-	PolicyName    string
-	MethodName    string // реализация: mssql_native, pg_dump, vss…
+	SourceRef  string
+	SourceName string // настоящее имя базы, для meta.yml
+	// SourceConfiguration — конфигурация файловой базы на момент снятия.
+	// В meta.yml она объясняет, что за база внутри архива, без распаковки.
+	SourceConfiguration string
+	Engine              string
+	Lineage             string
+	Coordinate          string
+	DataCategory        string
+	PolicyID            string
+	PolicyVersion       int
+	PolicyName          string
+	MethodName          string // реализация: mssql_native, pg_dump, vss…
 
 	Method  sdk.MethodStrategy
 	Storage sdk.StoragePlugin
@@ -204,12 +207,13 @@ func RunBackup(
 	meta := Meta{
 		PointID: res.PointID,
 		Source: MetaSource{
-			NativeID:     req.SourceRef,
-			Name:         req.SourceName,
-			Engine:       req.Engine,
-			Lineage:      req.Lineage,
-			Coordinate:   req.Coordinate,
-			DataCategory: req.DataCategory,
+			NativeID:      req.SourceRef,
+			Name:          req.SourceName,
+			Engine:        req.Engine,
+			Lineage:       req.Lineage,
+			Coordinate:    req.Coordinate,
+			DataCategory:  req.DataCategory,
+			Configuration: req.SourceConfiguration,
 		},
 		Backup: MetaBackup{
 			Class:      req.Method.Manifest().ClassType,

@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
+	"path/filepath"
 	"strings"
 )
 
@@ -31,6 +32,14 @@ type CycleReport struct {
 // Ошибка на одном кандидате не отменяет остальных: одна нечитаемая база не
 // повод оставить весь парк незамеченным.
 func Cycle(ctx context.Context, db *sql.DB, providers ...Provider) (CycleReport, error) {
+	return CycleWith(ctx, db, nil, providers...)
+}
+
+// CycleWith — тот же проход, но с чтением конфигурации файловых баз.
+//
+// prober == nil — конфигурацию не читаем (например, помощника нет в поставке):
+// скан работает как раньше, поля остаются пустыми.
+func CycleWith(ctx context.Context, db *sql.DB, prober *ConfigProber, providers ...Provider) (CycleReport, error) {
 	report := CycleReport{
 		Failures:     map[string]error{},
 		IngestErrors: map[string]error{},
@@ -49,6 +58,14 @@ func Cycle(ctx context.Context, db *sql.DB, providers ...Provider) (CycleReport,
 		markerDir := ""
 		if candidate.Kind == KindFile {
 			markerDir = candidate.Path
+			// «Что за база» — отдельный вопрос от «есть ли база»: сбой чтения
+			// конфигурации не должен превращаться в необнаруженную базу.
+			if prober != nil {
+				if info, ok := prober.Probe(ctx, filepath.Join(candidate.Path, DatabaseFile)); ok {
+					candidate.ConfigName, candidate.ConfigVersion = info.Name, info.Version
+					candidate.ConfigIncomplete = info.Incomplete
+				}
+			}
 		}
 
 		result, err := Ingest(ctx, db, candidate, "", markerDir)

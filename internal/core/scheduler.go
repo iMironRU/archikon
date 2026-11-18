@@ -34,6 +34,8 @@ type ProtectedSource struct {
 	Coordinate   string
 	Lineage      string
 	DataCategory string
+	// Configuration — конфигурация файловой базы (v1.37); пусто у SQL-баз.
+	Configuration string
 
 	PolicyID       string
 	PolicyVersion  int
@@ -278,30 +280,31 @@ func (s *Scheduler) runLocked(ctx context.Context, src ProtectedSource, taskID, 
 	}
 
 	_, err = RunBackup(ctx, s.DB, s.Keyring, BackupRequest{
-		TaskID:         taskID,
-		Meter:          meter,
-		StartedBy:      startedBy,
-		SourceRef:      src.NativeID,
-		SourceName:     src.Name,
-		Engine:         src.Engine,
-		Lineage:        src.Lineage,
-		Coordinate:     src.Coordinate,
-		DataCategory:   src.DataCategory,
-		PolicyID:       src.PolicyID,
-		PolicyVersion:  src.PolicyVersion,
-		PolicyName:     src.PolicyName,
-		MethodName:     methodName,
-		Method:         method,
-		Storage:        storage,
-		Conn:           conn,
-		DestinationID:  destinationID,
-		StorageCreds:   storageCreds,
-		NamingTemplate: src.NamingTemplate,
-		StagingDir:     s.StagingDir,
-		StagingFree:    stagingFree,
-		GFS:            src.GFS,
-		Timezone:       src.Timezone,
-		Encrypt:        src.Encrypt,
+		TaskID:              taskID,
+		Meter:               meter,
+		StartedBy:           startedBy,
+		SourceRef:           src.NativeID,
+		SourceName:          src.Name,
+		SourceConfiguration: src.Configuration,
+		Engine:              src.Engine,
+		Lineage:             src.Lineage,
+		Coordinate:          src.Coordinate,
+		DataCategory:        src.DataCategory,
+		PolicyID:            src.PolicyID,
+		PolicyVersion:       src.PolicyVersion,
+		PolicyName:          src.PolicyName,
+		MethodName:          methodName,
+		Method:              method,
+		Storage:             storage,
+		Conn:                conn,
+		DestinationID:       destinationID,
+		StorageCreds:        storageCreds,
+		NamingTemplate:      src.NamingTemplate,
+		StagingDir:          s.StagingDir,
+		StagingFree:         stagingFree,
+		GFS:                 src.GFS,
+		Timezone:            src.Timezone,
+		Encrypt:             src.Encrypt,
 	})
 	if err != nil {
 		if errors.Is(err, ErrTaskAlreadyRunning) {
@@ -482,6 +485,7 @@ func loadProtected(ctx context.Context, db *sql.DB, filter string, args ...any) 
 	rows, err := db.QueryContext(ctx,
 		`SELECT s.native_id, s.name, s.engine, s.status, s.normalized_coordinate,
 		        COALESCE(s.lineage_fingerprint, s.native_id), s.data_category,
+		        TRIM(COALESCE(s.config_name, '') || ' ' || COALESCE(s.config_version, '')),
 		        p.id, p.version, p.name, p.method_class, p.cron_schedule, p.timezone,
 		        p.retention_preset, p.retention_gfs, p.naming_template,
 		        p.encryption_enabled, p.destinations_json, p.created_at, s.protected_since,
@@ -512,7 +516,7 @@ func loadProtected(ctx context.Context, db *sql.DB, filter string, args ...any) 
 		)
 		if err := rows.Scan(
 			&src.NativeID, &src.Name, &src.Engine, &src.Status, &src.Coordinate,
-			&src.Lineage, &src.DataCategory,
+			&src.Lineage, &src.DataCategory, &src.Configuration,
 			&src.PolicyID, &src.PolicyVersion, &src.PolicyName, &src.MethodClass,
 			&src.CronSchedule, &src.Timezone, &preset, &rawGFS, &src.NamingTemplate,
 			&encryption, &rawDests, &src.PolicyCreated, &src.ProtectedSince, &lastSuccess, &lastFailure,

@@ -45,6 +45,15 @@ Push-Location $root
 try {
   & $go build -trimpath -ldflags "-s -w -X main.version=$Version" -o (Join-Path $stage "archikond.exe") ./cmd/archikond
   if ($LASTEXITCODE -ne 0) { throw "go build не прошёл" }
+
+  # Помощник чтения конфигурации файловых баз — отдельный процесс (LGPL-3).
+  # Без него служба работает, но не знает, что за конфигурация в базе.
+  Write-Host "» Сборка archikon-1cdinfo.exe"
+  Push-Location (Join-Path $root "third_party\1cdinfo")
+  try {
+    & $go build -trimpath -ldflags "-s -w" -o (Join-Path $stage "archikon-1cdinfo.exe") .
+    if ($LASTEXITCODE -ne 0) { throw "go build помощника не прошёл" }
+  } finally { Pop-Location }
 } finally { Pop-Location }
 
 # Проверка версии: собранный под Windows exe на не-Windows машине не запустить

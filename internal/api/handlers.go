@@ -70,7 +70,9 @@ func (s *Server) handleSources(w http.ResponseWriter, r *http.Request) {
 	                 EXISTS(SELECT 1 FROM S_Secrets k
 	                         WHERE k.scope = 'DB_BACKUP_USER' AND k.owner_ref = s.native_id),
 	                 rd.status, COALESCE(rd.method, ''), COALESCE(rd.reasons_json, '[]'), rd.checked_at,
-	                 COALESCE(s.connection_db, '')
+	                 COALESCE(s.connection_db, ''),
+	                 COALESCE(s.config_name, ''), COALESCE(s.config_version, ''),
+	                 COALESCE(s.config_checked_at, '')
 	            FROM R_Sources s
 	            LEFT JOIN S_SourceReadiness rd ON rd.source_ref = s.native_id`
 	var args []any
@@ -105,6 +107,9 @@ func (s *Server) handleSources(w http.ResponseWriter, r *http.Request) {
 		DataCategory  string `json:"data_category"`
 		PolicyID      string `json:"policy_id,omitempty"`
 		PolicyVersion int    `json:"policy_version,omitempty"`
+		// Configuration — что за конфигурация в файловой базе (v1.37).
+		// Пусто у клиент-серверных и там, где помощник её не прочитал.
+		Configuration *configurationView `json:"configuration,omitempty"`
 		// Настройки метода (без секретов) и факт наличия учётки бэкапа —
 		// саму учётку API не отдаёт никогда.
 		MethodSettings json.RawMessage `json:"method_settings,omitempty"`
@@ -135,16 +140,27 @@ func (s *Server) handleSources(w http.ResponseWriter, r *http.Request) {
 			rdWhy    string
 			rdAt     sql.NullTime
 			connDB   string
+			// Конфигурация файловой базы (v1.37): читается помощником при скане.
+			cfgName, cfgVersion string
+			cfgChecked          string
 		)
 		if err := rows.Scan(&item.NativeID, &item.Name, &item.Type, &item.Engine,
 			&item.Role, &item.Status, &item.Coordinate, &item.DataCategory,
 			&item.PolicyID, &item.PolicyVersion, &settings, &item.HasCredentials,
-			&rdStatus, &rdMethod, &rdWhy, &rdAt, &connDB); err != nil {
+			&rdStatus, &rdMethod, &rdWhy, &rdAt, &connDB,
+			&cfgName, &cfgVersion, &cfgChecked); err != nil {
 			writeError(w, http.StatusInternalServerError, err.Error())
 			return
 		}
 		if settings != "" {
 			item.MethodSettings = json.RawMessage(settings)
+		}
+		// Конфигурацию показываем, только когда её прочитали: пустая строка
+		// «проверяли, в базе нет» тоже имеет смысл — тогда остаётся время.
+		if cfgName != "" || cfgChecked != "" {
+			item.Configuration = &configurationView{
+				Name: cfgName, Version: cfgVersion, CheckedAt: cfgChecked,
+			}
 		}
 		if at, ok := act.LastSuccessAt[item.NativeID]; ok {
 			item.LastSuccessAt = &at
@@ -629,4 +645,23 @@ func endpointWantsLock(endpoint string) bool {
 		return false
 	}
 	return cfg.LockMode != ""
+}
+
+// configurationView — конфигурация файловой базы глазами помощника.
+// CheckedAt пустое — конфигурацию ещё не читали.
+type configurationView struct {
+	Name      string `json:"name,omitempty"`
+	Version   string `json:"version,omitempty"`
+	CheckedAt string `json:"checked_at,omitempty"`
+}
+
+// Label — «Имя версия» для подписи в интерфейсе.
+func (c *configurationView) Label() string {
+	if c == nil || c.Name == "" {
+		return ""
+	}
+	if c.Version == "" {
+		return c.Name
+	}
+	return c.Name + " " + c.Version
 }

@@ -80,7 +80,10 @@ $BackupDir = Join-Path $StateRoot "backups"
 $ConfigFile = Join-Path $StateRoot "install.json"
 $ExePath = Join-Path $InstallDir "archikond.exe"
 $ShortcutPath = Join-Path $env:ProgramData "Microsoft\Windows\Start Menu\Programs\Архикон.url"
-$PackageFiles = @("archikond.exe", "archikon.ps1", "install.cmd", "update.cmd", "uninstall.cmd", "README.txt")
+$PackageFiles = @("archikond.exe", "archikon-1cdinfo.exe", "archikon.ps1", "install.cmd", "update.cmd", "uninstall.cmd", "README.txt")
+# archikon-1cdinfo.exe — помощник чтения конфигурации файловых баз (LGPL-3).
+# Лежит рядом со службой; без него Архикон работает, но не показывает
+# конфигурацию. Отдельный процесс: его падение не роняет службу.
 
 # ── Вывод ────────────────────────────────────────────────────────────────────
 

@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"time"
 
 	"github.com/google/uuid"
 
@@ -119,11 +120,13 @@ func insertSource(ctx context.Context, db *sql.DB, candidate Candidate, lineage 
 	if _, err := tx.ExecContext(ctx,
 		`INSERT INTO R_Sources
 		 (native_id, name, source_type, engine, normalized_coordinate, coordinate_form,
-		  lineage_fingerprint, connection_1c, connection_db, status)
-		 VALUES (?,?,?,?,?,?,?,?,?, 'DISCOVERED')`,
+		  lineage_fingerprint, connection_1c, connection_db, status,
+		  config_name, config_version, config_checked_at)
+		 VALUES (?,?,?,?,?,?,?,?,?, 'DISCOVERED', ?,?,?)`,
 		newID, candidate.Name, candidate.Kind, candidate.Engine,
 		candidate.Coordinate, candidate.CoordinateForm, fingerprint,
-		connection1C(candidate), connectionDB(candidate)); err != nil {
+		connection1C(candidate), connectionDB(candidate),
+		configName(candidate), configVersion(candidate), configCheckedAt(candidate)); err != nil {
 		return "", fmt.Errorf("завести источник %s: %w", candidate.Name, err)
 	}
 	if err := recordCoordinateTx(ctx, tx, newID, candidate); err != nil {
@@ -133,6 +136,32 @@ func insertSource(ctx context.Context, db *sql.DB, candidate Candidate, lineage 
 		return "", fmt.Errorf("зафиксировать источник %s: %w", candidate.Name, err)
 	}
 	return newID, nil
+}
+
+// configName/configVersion/configCheckedAt — конфигурация файловой базы.
+//
+// Пусто у клиент-серверных баз и у файловых, которые ещё не читались. Время
+// проверки пишем отдельно: пустое имя без времени — «не смотрели», пустое имя
+// со временем — «смотрели, в базе этого нет».
+func configName(c Candidate) any {
+	if c.ConfigName == "" {
+		return nil
+	}
+	return c.ConfigName
+}
+
+func configVersion(c Candidate) any {
+	if c.ConfigVersion == "" {
+		return nil
+	}
+	return c.ConfigVersion
+}
+
+func configCheckedAt(c Candidate) any {
+	if c.Kind != KindFile || (c.ConfigName == "" && c.ConfigVersion == "") {
+		return nil
+	}
+	return time.Now().UTC()
 }
 
 // connection1C — строка подключения файловой базы, как её пишет платформа:
@@ -212,8 +241,13 @@ func touchSource(ctx context.Context, db *sql.DB, sourceID string, candidate Can
 		    SET last_scan_at = CURRENT_TIMESTAMP,
 		        status = CASE WHEN status IN ('LOST','DEGRADED','DISCOVERED') THEN 'OK' ELSE status END,
 		        connection_1c = COALESCE(?, connection_1c),
-		        connection_db = COALESCE(?, connection_db)
-		  WHERE native_id = ?`, connection1C(candidate), connectionDB(candidate), sourceID); err != nil {
+		        connection_db = COALESCE(?, connection_db),
+		        config_name = COALESCE(?, config_name),
+		        config_version = COALESCE(?, config_version),
+		        config_checked_at = COALESCE(?, config_checked_at)
+		  WHERE native_id = ?`,
+		connection1C(candidate), connectionDB(candidate),
+		configName(candidate), configVersion(candidate), configCheckedAt(candidate), sourceID); err != nil {
 		return fmt.Errorf("отметить источник %s как видимый: %w", sourceID, err)
 	}
 	return nil

@@ -182,9 +182,15 @@ function basesTable(rows, ctx) {
       const pr = s.last_task?.progress;
       const place = placeOf(s);
       const lastFailed = s.last_task?.status === "FAILED";
+      // Конфигурация файловой базы (v1.37): «Колос» оператору мало что
+      // говорит, «Бухгалтерия предприятия 3.0.145» — говорит всё.
+      const cfg = s.configuration?.name
+        ? s.configuration.name + (s.configuration.version ? " " + s.configuration.version : "")
+        : "";
       return rowLink(el("tr", { className: st.tone === "danger" ? "row-danger" : "" },
         el("td", { className: "cell-wrap" }, el("a", { className: "cell-name", href: routeHash("base", s.native_id) }, s.name),
-          s.data_category === "PDN" ? el("span", { className: "tag-pdn" }, "ПДн") : ""),
+          s.data_category === "PDN" ? el("span", { className: "tag-pdn" }, "ПДн") : "",
+          cfg ? el("span", { className: "muted", title: "Конфигурация в базе" }, " · ", cfg) : ""),
         el("td", {}, st.running
           ? statusText(`Идёт копия${pr?.percent != null ? ` · ${pr.percent}%` : ""}`, "warn")
           : statusText(st.word, st.tone)),

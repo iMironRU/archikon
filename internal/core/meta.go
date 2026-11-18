@@ -34,6 +34,9 @@ type MetaSource struct {
 	Lineage      string `yaml:"lineage"`
 	Coordinate   string `yaml:"coordinate"` // на момент снятия, не текущая
 	DataCategory string `yaml:"data_category"`
+	// Configuration — что за конфигурация была в базе на момент снятия
+	// («БухгалтерияПредприятия 3.0.132.34»). Пусто — не читалась.
+	Configuration string `yaml:"configuration,omitempty"`
 }
 
 type MetaBackup struct {
