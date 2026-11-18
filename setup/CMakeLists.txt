@@ -5,6 +5,11 @@
 # Полезная нагрузка (archikond.exe + archikon.ps1) зашивается в exe как RCDATA и
 # распаковывается при установке — один файл к заказчику.
 cmake_minimum_required(VERSION 3.20)
+# Статический CRT (/MT): динамический UCRT (ucrtbase.dll, vcruntime140.dll, msvcp140.dll)
+# есть по умолчанию только на Windows 10+. На Windows Server 2016 его нет — exe падает
+# STATUS_DLL_NOT_FOUND (0xC0000135) ещё до main. Один статически-скомпилированный exe
+# заказчику — без требования VC++ redistributable.
+set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
 file(STRINGS "${CMAKE_CURRENT_SOURCE_DIR}/../VERSION" ARCHIKON_PRODUCT_VERSION LIMIT_COUNT 1)
 project(ArchikonSetup VERSION ${ARCHIKON_PRODUCT_VERSION} LANGUAGES CXX)
 set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/../VERSION")
