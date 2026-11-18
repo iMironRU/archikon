@@ -222,6 +222,15 @@ func RunBackup(
 		TaskID: res.TaskID,
 		Policy: MetaPolicy{ID: req.PolicyID, Version: req.PolicyVersion},
 	}
+	// Срок блокировки — из назначения, а не из надежды: если приёмник умеет
+	// сказать, до какого числа объект не удалить, точка это запоминает.
+	if reporter, ok := req.Storage.(sdk.LockReporter); ok {
+		if mode, until, locked := reporter.LockInfo(started); locked {
+			meta.Backup.Immutable = true
+			meta.Backup.LockMode = mode
+			meta.Backup.RetainUntil = &until
+		}
+	}
 	rawMeta, err := meta.Marshal()
 	if err != nil {
 		return finish(err)

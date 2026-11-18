@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/minio/minio-go/v7"
 
@@ -56,6 +57,15 @@ func looksLikeLockRejection(err error) bool {
 		}
 	}
 	return false
+}
+
+// LockInfo — с каким режимом и до какого числа плагин запирает объект.
+// Нужен ядру для meta.yml: «immutable до срока» вместо «immutable вообще».
+func (p *Plugin) LockInfo(now time.Time) (string, time.Time, bool) {
+	if p.cfg.LockMode == "" || p.cfg.LockDays <= 0 {
+		return "", time.Time{}, false
+	}
+	return p.cfg.LockMode, now.UTC().AddDate(0, 0, p.cfg.LockDays), true
 }
 
 // ProbeImmutability спрашивает у хранилища, включён ли Object Lock на бакете.

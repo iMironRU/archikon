@@ -43,6 +43,11 @@ type MetaBackup struct {
 	HashSHA256 string    `yaml:"hash_sha256"`
 	Method     string    `yaml:"method"`
 	Encrypted  bool      `yaml:"encrypted"`
+	// Immutable — приёмник запирает объект: удалить до срока не сможет никто.
+	// Пишется только когда назначение само это подтверждает, а не «на всякий случай».
+	Immutable   bool       `yaml:"immutable,omitempty"`
+	LockMode    string     `yaml:"lock_mode,omitempty"`
+	RetainUntil *time.Time `yaml:"retain_until,omitempty"`
 }
 
 type MetaPolicy struct {

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"strings"
 	"testing"
+	"time"
 )
 
 // Назначение с блокировкой обязано быть immutable по манифесту, а без неё —
@@ -72,5 +73,30 @@ func TestLockRejectionMessage(t *testing.T) {
 	msg := "хранилище не приняло блокировку COMPLIANCE на 30 дн. — включите Object Lock на бакете"
 	if !strings.Contains(msg, "Object Lock") || !strings.Contains(msg, "COMPLIANCE") {
 		t.Fatal("сообщение не объясняет, что включить")
+	}
+}
+
+// LockInfo говорит ядру, до какого числа объект заперт: записывается в meta.yml.
+func TestLockInfo(t *testing.T) {
+	now := time.Date(2026, 11, 18, 12, 0, 0, 0, time.UTC)
+
+	p, err := New(json.RawMessage(`{"endpoint":"http://s3","bucket":"b"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, ok := p.LockInfo(now); ok {
+		t.Fatal("без блокировки LockInfo не должен ничего обещать")
+	}
+
+	p, err = New(json.RawMessage(`{"endpoint":"http://s3","bucket":"b","lock_mode":"COMPLIANCE","lock_days":200}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	mode, until, ok := p.LockInfo(now)
+	if !ok || mode != "COMPLIANCE" {
+		t.Fatalf("режим: %q, ok=%v", mode, ok)
+	}
+	if want := now.AddDate(0, 0, 200); !until.Equal(want) {
+		t.Fatalf("срок %v, ожидался %v", until, want)
 	}
 }

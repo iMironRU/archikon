@@ -3,6 +3,7 @@ package sdk
 import (
 	"context"
 	"io"
+	"time"
 )
 
 // Типы плагинов-назначений MVP.
@@ -63,6 +64,13 @@ type ImmutabilityProbe struct {
 // при создании назначения с блокировкой — чтобы «immutable» не осталось на бумаге.
 type ImmutabilityProber interface {
 	ProbeImmutability(ctx context.Context, creds []byte) (ImmutabilityProbe, error)
+}
+
+// LockReporter — необязательное дополнение: назначение сообщает, с каким
+// сроком оно запирает объекты. Нужно, чтобы meta.yml точки говорил правду
+// («immutable, до такого-то числа»), а не повторял настройку словами.
+type LockReporter interface {
+	LockInfo(now time.Time) (mode string, until time.Time, ok bool)
 }
 
 // PartialSweeper — необязательное дополнение плагина, который пишет через
