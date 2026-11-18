@@ -4,7 +4,9 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"sort"
 	"time"
 
 	"github.com/google/uuid"
@@ -68,8 +70,7 @@ func Raise(ctx context.Context, db *sql.DB, a Alert) error {
 //
 // Governance-алерты через эту дверь не ходят: их глушить нельзя (инв. 26).
 //
-// TODO(открытый вопрос, мастер §15): полноценная дедупликация — упала одна СУБД,
-// не бэкапится 50 баз: один сводный алерт или пятьдесят.
+// Сводка по общей причине — RaiseGrouped (v1.37).
 func RaiseOnce(ctx context.Context, db *sql.DB, a Alert, within time.Duration) error {
 	if a.Class == sdk.ClassGovernance {
 		return Raise(ctx, db, a)
@@ -89,4 +90,91 @@ func RaiseOnce(ctx context.Context, db *sql.DB, a Alert, within time.Duration) e
 		return nil
 	}
 	return Raise(ctx, db, a)
+}
+
+// GroupWindow — сколько живёт сводный алерт: столько же, сколько окно приёма
+// решений по упавшей СУБД (шесть часов). Дольше держать смысла нет: за это
+// время дежурный либо починил, либо уже знает.
+const GroupWindow = 6 * time.Hour
+
+// RaiseGrouped поднимает ОДИН алерт на общую причину и дописывает в него базы.
+//
+// Зачем: упала СУБД — не бэкапится тридцать баз, и тридцать отдельных сообщений
+// («Копия не снялась: нет соединения с СУБД») дежурный начинает пролистывать.
+// Причина у них одна, и лечится она одна.
+//
+// Причина (group) — это текст отказа: у баз одного сервера он совпадает до
+// символа, у разных причин — нет. Поэтому база с собственной ошибкой (нет прав
+// именно у неё) остаётся отдельным алертом: её причина ни с чьей не совпала.
+//
+// Возвращает true, если алерт создан или обновлён, и false, если база уже была
+// в сводке (тогда это не новое событие, и канал молчит).
+func RaiseGrouped(ctx context.Context, db *sql.DB, a Alert, base string, within time.Duration) (bool, error) {
+	group, _ := a.Payload["group"].(string)
+	if group == "" {
+		return true, Raise(ctx, db, a)
+	}
+	cutoff := time.Now().Add(-within).UTC().Format("2006-01-02 15:04:05")
+	var id, payload string
+	err := db.QueryRowContext(ctx,
+		`SELECT id, payload_json FROM D_Alerts
+		  WHERE alert_type = ? AND json_extract(payload_json, '$.group') = ? AND created_at > ?
+		  ORDER BY created_at DESC LIMIT 1`, a.Type, group, cutoff).Scan(&id, &payload)
+	switch {
+	case errors.Is(err, sql.ErrNoRows):
+		// Первая база с этой причиной — обычная запись, дальше дописываем.
+	case err != nil:
+		return false, fmt.Errorf("найти сводный алерт %s: %w", a.Type, err)
+	default:
+		var old map[string]any
+		if json.Unmarshal([]byte(payload), &old) != nil {
+			old = map[string]any{}
+		}
+		bases := baseList(old["bases"])
+		for _, b := range bases {
+			if b == base {
+				return false, nil // эта база уже в сводке
+			}
+		}
+		next := append(bases, base)
+		sort.Strings(next)
+		old["bases"] = toAny(next)
+		merged, merr := json.Marshal(old)
+		if merr != nil {
+			return false, fmt.Errorf("собрать сводный алерт: %w", merr)
+		}
+		if _, uerr := db.ExecContext(ctx,
+			`UPDATE D_Alerts SET payload_json = ? WHERE id = ?`, string(merged), id); uerr != nil {
+			return false, fmt.Errorf("дописать базу в сводный алерт: %w", uerr)
+		}
+		return false, nil
+	}
+
+	a.Payload["bases"] = []any{base}
+	return true, Raise(ctx, db, a)
+}
+
+// baseList вытаскивает имена баз из payload, устойчиво к типу (JSON даёт []any).
+func baseList(v any) []string {
+	switch t := v.(type) {
+	case []any:
+		out := make([]string, 0, len(t))
+		for _, item := range t {
+			if s, ok := item.(string); ok && s != "" {
+				out = append(out, s)
+			}
+		}
+		return out
+	case []string:
+		return append([]string(nil), t...)
+	}
+	return nil
+}
+
+func toAny(in []string) []any {
+	out := make([]any, len(in))
+	for i, s := range in {
+		out[i] = s
+	}
+	return out
 }

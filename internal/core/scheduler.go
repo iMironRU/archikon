@@ -312,15 +312,19 @@ func (s *Scheduler) runLocked(ctx context.Context, src ProtectedSource, taskID, 
 			errors.Is(err, ErrSourceUnavailable) {
 			alertType = AlertPreflightRefused
 		}
-		// Раз в сутки на базу (v1.19): повтор через час дал бы алерт на каждую
-		// попытку, а причина та же. Свежая причина видна в истории задач.
-		_ = RaiseOnce(ctx, s.DB, Alert{
+		// Сводка по причине (v1.37): упала СУБД — не бэкапится тридцать баз, и
+		// тридцать одинаковых сообщений дежурный пролистывает. Причина у них
+		// одна; в алерте — список баз, а база с собственной ошибкой останется
+		// отдельным алертом (её причина ни с чьей не совпала).
+		_, _ = RaiseGrouped(ctx, s.DB, Alert{
 			Class:    sdk.ClassOperational,
 			Type:     alertType,
 			Severity: sdk.SeverityHigh,
 			SourceID: src.NativeID,
-			Payload:  map[string]any{"reason": err.Error(), "policy": src.PolicyID},
-		}, 24*time.Hour)
+			Payload: map[string]any{
+				"reason": err.Error(), "policy": src.PolicyID, "group": err.Error(),
+			},
+		}, src.Name, GroupWindow)
 		return err
 	}
 	return nil

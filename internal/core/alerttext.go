@@ -79,12 +79,33 @@ func AlertBody(alertType string, payload map[string]any) string {
 		return b
 	}
 
+	// Сводный алерт (v1.37): одна причина на много баз. Список — в тексте, но
+	// коротко: у Telegram и MAX есть лимит, а «и ещё 24» читается лучше обрыва.
+	grouped := func(prefix string) string {
+		bases := baseList(payload["bases"])
+		if len(bases) <= 1 {
+			return ""
+		}
+		shown := bases
+		tail := ""
+		if len(shown) > 5 {
+			shown, tail = shown[:5], fmt.Sprintf(" и ещё %d", len(bases)-5)
+		}
+		return fmt.Sprintf("%s%s — баз: %d (%s%s)", prefix, reason, len(bases), strings.Join(shown, ", "), tail)
+	}
+
 	switch alertType {
 	case AlertBackupFailed:
+		if g := grouped("Копия не снялась: "); g != "" {
+			return g
+		}
 		if reason != "" {
 			return "Копия не снялась: " + reason
 		}
 	case AlertPreflightRefused:
+		if g := grouped("Копию не начинали: "); g != "" {
+			return g
+		}
 		if reason != "" {
 			return "Копию не начинали: " + reason
 		}
