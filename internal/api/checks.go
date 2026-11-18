@@ -113,6 +113,21 @@ func (s *Server) handleDestinationProbe(w http.ResponseWriter, r *http.Request) 
 	writeJSON(w, http.StatusOK, out)
 }
 
+// immutabilityFromReport переводит результат пробы в вид для ответа API.
+// nil — назначение не умеет отвечать про Object Lock, и выдумывать нечего.
+func immutabilityFromReport(rep core.SpaceReport) *immutabilityView {
+	switch {
+	case rep.Immutability != nil:
+		return &immutabilityView{
+			Supported: rep.Immutability.Supported, Mode: rep.Immutability.Mode,
+			Days: rep.Immutability.Days, Reason: rep.Immutability.Reason, CheckedAt: rep.CheckedAt.UTC(),
+		}
+	case rep.ImmutabilityErr != "":
+		return &immutabilityView{Reason: "проверить не удалось: " + rep.ImmutabilityErr, CheckedAt: rep.CheckedAt.UTC()}
+	}
+	return nil
+}
+
 // probeLock спрашивает хранилище про Object Lock, если оно умеет отвечать.
 // Не умеет — считаем, что блокировки нет: обещать её без проверки нельзя.
 func probeLock(ctx context.Context, storage sdk.StoragePlugin, creds []byte) (*immutabilityView, error) {
@@ -150,8 +165,20 @@ func (s *Server) handleDestinationCheck(w http.ResponseWriter, r *http.Request) 
 	if rep.Err == "" && !rep.Unlimited {
 		view.FreeBytes, view.TotalBytes = &rep.Free, &rep.Total
 	}
+	// Ответ содержит и блокировку: «проверить доступ» — единственная кнопка,
+	// которая переспрашивает хранилище, и оператор ждёт от неё обоих фактов.
+	out := map[string]any{"ok": rep.Err == "", "space": view}
+	if imm := immutabilityFromReport(rep); imm != nil {
+		// «Требуется» — из описания назначения: карточка показывает расхождение
+		// между тем, что просили, и тем, что бакет даёт.
+		var endpoint string
+		_ = s.DB.QueryRowContext(r.Context(),
+			`SELECT connection_endpoint FROM R_Destinations WHERE id = ?`, id).Scan(&endpoint)
+		imm.Required = endpointWantsLock(endpoint)
+		out["immutability"] = imm
+	}
 	s.logf("роль %s: проверка доступа к хранилищу %s: %s", roleOf(r.Context()), id, okOr(rep.Err))
-	writeJSON(w, http.StatusOK, map[string]any{"ok": rep.Err == "", "space": view})
+	writeJSON(w, http.StatusOK, out)
 }
 
 // handleSourceCheck — «проверить» (v1.13): probe стратегии с учёткой из
