@@ -21,6 +21,9 @@ const (
 	NotifierTelegram = "telegram"
 	NotifierMAX      = "max"
 	NotifierWebPush  = "web_push"
+	// NotifierWebhook — POST на произвольный HTTP-адрес: единственный канал,
+	// который работает в закрытом контуре без выхода наружу.
+	NotifierWebhook = "webhook"
 )
 
 type NotifierManifest struct {

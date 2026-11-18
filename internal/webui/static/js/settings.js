@@ -506,7 +506,7 @@ function dbAliasesTab(data) {
 // Каналы уведомлений (мастер §11, v1.26): почта, Telegram, MAX. Канал
 // подписан на классы алертов; рассылает ядро, повторяет при сбоях.
 const NotifyUI = { form: null }; // null | { kind: "new" | "email" | "telegram" | "max" | "edit", id? }
-const CHANNEL_KINDS = { email: "Почта", telegram: "Telegram", max: "MAX" };
+const CHANNEL_KINDS = { email: "Почта", telegram: "Telegram", max: "MAX", webhook: "Webhook (локальный адрес)" };
 const CLASS_WORDS = [["OPERATIONAL", "Операционные", "сломалось или скоро сломается — дежурному"],
   ["GOVERNANCE", "Governance", "данные оказались там, где их не было, — ответственному за ПДн и ИБ"],
   ["INFO", "Инфо", "факты без действий — админу"]];

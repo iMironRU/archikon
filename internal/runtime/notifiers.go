@@ -11,6 +11,7 @@ import (
 	"github.com/archikon/archikon/internal/notify/email"
 	maxbot "github.com/archikon/archikon/internal/notify/max"
 	"github.com/archikon/archikon/internal/notify/telegram"
+	"github.com/archikon/archikon/internal/notify/webhook"
 	"github.com/archikon/archikon/pkg/sdk"
 )
 
@@ -30,6 +31,8 @@ func BuildNotifier(pluginType string, config json.RawMessage) (sdk.NotifierPlugi
 		return telegram.New(config)
 	case sdk.NotifierMAX:
 		return maxbot.New(config)
+	case sdk.NotifierWebhook:
+		return webhook.New(config)
 	}
 	return nil, fmt.Errorf("%w: канал %q", ErrUnknownPlugin, pluginType)
 }
