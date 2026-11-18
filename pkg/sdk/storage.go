@@ -48,6 +48,23 @@ type StoragePlugin interface {
 	CheckQuota(ctx context.Context, creds []byte) (free, total int64, err error)
 }
 
+// ImmutabilityProbe — что хранилище реально говорит про незменяемость.
+// IsImmutable в манифесте — обещание конфигурации («мы ставим блокировку»),
+// а это — проверка факта: включён ли Object Lock на бакете и в каком режиме.
+type ImmutabilityProbe struct {
+	Supported bool   `json:"supported"`
+	Mode      string `json:"mode,omitempty"`   // COMPLIANCE | GOVERNANCE
+	Days      int    `json:"days,omitempty"`   // срок по умолчанию на бакете
+	Reason    string `json:"reason,omitempty"` // почему нет: словами для оператора
+}
+
+// ImmutabilityProber — необязательное дополнение назначения: спросить хранилище,
+// сможет ли оно не дать удалить объект. Ядро зовёт его при проверке доступа и
+// при создании назначения с блокировкой — чтобы «immutable» не осталось на бумаге.
+type ImmutabilityProber interface {
+	ProbeImmutability(ctx context.Context, creds []byte) (ImmutabilityProbe, error)
+}
+
 // PartialSweeper — необязательное дополнение плагина, который пишет через
 // временное имя (*.part-*) и переименование (v1.22). Временный файл, брошенный
 // упавшим процессом, никто не видит (List его прячет) и никто не удаляет —

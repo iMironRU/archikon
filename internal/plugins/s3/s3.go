@@ -18,6 +18,7 @@ import (
 	"path"
 	"sort"
 	"strings"
+	"time"
 
 	"github.com/minio/minio-go/v7"
 	"github.com/minio/minio-go/v7/pkg/credentials"
@@ -40,6 +41,12 @@ type Config struct {
 	QuotaBytes int64 `json:"quota_bytes,omitempty"`
 	// PartSizeMB — размер части multipart-загрузки; по умолчанию 16 МБ.
 	PartSizeMB int64 `json:"part_size_mb,omitempty"`
+	// LockMode — режим Object Lock: COMPLIANCE (никто, включая админа, не удалит
+	// до срока) или GOVERNANCE (снимается с правом bypass). Пусто — блокировки нет.
+	LockMode string `json:"lock_mode,omitempty"`
+	// LockDays — на сколько дней блокируется каждый объект. Обязателен вместе с
+	// LockMode: блокировка без срока ничего не защищает.
+	LockDays int `json:"lock_days,omitempty"`
 }
 
 // Credentials — ключ доступа из S_Secrets.
@@ -91,6 +98,9 @@ func New(raw json.RawMessage) (*Plugin, error) {
 		}
 		prefix += "/"
 	}
+	if err := checkLock(cfg.LockMode, cfg.LockDays); err != nil {
+		return nil, err
+	}
 	partSize := cfg.PartSizeMB
 	if partSize <= 0 {
 		partSize = 16
@@ -108,9 +118,12 @@ func (p *Plugin) Manifest() sdk.StorageManifest {
 	return sdk.StorageManifest{
 		PluginType:        sdk.StorageS3,
 		SupportsStreaming: true, // multipart: размер заранее знать не нужно
-		// TODO(§9.2): WORM — Object Lock в режиме compliance. Versioning без
-		// lock — не immutable, а Object Lock пока не проверяем и не ставим.
-		IsImmutable:       false,
+		// Immutable — только если оператор задал блокировку. Это обещание
+		// конфигурации («каждый объект пишется с Object Lock»), а не вера на
+		// слово: факт проверяется пробой (ProbeImmutability) при создании и
+		// проверке доступа, а запись без поддержки lock на бакете падает
+		// с понятной ошибкой — молча «immutable» не бывает.
+		IsImmutable:       p.cfg.LockMode != "",
 		ServerSideEncrypt: false,
 		// Незавершённый multipart объекта не создаёт — оборванная заливка
 		// не оставит под ключом обрубок. Докачку частей не реализуем.
@@ -168,11 +181,24 @@ func (p *Plugin) Put(ctx context.Context, key string, r io.Reader, creds []byte)
 		return 0, fmt.Errorf("проверить ключ %s: %w", key, err)
 	}
 
-	info, err := c.PutObject(ctx, p.cfg.Bucket, full, r, -1, minio.PutObjectOptions{
+	opts := minio.PutObjectOptions{
 		PartSize:    p.partSize,
 		ContentType: "application/octet-stream",
-	})
+	}
+	if p.cfg.LockMode != "" {
+		mode := minio.Compliance
+		if p.cfg.LockMode == lockGovernance {
+			mode = minio.Governance
+		}
+		opts.Mode = mode
+		opts.RetainUntilDate = time.Now().UTC().AddDate(0, 0, p.cfg.LockDays)
+	}
+	info, err := c.PutObject(ctx, p.cfg.Bucket, full, r, -1, opts)
 	if err != nil {
+		if p.cfg.LockMode != "" && looksLikeLockRejection(err) {
+			return 0, fmt.Errorf("хранилище не приняло блокировку %s на %d дн. — включите Object Lock на бакете (только при создании бакета): %w",
+				p.cfg.LockMode, p.cfg.LockDays, err)
+		}
 		return 0, fmt.Errorf("записать %s: %w", key, err)
 	}
 	return info.Size, nil

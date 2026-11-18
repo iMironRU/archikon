@@ -19,6 +19,11 @@ type SpaceReport struct {
 	// заодно и проверка доступа.
 	Err       string
 	CheckedAt time.Time
+	// Immutability — что хранилище ответило про Object Lock (nil — не спрашивали:
+	// назначение не умеет или заблокирован не будет).
+	Immutability *sdk.ImmutabilityProbe
+	// ImmutabilityErr — спросить не удалось (сеть, ключи): это не «lock есть».
+	ImmutabilityErr string
 }
 
 // DefaultLowSpacePct — порог «мало места» по умолчанию: свободно меньше 10 %.
@@ -45,19 +50,51 @@ func MeasureSpace(ctx context.Context, db *sql.DB, dests Destinations, destinati
 		rep.Unlimited, rep.Free, rep.Total = true, 0, 0
 	}
 
+	// Тот же проход спрашивает про неизменяемость: оператору нужно знать до
+	// первой копии, действительно ли хранилище не даст удалить объект, а не
+	// верить галочке в описании назначения.
+	if prober, ok := storage.(sdk.ImmutabilityProber); ok && storage != nil {
+		probe, perr := prober.ProbeImmutability(ctx, creds)
+		if perr != nil {
+			rep.ImmutabilityErr = perr.Error()
+		} else {
+			rep.Immutability = &probe
+		}
+	}
+
 	var free, total, errText any
 	if rep.Err != "" {
 		errText = rep.Err
 	} else if !rep.Unlimited {
 		free, total = rep.Free, rep.Total
 	}
+	var immutable bool
+	var mode, reason any
+	var days any
+	if rep.Immutability != nil {
+		immutable = rep.Immutability.Supported
+		if rep.Immutability.Mode != "" {
+			mode = rep.Immutability.Mode
+		}
+		if rep.Immutability.Days > 0 {
+			days = rep.Immutability.Days
+		}
+		if rep.Immutability.Reason != "" {
+			reason = rep.Immutability.Reason
+		}
+	} else if rep.ImmutabilityErr != "" {
+		reason = "проверить не удалось: " + rep.ImmutabilityErr
+	}
 	_, _ = db.ExecContext(context.WithoutCancel(ctx),
-		`INSERT INTO S_DestinationSpace (destination_ref, free_bytes, total_bytes, error, checked_at)
-		 VALUES (?, ?, ?, ?, ?)
+		`INSERT INTO S_DestinationSpace (destination_ref, free_bytes, total_bytes, error, checked_at,
+		                                 immutable, immutable_mode, immutable_days, immutable_reason)
+		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
 		 ON CONFLICT(destination_ref) DO UPDATE SET
 		     free_bytes = excluded.free_bytes, total_bytes = excluded.total_bytes,
-		     error = excluded.error, checked_at = excluded.checked_at`,
-		destinationID, free, total, errText, rep.CheckedAt)
+		     error = excluded.error, checked_at = excluded.checked_at,
+		     immutable = excluded.immutable, immutable_mode = excluded.immutable_mode,
+		     immutable_days = excluded.immutable_days, immutable_reason = excluded.immutable_reason`,
+		destinationID, free, total, errText, rep.CheckedAt, immutable, mode, days, reason)
 	return rep
 }
 

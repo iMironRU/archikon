@@ -25,6 +25,21 @@ type spaceView struct {
 	CheckedAt time.Time `json:"checked_at"`
 }
 
+// immutabilityView — что хранилище ответило про Object Lock (v1.36).
+// Отличается от поля endpoint.lock_mode: там намерение оператора, здесь факт.
+type immutabilityView struct {
+	// Supported — Object Lock на бакете включён: запись с блокировкой пройдёт.
+	Supported bool `json:"supported"`
+	// Mode и Days — что стоит на бакете по умолчанию.
+	Mode string `json:"mode,omitempty"`
+	Days int    `json:"days,omitempty"`
+	// Required — оператор просил блокировку в описании назначения.
+	Required bool `json:"required"`
+	// Reason — почему нет: словами для оператора (что включить и где).
+	Reason    string    `json:"reason,omitempty"`
+	CheckedAt time.Time `json:"checked_at"`
+}
+
 func newSpaceView(checked time.Time, free, total sql.NullInt64, errText string) *spaceView {
 	v := &spaceView{Error: errText, CheckedAt: checked.UTC()}
 	switch {
@@ -74,6 +89,20 @@ func (s *Server) handleDestinationProbe(w http.ResponseWriter, r *http.Request) 
 					view.Unlimited = true
 				}
 			}
+			// Просили блокировку — спрашиваем бакет, включён ли Object Lock, и
+			// отказываем до создания: иначе первая же копия упадёт ночью, а
+			// «immutable» окажется словом в описании.
+			if err == nil && endpointWantsLock(string(endpoint)) {
+				probe, perr := probeLock(ctx, storage, body.Credentials)
+				out["immutability"] = probe
+				if perr != nil {
+					err = perr
+				} else if !probe.Supported {
+					err = errors.New("на бакете не включён Object Lock — первая же копия не сможет поставить блокировку. " +
+						"Включите его при создании бакета (MinIO: `mc mb --with-lock`; S3: Object Lock при создании) " +
+						"или заведите назначение без блокировки")
+				}
+			}
 		}
 	}
 	if err != nil {
@@ -82,6 +111,23 @@ func (s *Server) handleDestinationProbe(w http.ResponseWriter, r *http.Request) 
 	out["ok"] = err == nil
 	s.logf("роль %s: проба хранилища %s: %s", roleOf(r.Context()), body.PluginType, okOr(view.Error))
 	writeJSON(w, http.StatusOK, out)
+}
+
+// probeLock спрашивает хранилище про Object Lock, если оно умеет отвечать.
+// Не умеет — считаем, что блокировки нет: обещать её без проверки нельзя.
+func probeLock(ctx context.Context, storage sdk.StoragePlugin, creds []byte) (*immutabilityView, error) {
+	view := &immutabilityView{Required: true, CheckedAt: time.Now().UTC()}
+	prober, ok := storage.(sdk.ImmutabilityProber)
+	if !ok {
+		view.Reason = "этот тип хранилища не умеет подтверждать Object Lock"
+		return view, nil
+	}
+	probe, err := prober.ProbeImmutability(ctx, creds)
+	if err != nil {
+		return view, err
+	}
+	view.Supported, view.Mode, view.Days, view.Reason = probe.Supported, probe.Mode, probe.Days, probe.Reason
+	return view, nil
 }
 
 // handleDestinationCheck — «проверить доступ» (v1.13): замер места сейчас.

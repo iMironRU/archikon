@@ -289,7 +289,9 @@ func (s *Server) handleDestinations(w http.ResponseWriter, r *http.Request) {
 	rows, err := s.DB.QueryContext(r.Context(),
 		`SELECT d.id, d.name, d.plugin_type, d.connection_endpoint, COALESCE(d.throttle_bps, 0),
 		        COALESCE(d.throttle_schedule, ''),
-		        sp.checked_at, sp.free_bytes, sp.total_bytes, COALESCE(sp.error, '')
+		        sp.checked_at, sp.free_bytes, sp.total_bytes, COALESCE(sp.error, ''),
+		        COALESCE(sp.immutable, 0), COALESCE(sp.immutable_mode, ''),
+		        COALESCE(sp.immutable_days, 0), COALESCE(sp.immutable_reason, '')
 		   FROM R_Destinations d
 		   LEFT JOIN S_DestinationSpace sp ON sp.destination_ref = d.id
 		  ORDER BY d.name`)
@@ -313,6 +315,9 @@ func (s *Server) handleDestinations(w http.ResponseWriter, r *http.Request) {
 		ThrottleNowBPS int64 `json:"throttle_now_bps"`
 		// Space — последний замер места и доступа (v1.13); нет — ещё не мерили.
 		Space *spaceView `json:"space,omitempty"`
+		// Immutability — включён ли на бакете Object Lock (v1.36). Пусто — не
+		// проверяли или назначение не умеет: верить описанию назначения нельзя.
+		Immutability *immutabilityView `json:"immutability,omitempty"`
 	}
 
 	out := []destination{}
@@ -326,9 +331,13 @@ func (s *Server) handleDestinations(w http.ResponseWriter, r *http.Request) {
 			checked     sql.NullTime
 			free, total sql.NullInt64
 			spaceErr    string
+			immutable   int
+			immMode     string
+			immDays     int
+			immReason   string
 		)
 		if err := rows.Scan(&item.ID, &item.Name, &item.PluginType, &endpoint, &item.ThrottleBPS, &schedule,
-			&checked, &free, &total, &spaceErr); err != nil {
+			&checked, &free, &total, &spaceErr, &immutable, &immMode, &immDays, &immReason); err != nil {
 			writeError(w, http.StatusInternalServerError, err.Error())
 			return
 		}
@@ -343,6 +352,11 @@ func (s *Server) handleDestinations(w http.ResponseWriter, r *http.Request) {
 		item.ThrottleNowBPS = settings.BitsAt(time.Now())
 		if checked.Valid {
 			item.Space = newSpaceView(checked.Time, free, total, spaceErr)
+			item.Immutability = &immutabilityView{
+				Supported: immutable == 1, Mode: immMode, Days: immDays,
+				Reason: immReason, CheckedAt: checked.Time.UTC(),
+				Required: endpointWantsLock(endpoint),
+			}
 		}
 		out = append(out, item)
 	}
@@ -389,6 +403,30 @@ func (s *Server) handleCreateDestination(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	body.Endpoint = endpoint
+
+	// Блокировку обещают только после проверки (v1.36): спрашиваем бакет, включён
+	// ли Object Lock, и отказываем до создания. Иначе «immutable» — это слово в
+	// описании, а первая же копия упадёт ночью на записи с retention.
+	if endpointWantsLock(string(endpoint)) {
+		storage, berr := runtime.BuildStorage(body.PluginType, endpoint)
+		if berr != nil {
+			writeError(w, http.StatusBadRequest, berr.Error())
+			return
+		}
+		ctx, cancel := context.WithTimeout(r.Context(), time.Minute)
+		probe, perr := probeLock(ctx, storage, body.Credentials)
+		cancel()
+		switch {
+		case perr != nil:
+			writeError(w, http.StatusBadGateway, "спросить хранилище про Object Lock: "+perr.Error())
+			return
+		case !probe.Supported:
+			writeError(w, http.StatusBadRequest, "на бакете не включён Object Lock — блокировку поставить некуда. "+
+				"Включите его при создании бакета (MinIO: `mc mb --with-lock`; S3: Object Lock при создании) "+
+				"или заведите назначение без блокировки")
+			return
+		}
+	}
 
 	id := uuid.NewString()
 	if err := s.recordIntent(r, intent.EntityDestination, id, intent.ActionCreate, intent.Destination{
@@ -579,4 +617,16 @@ func (s *Server) recordIntentCtx(ctx context.Context, entityType, entityID, acti
 		Payload:    raw,
 	})
 	return err
+}
+
+// endpointWantsLock — просит ли описание назначения блокировку (lock_mode).
+// Читаем только этот флаг: остальное описание разбирает плагин.
+func endpointWantsLock(endpoint string) bool {
+	var cfg struct {
+		LockMode string `json:"lock_mode"`
+	}
+	if json.Unmarshal([]byte(endpoint), &cfg) != nil {
+		return false
+	}
+	return cfg.LockMode != ""
 }

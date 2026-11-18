@@ -439,6 +439,20 @@ function storageCards(d) {
         progressBar(line.pct, line.tone));
     })();
 
+    // Блокировка: показываем ФАКТ, а не намерение. Оператор должен видеть, что
+    // бакет действительно не даст удалить копию, — иначе «immutable» остаётся
+    // словом в описании назначения.
+    const imm = x.immutability;
+    const lockLine = imm
+      ? el("div", { className: `pcard-line${imm.required && !imm.supported ? " danger-text" : ""}` },
+          "Блокировка копий: ",
+          el("b", {}, imm.supported
+            ? `включена${imm.mode ? ` · ${imm.mode}` : ""}${imm.days ? ` · ${imm.days} дн.` : ""}`
+            : "нет"),
+          imm.reason ? el("span", { className: "muted-2" }, ` — ${imm.reason}`) : "",
+          imm.required && !imm.supported ? el("span", {}, " · в описании задана, а бакет её не даёт") : "")
+      : "";
+
     const result = el("div", { className: "check-result flush", hidden: true });
     const checkBtn = button("Проверить доступ", { size: "md", onclick: async () => {
       checkBtn.disabled = true;
@@ -465,6 +479,7 @@ function storageCards(d) {
       brokenText(x.name) ? el("div", { className: "warn-note" }, "Имя испорчено кодировкой при создании — переименуйте хранилище.") : "",
       el("div", { className: "pcard-line mono-ish" }, where),
       usage,
+      lockLine,
       el("div", { className: "pcard-line" }, "Скорость сейчас: ", el("b", {}, fmtLimit(x.throttle_now_bps)),
         x.throttle_schedule?.windows?.length ? ` · окон расписания: ${x.throttle_schedule.windows.length}` : "",
         ` · обычно ${fmtLimit(x.throttle_bps)}`),
@@ -1006,16 +1021,28 @@ function s3Editor() {
   const keyId = el("input", { type: "text", autocomplete: "off" });
   const secret = el("input", { type: "password", autocomplete: "new-password" });
   const throttle = throttleInput();
+  // Блокировка (v1.36): «удалить нельзя до срока» — единственное, что делает
+  // приёмник защитой от шифровальщика. Проверяется при создании: бакет без
+  // Object Lock не примет запись с retention, и это выяснится здесь, а не ночью.
+  const lockMode = el("select", { className: "num-input wide" },
+    el("option", { value: "" }, "без блокировки — копию можно удалить"),
+    el("option", { value: "COMPLIANCE" }, "COMPLIANCE — не удалит даже админ"),
+    el("option", { value: "GOVERNANCE" }, "GOVERNANCE — снимается с правом bypass"));
+  const lockDays = el("input", { type: "number", min: "1", max: "3650", placeholder: "дней, например 60", className: "num-input" });
   const err = el("div", { className: "err" });
   const save = button("Создать и проверить", { kind: "primary", onclick: () => {
     err.textContent = "";
     if (!endpoint.value.trim() || !bucket.value.trim() || !keyId.value.trim() || !secret.value) {
       err.textContent = "Нужны адрес, бакет и ключ доступа."; return;
     }
+    if (lockMode.value && !(Number(lockDays.value) > 0)) {
+      err.textContent = "Для блокировки нужен срок в днях: бессрочная блокировка ничего не защищает."; return;
+    }
     const ep = { endpoint: endpoint.value.trim(), bucket: bucket.value.trim() };
     if (prefix.value.trim()) ep.prefix = prefix.value.trim();
     if (region.value.trim()) ep.region = region.value.trim();
     if (Number(quota.value) > 0) ep.quota_bytes = Math.round(Number(quota.value) * 1024 ** 3);
+    if (lockMode.value) { ep.lock_mode = lockMode.value; ep.lock_days = Number(lockDays.value); }
     createDestination({
       name: name.value.trim(), plugin_type: "s3", endpoint: ep, throttle_bps: mbpsToBps(throttle.value),
       credentials: { access_key_id: keyId.value.trim(), secret_access_key: secret.value },
@@ -1028,7 +1055,9 @@ function s3Editor() {
       el("div", { className: "hint" }, "Место через S3 не измерить: если у бакета есть квота, укажите — pre-flight будет считать от неё.")),
     field("Access key ID", keyId), field("Secret access key", secret),
     field("Ограничение скорости", el("div", { className: "inline-row" }, throttle, el("span", { className: "muted" }, "Мбит/с"))),
-    el("div", { className: "warn-note" }, "Versioning без Object Lock — не защита от удаления."),
+    field("Удаление копий", el("div", { className: "inline-row" }, lockMode, lockDays),
+      el("div", { className: "hint" }, "Object Lock требует включённого на бакете lock (MinIO: mc mb --with-lock) — " +
+        "включить его после создания бакета нельзя. Без блокировки копию может удалить любой, у кого есть ключи.")),
     err,
     el("div", { className: "side-actions" }, save, button("Отмена", { kind: "ghost-plain", onclick: closePanel })),
   );
