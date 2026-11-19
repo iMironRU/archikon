@@ -14,16 +14,21 @@ import (
 
 // lookupBinding — привязана ли координата к источнику (§5.3, память привязок).
 func lookupBinding(ctx context.Context, db *sql.DB, coordinate string) (sourceID string, found bool, err error) {
-	err = db.QueryRowContext(ctx,
-		`SELECT native_id FROM S_CoordinateBindings WHERE normalized_coordinate = ?`,
-		coordinate).Scan(&sourceID)
-	if errors.Is(err, sql.ErrNoRows) {
-		return "", false, nil
+	// Ищем координату и её известные формы: сетевой диск мог быть подключён
+	// другой буквой, а база при этом та же (v1.41).
+	for _, form := range append([]string{coordinate}, pathAliases(coordinate)...) {
+		err := db.QueryRowContext(ctx,
+			`SELECT native_id FROM S_CoordinateBindings WHERE normalized_coordinate = ?`,
+			form).Scan(&sourceID)
+		if errors.Is(err, sql.ErrNoRows) {
+			continue
+		}
+		if err != nil {
+			return "", false, fmt.Errorf("прочитать привязку координаты %s: %w", form, err)
+		}
+		return sourceID, true, nil
 	}
-	if err != nil {
-		return "", false, fmt.Errorf("прочитать привязку координаты %s: %w", coordinate, err)
-	}
-	return sourceID, true, nil
+	return "", false, nil
 }
 
 // fingerprintOf — отпечаток источника (родословная). Пусто, если самореферентна.
@@ -224,6 +229,18 @@ func bindCoordinateTx(ctx context.Context, tx *sql.Tx, coordinate, sourceID stri
 		 ON CONFLICT(normalized_coordinate) DO UPDATE SET native_id = excluded.native_id`,
 		coordinate, sourceID, confirmed); err != nil {
 		return fmt.Errorf("привязать координату %s: %w", coordinate, err)
+	}
+	// Ту же базу можно увидеть другой формой (`d:/bases/бп` и
+	// `//server/share/bases/бп`) — привязываем и её (v1.41). Координата при
+	// этом не меняется: она осталась той, какой её увидели.
+	for _, alias := range pathAliases(coordinate) {
+		if _, err := tx.ExecContext(ctx,
+			`INSERT INTO S_CoordinateBindings (normalized_coordinate, native_id, confirmed_by_operator)
+			 VALUES (?,?,?)
+			 ON CONFLICT(normalized_coordinate) DO NOTHING`,
+			alias, sourceID, confirmed); err != nil {
+			return fmt.Errorf("привязать вторую форму %s: %w", alias, err)
+		}
 	}
 	return nil
 }
