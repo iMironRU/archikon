@@ -7,6 +7,8 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"os"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -107,6 +109,10 @@ func (s *Server) handleSources(w http.ResponseWriter, r *http.Request) {
 		DataCategory  string `json:"data_category"`
 		PolicyID      string `json:"policy_id,omitempty"`
 		PolicyVersion int    `json:"policy_version,omitempty"`
+		// SizeBytes — размер файловой базы (файл 1Cv8.1CD) на момент ответа.
+		// Для клиент-серверных пусто: размер живёт в СУБД, и узнавать его надо
+		// у неё, а не догадкой по каталогу.
+		SizeBytes int64 `json:"size_bytes,omitempty"`
 		// Configuration — что за конфигурация в файловой базе (v1.37).
 		// Пусто у клиент-серверных и там, где помощник её не прочитал.
 		Configuration *configurationView `json:"configuration,omitempty"`
@@ -154,6 +160,9 @@ func (s *Server) handleSources(w http.ResponseWriter, r *http.Request) {
 		}
 		if settings != "" {
 			item.MethodSettings = json.RawMessage(settings)
+		}
+		if item.Type == scan.KindFile {
+			item.SizeBytes = fileBaseSize(item.Coordinate)
 		}
 		// Конфигурацию показываем, только когда её прочитали: пустая строка
 		// «проверяли, в базе нет» тоже имеет смысл — тогда остаётся время.
@@ -664,4 +673,17 @@ func (c *configurationView) Label() string {
 		return c.Name
 	}
 	return c.Name + " " + c.Version
+}
+
+// fileBaseSize — размер файла 1Cv8.1CD в каталоге базы. Ошибка чтения — не
+// повод ломать список: размер просто не показывается.
+func fileBaseSize(dir string) int64 {
+	if dir == "" {
+		return 0
+	}
+	info, err := os.Stat(filepath.Join(dir, scan.DatabaseFile))
+	if err != nil {
+		return 0
+	}
+	return info.Size()
 }

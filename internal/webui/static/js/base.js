@@ -36,6 +36,7 @@ async function renderBase(id, { soft = false } = {}) {
     baseHeader(s, st, policy, newest),
     whatHappened(s, st, newest),
     question ? natureCard(question, d.pending.count, d.sources) : "",
+    whatIsIt(s, points),
     el("div", { className: "base-grid" },
       protectionPanel(s, st, policy, d.destinations, points),
       accessPanel(s),
@@ -124,6 +125,38 @@ function whatHappened(s, st, newest) {
     el("div", { className: "banner-body" },
       el("div", { className: "banner-title" }, st.tone === "danger" ? "Что случилось" : st.word),
       ...lines));
+}
+
+// whatIsIt — «что за база» (v1.38): конфигурация, размер, как снята последняя
+// проверка восстановления. Оператор видит «Колос» и не знает, что это
+// «Силуэт», а через месяц не помнит, читали ли копию вообще.
+function whatIsIt(s, points) {
+  const cfg = s.configuration;
+  const cfgText = cfg && cfg.name
+    ? `${cfg.name}${cfg.version ? " " + cfg.version : ""}`
+    : el("span", { className: "muted" }, s.type === "FILE" ? "не прочитана" : "—");
+
+  const alive = points.filter((p) => p.artifact_state === "ALIVE");
+  const verified = alive.map((p) => p.last_deep_verify_at).filter(Boolean)
+    .sort((a, b) => new Date(b) - new Date(a))[0];
+
+  // Размер файловой базы — по файлу 1Cv8.1CD; у клиент-серверной он живёт
+  // в СУБД, и придумывать его по каталогу нельзя.
+  const size = s.size_bytes ? fmtBytes(s.size_bytes) : el("span", { className: "muted" }, "—");
+
+  return panel("Что за база", null,
+    kv(["Конфигурация", cfgText],
+      ["Размер", size],
+      ["Тип", kindTitle(s)],
+      ["Расположение", el("span", { className: "mono" }, s.coordinate)],
+      ["Проверка восстановления", verified
+        ? `последняя — ${fmtShort(verified)}`
+        : el("span", { className: "muted" }, alive.length ? "копии ни разу не проверялись" : "проверять пока нечего")]),
+    // Подсказка только там, где она что-то объясняет: пустая конфигурация у
+    // файловой базы — это либо нет помощника, либо база занята 1С.
+    s.type === "FILE" && !(cfg && cfg.name)
+      ? el("div", { className: "hint" }, "Конфигурацию читает помощник archikon-1cdinfo; если его нет в поставке или база открыта монопольно, поле остаётся пустым.")
+      : "");
 }
 
 // ── Панели «Защита» и «Доступ» ────────────────────────────────────────────
