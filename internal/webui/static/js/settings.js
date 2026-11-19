@@ -531,7 +531,7 @@ function channelWhere(c) {
   const cfg = c.config || {};
   switch (c.plugin_type) {
     case "email": return `${(cfg.to || []).join(", ")} · через ${cfg.host || "?"}${cfg.tls === "none" ? " · без шифрования" : ""}`;
-    case "telegram": return `чат ${cfg.chat_id ?? "?"}${cfg.thread_id ? ` · тема ${cfg.thread_id}` : ""}${cfg.api_url ? ` · ${cfg.api_url}` : ""}`;
+    case "telegram": return `чат ${cfg.chat_id ?? "?"}${cfg.thread_id ? ` · тема ${cfg.thread_id}` : ""}${cfg.api_url ? ` · ${cfg.api_url}` : ""}${cfg.proxy ? ` · через прокси ${cfg.proxy.replace(/^\w+:\/\//, "")}` : ""}`;
     case "max": return cfg.chat_id != null ? `чат ${cfg.chat_id}` : `пользователь ${cfg.user_id}`;
   }
   return "";
@@ -622,19 +622,34 @@ function channelForm(f, channels) {
   } else if (kind === "telegram") {
     const chat = text(cfg.chat_id, "-1001234567890 или @channel"), thread = el("input", { type: "number", min: "0", value: cfg.thread_id || "", className: "num-input", placeholder: "нет" });
     const apiURL = text(cfg.api_url, "https://api.telegram.org"), silent = el("input", { type: "checkbox", checked: !!cfg.silent });
+    // Прокси: в РФ api.telegram.org часто недоступен, и без туннеля канал молчит.
+    const proxy = text(cfg.proxy, "socks5://10.0.0.5:1080 или http://10.0.0.6:3128");
     const token = pw("123456:ABC… от @BotFather");
     fields = [field("Токен бота", token, el("div", { className: "hint" }, "Создайте бота у @BotFather, добавьте его в чат и напишите в чат что-нибудь.")),
       el("div", { className: "two" }, field("Чат", chat), field("Тема форума", thread)),
-      field("Адрес Bot API", apiURL, el("div", { className: "hint" }, "Пусто — api.telegram.org. Если он недоступен из сети сервера — свой Bot API-сервер или прокси.")),
+      field("Адрес Bot API", apiURL, el("div", { className: "hint" }, "Пусто — api.telegram.org. Свой сервер Bot API — если он у вас есть.")),
+      field("Прокси", proxy, el("div", { className: "hint" },
+        "Нужен там, где api.telegram.org недоступен (в РФ — обычное дело). Поддерживаются socks5:// и http://. "
+        + "Логин и пароль можно указать в адресе — тогда токен придётся ввести заново, потому что секреты хранятся вместе.")),
       el("label", { className: "check" }, silent, "без звука")];
     config = () => {
       const c = { chat_id: chat.value.trim() };
       if (Number(thread.value) > 0) c.thread_id = Number(thread.value);
       if (apiURL.value.trim()) c.api_url = apiURL.value.trim();
+      // Адрес без учётных данных — не секрет: живёт в описании канала.
+      const p = proxy.value.trim();
+      if (p && !p.includes("@")) c.proxy = p;
       if (silent.checked) c.silent = true;
       return c;
     };
-    creds = () => (token.value.trim() ? { token: token.value.trim() } : null);
+    creds = () => {
+      const t = token.value.trim(), p = proxy.value.trim();
+      const out = {};
+      if (t) out.token = t;
+      // Прокси с логином и паролем — секрет: только в S_Secrets.
+      if (p && p.includes("@")) out.proxy = p;
+      return Object.keys(out).length ? out : null;
+    };
   } else if (kind === "max") {
     const target = el("select", {}, el("option", { value: "chat", selected: cfg.user_id == null }, "в чат"), el("option", { value: "user", selected: cfg.user_id != null }, "пользователю"));
     const id = el("input", { type: "number", value: cfg.chat_id ?? cfg.user_id ?? "", className: "num-input wide", placeholder: "идентификатор" });

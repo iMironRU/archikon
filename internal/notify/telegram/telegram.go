@@ -17,7 +17,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"net"
 	"net/http"
 	"net/url"
 	"regexp"
@@ -59,6 +58,11 @@ type Config struct {
 	APIURL string `json:"api_url,omitempty"`
 	// Silent — доставлять без звука (disable_notification).
 	Silent bool `json:"silent,omitempty"`
+	// Proxy — адрес прокси без учётных данных: `socks5://host:1080` или
+	// `http://host:3128`. Нужен там, где api.telegram.org недоступен напрямую
+	// (в РФ это обычное дело). Логин и пароль — в Credentials, чтобы не
+	// попасть в журнал намерений и выгрузку.
+	Proxy string `json:"proxy,omitempty"`
 }
 
 // ChatID — id чата: число или @username. В JSON принимается и строкой,
@@ -79,9 +83,13 @@ func (c *ChatID) UnmarshalJSON(b []byte) error {
 	return nil
 }
 
-// Credentials — токен бота из S_Secrets.
+// Credentials — то, что не должно попадать в описание канала: токен бота и
+// прокси с учётными данными.
 type Credentials struct {
 	Token string `json:"token"`
+	// Proxy — полный адрес прокси, включая логин и пароль
+	// (`socks5://user:pass@host:1080`). Перекрывает Config.Proxy.
+	Proxy string `json:"proxy,omitempty"`
 }
 
 // Ошибки плагина.
@@ -133,14 +141,15 @@ func New(raw json.RawMessage) (*Plugin, error) {
 	if err != nil {
 		return nil, err
 	}
-	tr := &http.Transport{
-		Proxy:                 http.ProxyFromEnvironment,
-		DialContext:           (&net.Dialer{Timeout: 15 * time.Second, KeepAlive: 30 * time.Second}).DialContext,
-		ForceAttemptHTTP2:     true,
-		TLSHandshakeTimeout:   15 * time.Second,
-		ResponseHeaderTimeout: timeout,
-		IdleConnTimeout:       90 * time.Second,
-		MaxIdleConns:          4,
+	// Прокси задаётся в описании канала (без учётных данных) или приходит с
+	// токеном в секретах; на этапе New в сеть не ходим.
+	spec, err := parseProxy(cfg.Proxy)
+	if err != nil {
+		return nil, err
+	}
+	tr, err := transport(spec)
+	if err != nil {
+		return nil, err
 	}
 	return &Plugin{
 		cfg: cfg,
@@ -195,6 +204,15 @@ func (p *Plugin) Send(ctx context.Context, msg sdk.Message, creds []byte) error 
 	if err != nil {
 		return err
 	}
+	// Прокси мог прийти вместе с токеном: тогда клиент плагина не подходит.
+	parsed, perr := parseCredentials(creds)
+	if perr != nil {
+		return perr
+	}
+	client, err := p.clientFor(parsed)
+	if err != nil {
+		return err
+	}
 	text, err := render(msg)
 	if err != nil {
 		return err
@@ -207,7 +225,7 @@ func (p *Plugin) Send(ctx context.Context, msg sdk.Message, creds []byte) error 
 		DisableNotification: p.cfg.Silent,
 		LinkPreviewOptions:  linkPreview{IsDisabled: true},
 	}
-	if err := p.call(ctx, token, "sendMessage", req); err != nil {
+	if err := p.callWith(ctx, client, token, "sendMessage", req); err != nil {
 		return fmt.Errorf("отправить в Telegram: %w", err)
 	}
 	return nil
@@ -228,6 +246,12 @@ type linkPreview struct {
 
 // call — POST метода Bot API. ok:true — успех, иначе *APIError.
 func (p *Plugin) call(ctx context.Context, token, method string, body any) error {
+	return p.callWith(ctx, p.client, token, method, body)
+}
+
+// callWith — тот же вызов через заданный клиент: транспорт может отличаться,
+// если прокси пришёл в секретах канала.
+func (p *Plugin) callWith(ctx context.Context, client *http.Client, token, method string, body any) error {
 	b, err := json.Marshal(body)
 	if err != nil {
 		return fmt.Errorf("собрать запрос: %w", err)
@@ -241,7 +265,7 @@ func (p *Plugin) call(ctx context.Context, token, method string, body any) error
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Accept", "application/json")
-	resp, err := p.client.Do(req)
+	resp, err := client.Do(req)
 	if err != nil {
 		return redact(bareErr(err), token)
 	}
