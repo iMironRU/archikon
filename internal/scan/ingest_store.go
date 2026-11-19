@@ -126,12 +126,13 @@ func insertSource(ctx context.Context, db *sql.DB, candidate Candidate, lineage 
 		`INSERT INTO R_Sources
 		 (native_id, name, source_type, engine, normalized_coordinate, coordinate_form,
 		  lineage_fingerprint, connection_1c, connection_db, status,
-		  config_name, config_version, config_checked_at)
-		 VALUES (?,?,?,?,?,?,?,?,?, 'DISCOVERED', ?,?,?)`,
+		  config_name, config_version, config_checked_at, config_format, config_tables)
+		 VALUES (?,?,?,?,?,?,?,?,?, 'DISCOVERED', ?,?,?,?,?)`,
 		newID, candidate.Name, candidate.Kind, candidate.Engine,
 		candidate.Coordinate, candidate.CoordinateForm, fingerprint,
 		connection1C(candidate), connectionDB(candidate),
-		configName(candidate), configVersion(candidate), configCheckedAt(candidate)); err != nil {
+		configName(candidate), configVersion(candidate), configCheckedAt(candidate),
+		configFormat(candidate), configTables(candidate)); err != nil {
 		return "", fmt.Errorf("завести источник %s: %w", candidate.Name, err)
 	}
 	if err := recordCoordinateTx(ctx, tx, newID, candidate); err != nil {
@@ -153,6 +154,20 @@ func configName(c Candidate) any {
 		return nil
 	}
 	return c.ConfigName
+}
+
+func configFormat(c Candidate) any {
+	if c.ConfigFormat == "" {
+		return nil
+	}
+	return c.ConfigFormat
+}
+
+func configTables(c Candidate) any {
+	if c.ConfigTables <= 0 {
+		return nil
+	}
+	return c.ConfigTables
 }
 
 func configVersion(c Candidate) any {
@@ -261,11 +276,36 @@ func touchSource(ctx context.Context, db *sql.DB, sourceID string, candidate Can
 		        connection_db = COALESCE(?, connection_db),
 		        config_name = COALESCE(?, config_name),
 		        config_version = COALESCE(?, config_version),
-		        config_checked_at = COALESCE(?, config_checked_at)
+		        config_checked_at = COALESCE(?, config_checked_at),
+		        config_format = COALESCE(?, config_format),
+		        config_tables = COALESCE(?, config_tables)
 		  WHERE native_id = ?`,
 		connection1C(candidate), connectionDB(candidate),
-		configName(candidate), configVersion(candidate), configCheckedAt(candidate), sourceID); err != nil {
+		configName(candidate), configVersion(candidate), configCheckedAt(candidate),
+		configFormat(candidate), configTables(candidate), sourceID); err != nil {
 		return fmt.Errorf("отметить источник %s как видимый: %w", sourceID, err)
 	}
 	return nil
+}
+
+// findByCoordinate — источник, который уже занимает эту координату, независимо
+// от привязки. Нужен ровно для одного: не завести второй источник там, где
+// запись уже есть, но привязка ещё не поставлена (копия ждёт решения оператора).
+func findByCoordinate(ctx context.Context, db *sql.DB, coordinate string) (string, bool, error) {
+	if coordinate == "" {
+		return "", false, nil
+	}
+	var id string
+	err := db.QueryRowContext(ctx,
+		`SELECT native_id FROM R_Sources
+		  WHERE normalized_coordinate = ? AND status <> 'ABSORBED'
+		  ORDER BY (status = 'PARKED'), native_id
+		  LIMIT 1`, coordinate).Scan(&id)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", false, nil
+	}
+	if err != nil {
+		return "", false, fmt.Errorf("найти источник по координате %s: %w", coordinate, err)
+	}
+	return id, true, nil
 }

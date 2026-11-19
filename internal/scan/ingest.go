@@ -124,6 +124,19 @@ func ingestOverwrite(
 func ingestNewCoordinate(
 	ctx context.Context, db *sql.DB, candidate Candidate, lineage, markerDir string,
 ) (IngestResult, error) {
+	// Координата без привязки, но уже занятая источником — так бывает у копии,
+	// которая ждёт решения оператора: привязку копии ставит именно решение, и до
+	// него следующий проход скана заводил ещё одну такую же запись. Каждый скан
+	// плодил дубль, и список копий превращался в мусор (v1.42).
+	if knownID, ok, err := findByCoordinate(ctx, db, candidate.Coordinate); err != nil {
+		return IngestResult{Candidate: candidate}, err
+	} else if ok {
+		if err := touchSource(ctx, db, knownID, candidate); err != nil {
+			return IngestResult{Candidate: candidate, SourceID: knownID}, err
+		}
+		return IngestResult{Outcome: OutcomeNeedsAnswer, SourceID: knownID, Candidate: candidate}, nil
+	}
+
 	if lineage != "" {
 		return ingestByLineage(ctx, db, candidate, lineage)
 	}

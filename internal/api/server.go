@@ -92,6 +92,9 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/v1/sources/pending-decisions", s.handlePendingDecisions)
 	mux.HandleFunc("POST /api/v1/sources/protect", s.handleProtectBatch)
 	mux.HandleFunc("POST /api/v1/sources/{id}/recognition", s.handleRecognition)
+	// Переезд файловой базы: подсказка и осознанная перепривязка (v1.42).
+	mux.HandleFunc("GET /api/v1/sources/{id}/move-candidates", s.handleMoveCandidates)
+	mux.HandleFunc("POST /api/v1/sources/{id}/rebind", s.handleRebind)
 	mux.HandleFunc("PUT /api/v1/sources/{id}/protection", s.handleProtect)
 	mux.HandleFunc("DELETE /api/v1/sources/{id}/protection", s.handleUnprotect)
 	mux.HandleFunc("PUT /api/v1/sources/{id}/method-settings", s.handleMethodSettings)

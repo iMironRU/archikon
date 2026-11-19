@@ -437,3 +437,43 @@ func TestTouchSourceRefreshesConnectionDB(t *testing.T) {
 		t.Fatalf("координата изменилась при перескане: %s", got)
 	}
 }
+
+// Один каталог — один источник, даже если привязки ещё нет (v1.42).
+//
+// Копия, ждущая решения оператора, не привязана к координате намеренно. До
+// этой правки каждый следующий скан считал её новой и заводил ещё одну запись:
+// за пять проходов в списке появлялось пять одинаковых копий.
+func TestIngestDoesNotDuplicatePendingCopy(t *testing.T) {
+	db := openDB(t)
+	ctx := context.Background()
+
+	candidate := mssqlCandidate("Бухгалтерия", "srv-sql:1433/buh", "SRV-SQL", "buh")
+	original, err := Ingest(ctx, db, candidate, "family-guid-1", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	copied := mssqlCandidate("Бухгалтерия (тест)", "test-sql:1433/buh_test", "TEST-SQL", "buh_test")
+	first, err := Ingest(ctx, db, copied, "family-guid-1", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if first.Outcome != OutcomeCopy {
+		t.Fatalf("первый проход: %+v", first)
+	}
+
+	for i := 0; i < 3; i++ {
+		again, err := Ingest(ctx, db, copied, "family-guid-1", "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if again.SourceID != first.SourceID {
+			t.Fatalf("проход %d завёл новый источник %s вместо %s", i+2, again.SourceID, first.SourceID)
+		}
+	}
+	if got := countRows(t, db, `SELECT COUNT(*) FROM R_Sources WHERE source_type='CLIENT_SERVER'`); got != 2 {
+		t.Fatalf("источников %d, ожидалось 2 (оригинал и одна копия)", got)
+	}
+	if original.SourceID == first.SourceID {
+		t.Fatal("копия получила идентификатор оригинала")
+	}
+}

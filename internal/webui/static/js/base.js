@@ -25,6 +25,13 @@ async function renderBase(id, { soft = false } = {}) {
     return;
   }
 
+  // Пропавшая файловая база могла просто переехать: скан завёл новый источник,
+  // а этот остался LOST. Показываем кандидатов — решает человек (v1.42).
+  let moves = [];
+  if (s.status === "LOST") {
+    try { moves = await api(`/sources/${encodeURIComponent(id)}/move-candidates`); } catch { moves = []; }
+  }
+
   const st = baseState(s);
   const policy = policyOf(d.policies, s);
   const points = [...d.points].sort((a, b) => new Date(b.created_at) - new Date(a.created_at));
@@ -36,6 +43,7 @@ async function renderBase(id, { soft = false } = {}) {
     baseHeader(s, st, policy, newest),
     whatHappened(s, st, newest),
     question ? natureCard(question, d.pending.count, d.sources) : "",
+    moves.length ? movePanel(s, moves) : "",
     whatIsIt(s, points),
     el("div", { className: "base-grid" },
       protectionPanel(s, st, policy, d.destinations, points),
@@ -125,6 +133,45 @@ function whatHappened(s, st, newest) {
     el("div", { className: "banner-body" },
       el("div", { className: "banner-title" }, st.tone === "danger" ? "Что случилось" : st.word),
       ...lines));
+}
+
+// movePanel — «похоже, база переехала»: отпечаток совпал, но путь другой.
+//
+// Связывать автоматически нельзя: две базы одной конфигурации — обычное дело, и
+// ошибка склеит историю двух разных баз. Поэтому — кнопка и объяснение, что
+// именно произойдёт.
+function movePanel(s, moves) {
+  const rows = moves.map((c) => el("div", { className: "item" },
+    el("span", { className: "grow" },
+      el("span", { className: "item-title" }, c.name),
+      el("span", { className: "item-sub mono" }, c.coordinate),
+      el("span", { className: "item-sub muted" },
+        [c.size_bytes ? fmtBytes(c.size_bytes) : "",
+          c.size_delta ? `отличие ${c.size_delta > 0 ? "+" : ""}${fmtBytes(Math.abs(c.size_delta))}` : "размер тот же"]
+          .filter(Boolean).join(" · "))),
+    button("Это та же база", { kind: "primary", size: "sm", onclick: () => rebind(s, c) })));
+
+  return panel("Похоже, база переехала", el("span", { className: "muted" }, "отпечаток совпал"),
+    el("div", { className: "hint" },
+      "Конфигурация и версия совпадают с базой по другому пути. Если это она — свяжите: "
+      + "копии и история останутся за этой базой, а дубль уйдёт из списков."),
+    el("div", { className: "list" }, ...rows));
+}
+
+async function rebind(s, cand) {
+  const ok = await confirmDialog({
+    title: `Связать «${s.name}» с базой по пути ${cand.coordinate}?`,
+    text: "Эта база получит новый адрес. Все копии и история останутся у неё, а вторая запись уйдёт в архив.",
+    ok: "Связать",
+  });
+  if (!ok) return;
+  try {
+    const r = await api(`/sources/${encodeURIComponent(s.native_id)}/rebind`, {
+      method: "POST", body: { target_id: cand.source_id },
+    });
+    toast(`Связано: ${r.coordinate}`);
+    reroute({ soft: false });
+  } catch (e) { toast(e.message, true); }
 }
 
 // whatIsIt — «что за база» (v1.38): конфигурация, размер, как снята последняя

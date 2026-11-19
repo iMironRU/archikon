@@ -42,10 +42,24 @@ type configCacheEntry struct {
 
 // ConfigInfo — то, что удалось узнать о конфигурации базы.
 type ConfigInfo struct {
-	Name        string `json:"config_name"`
-	Version     string `json:"config_version"`
-	Incomplete  bool   `json:"update_incomplete"`
+	Name       string `json:"config_name"`
+	Version    string `json:"config_version"`
+	Incomplete bool   `json:"update_incomplete"`
+	// Format и Tables — часть отпечатка базы: по ним две базы с одинаковой
+	// конфигурацией различимы (v1.42).
+	Format string `json:"format_version"`
+	Tables int    `json:"table_count"`
+	// FormatError — текст ошибки разбора; имя при этом пустое.
 	FormatError string `json:"error"`
+}
+
+// Fingerprint — короткая подпись «что это за база» для сравнения при переезде.
+// Размер сюда не входит: он меняется каждый день от работы бухгалтерии.
+func (c ConfigInfo) Fingerprint() string {
+	if c.Name == "" {
+		return ""
+	}
+	return c.Name + "|" + c.Version + "|" + c.Format
 }
 
 // Label — «Имя версия» для показа оператору; пустое, если имя не прочиталось.

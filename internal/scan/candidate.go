@@ -60,6 +60,9 @@ type Candidate struct {
 	// а база при этом остаётся той же.
 	ConfigName    string
 	ConfigVersion string
+	// ConfigFormat и ConfigTables — части отпечатка (v1.42).
+	ConfigFormat string
+	ConfigTables int
 	// ConfigIncomplete — конфигурация в процессе обновления (если помощник
 	// это сообщил). Полезно знать до снятия копии, а не после.
 	ConfigIncomplete bool

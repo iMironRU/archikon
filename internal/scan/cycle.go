@@ -63,6 +63,7 @@ func CycleWith(ctx context.Context, db *sql.DB, prober *ConfigProber, providers 
 			if prober != nil {
 				if info, ok := prober.Probe(ctx, filepath.Join(candidate.Path, DatabaseFile)); ok {
 					candidate.ConfigName, candidate.ConfigVersion = info.Name, info.Version
+					candidate.ConfigFormat, candidate.ConfigTables = info.Format, info.Tables
 					candidate.ConfigIncomplete = info.Incomplete
 				}
 			}
