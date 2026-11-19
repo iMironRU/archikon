@@ -330,6 +330,18 @@ function policyEditor(current, d) {
         radioCard("dest", x.id, x.id === dest, `${storageKind(x.plugin_type)} · ${x.name}`, spaceLine(x).text, () => { dest = x.id; })))
     : el("div", { className: "warn-note" }, "Хранилищ нет — копиям некуда ложиться. Заведите хранилище в разделе «Хранилища».");
 
+  // Предел параллельности. По умолчанию 1 — безопасно; больше имеет смысл
+  // только когда базы лежат на разных экземплярах СУБД (v1.45).
+  let parallel = current?.max_parallel || 1;
+  const parallelHint = el("div", { className: "hint" });
+  const syncParallel = () => {
+    parallelHint.textContent = parallel === 1
+      ? "Одна копия за раз — безопасный выбор: диск и VSS не делятся между задачами."
+      : `До ${parallel} копий одновременно. Базы одного экземпляра СУБД всё равно пойдут по очереди.`;
+  };
+  const parallelCards = el("div", { className: "rcards four" }, ...[1, 2, 3, 4].map((n) =>
+    radioCard("parallel", String(n), parallel === n, String(n), n === 1 ? "по одной" : "одновременно", () => { parallel = n; syncParallel(); })));
+
   const err = el("div", { className: "err" });
   const next = current ? current.version + 1 : 1;
   const consequences = current ? el("div", { className: "note" }, icon("info", 16, "muted"), el("span", {},
@@ -355,6 +367,9 @@ function policyEditor(current, d) {
       verification_rules: current?.verification_rules || { deep_verify_days: 7 },
       encryption_enabled: current ? current.encryption_enabled : true,
       naming_template: current?.naming_template || "{base}_{date}_{time}_{short}",
+      // Предел параллельности: по умолчанию 1 (одна база за раз). Меняется
+      // осознанно — конкуренция за диск SQL-сервера не ускоряет копии.
+      max_parallel: parallel,
       destinations: [dest],
     };
     save.disabled = true;
@@ -376,6 +391,7 @@ function policyEditor(current, d) {
   syncSched();
   syncMethod();
   syncGFS();
+  syncParallel();
   return el("section", { className: "side-panel" },
     panelTitle(current ? `Новая версия «${current.name}»` : "Новая политика",
       current ? `Версия ${next} заменит версию ${current.version}. Прежняя останется в истории.` : "Когда снимать копию, каким способом, сколько хранить и куда класть."),
@@ -384,6 +400,7 @@ function policyEditor(current, d) {
     field("Способ", methods, methodWarn),
     field("Сколько копий хранить", presets, custom, depth),
     field("Куда класть копии", dests),
+    field("Сколько копий одновременно", parallelCards, parallelHint),
     consequences,
     err,
     el("div", { className: "side-actions" }, save, button("Отмена", { kind: "ghost-plain", onclick: closePanel })),

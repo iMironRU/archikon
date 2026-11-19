@@ -50,6 +50,7 @@ func (s *Server) handleBackupNow(w http.ResponseWriter, r *http.Request) {
 	case errors.Is(err, core.ErrNotProtected),
 		errors.Is(err, core.ErrSourceNotReady),
 		errors.Is(err, core.ErrTaskAlreadyRunning),
+		errors.Is(err, core.ErrServerBusy),
 		errors.Is(err, core.ErrAlreadyQueued):
 		writeError(w, http.StatusConflict, err.Error())
 	default:

@@ -47,6 +47,8 @@ type ProtectedSource struct {
 	NamingTemplate string
 	Encrypt        bool
 	Destinations   []string
+	// MaxParallel — предел одновременных копий этой политики (v1.45).
+	MaxParallel int
 
 	LastSuccessAt sql.NullTime
 	// LastFailureAt — конец последней упавшей задачи по расписанию (v1.19):
@@ -111,8 +113,10 @@ var ErrSourceNotReady = errors.New("источник не готов к копи
 
 // TickReport — что случилось за проход.
 type TickReport struct {
-	Started   []string // источники, по которым запущены задачи
-	Skipped   []string // заняты семафором или не подошло время
+	Started []string // источники, по которым запущены задачи
+	Skipped []string // заняты семафором или не подошло время
+	// Waiting — почему задача ждёт: предел политики или занятый сервер СУБД.
+	Waiting   []WaitReason
 	Failed    map[string]error
 	Rotation  SweepReport
 	RPOAlerts []string
@@ -153,6 +157,17 @@ func (s *Scheduler) Tick(ctx context.Context) (TickReport, error) {
 			continue
 		}
 		if !due {
+			report.Skipped = append(report.Skipped, src.NativeID)
+			continue
+		}
+
+		// Предел политики и правило «один экземпляр СУБД — одна копия» (v1.45).
+		// Это не ошибка: задача остаётся на следующий проход, а причина видна.
+		if ok, why, err := s.canStart(ctx, src); err != nil {
+			report.Failed[src.NativeID] = err
+			continue
+		} else if !ok {
+			report.Waiting = append(report.Waiting, WaitReason{SourceID: src.NativeID, Reason: why})
 			report.Skipped = append(report.Skipped, src.NativeID)
 			continue
 		}
@@ -215,6 +230,18 @@ func (s *Scheduler) RunNow(ctx context.Context, sourceID, taskID string) error {
 	}
 	if src.Status != "OK" {
 		return fmt.Errorf("%w: статус %s", ErrSourceNotReady, src.Status)
+	}
+	// Ручной запуск тоже не должен ставить вторую копию на тот же экземпляр
+	// СУБД: оператору нужен результат, а не очередь внутри SQL Server.
+	if host := hostOf(src.Coordinate); host != "" && src.Engine != "" && src.Engine != "NONE" {
+		if busy, err := s.serverBusy(ctx, src.NativeID, host); err != nil {
+			return err
+		} else if busy {
+			if by := s.busySourceRef(ctx, src.NativeID, host); by != "" {
+				return fmt.Errorf("%w: сейчас идёт копия %s", ErrServerBusy, by)
+			}
+			return ErrServerBusy
+		}
 	}
 	return s.runLocked(ctx, src, taskID, StartedByOperator)
 }
@@ -489,6 +516,7 @@ func loadProtected(ctx context.Context, db *sql.DB, filter string, args ...any) 
 		        p.id, p.version, p.name, p.method_class, p.cron_schedule, p.timezone,
 		        p.retention_preset, p.retention_gfs, p.naming_template,
 		        p.encryption_enabled, p.destinations_json, p.created_at, s.protected_since,
+		        COALESCE(p.max_parallel, 1),
 		        (SELECT MAX(t.end_time) FROM D_BackupTasks t
 		          WHERE t.source_ref = s.native_id AND t.status = 'SUCCESS'),
 		        (SELECT MAX(t.end_time) FROM D_BackupTasks t
@@ -519,7 +547,8 @@ func loadProtected(ctx context.Context, db *sql.DB, filter string, args ...any) 
 			&src.Lineage, &src.DataCategory, &src.Configuration,
 			&src.PolicyID, &src.PolicyVersion, &src.PolicyName, &src.MethodClass,
 			&src.CronSchedule, &src.Timezone, &preset, &rawGFS, &src.NamingTemplate,
-			&encryption, &rawDests, &src.PolicyCreated, &src.ProtectedSince, &lastSuccess, &lastFailure,
+			&encryption, &rawDests, &src.PolicyCreated, &src.ProtectedSince,
+			&src.MaxParallel, &lastSuccess, &lastFailure,
 		); err != nil {
 			return nil, fmt.Errorf("разобрать защищаемый источник: %w", err)
 		}

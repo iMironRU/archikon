@@ -23,7 +23,10 @@ type Policy struct {
 	VerificationRules json.RawMessage `json:"verification_rules"`
 	EncryptionEnabled bool            `json:"encryption_enabled"`
 	NamingTemplate    string          `json:"naming_template"`
-	Destinations      []string        `json:"destinations"`
+	// MaxParallel — сколько копий по этой политике можно снимать одновременно
+	// (v1.45). По умолчанию 1: одна база за раз. Верхняя граница — 4.
+	MaxParallel  int      `json:"max_parallel"`
+	Destinations []string `json:"destinations"`
 	// Channels — устарело (v1.28): адресат определяется классом алерта.
 	// Поле ещё принимается от старых клиентов и игнорируется.
 	Channels []string `json:"channels,omitempty"`
@@ -139,12 +142,12 @@ func projectPolicy(ctx context.Context, tx *sql.Tx, e Event) error {
 		`INSERT INTO R_Policies
 		 (id, version, name, is_active, cron_schedule, timezone, method_class,
 		  retention_preset, retention_gfs, verification_rules, encryption_enabled,
-		  naming_template, destinations_json, channels_json)
-		 VALUES (?,?,?,1,?,?,?,?,?,?,?,?,?,?)`,
+		  naming_template, destinations_json, channels_json, max_parallel)
+		 VALUES (?,?,?,1,?,?,?,?,?,?,?,?,?,?,?)`,
 		e.EntityID, version, p.Name, p.CronSchedule, orDefault(p.Timezone, "UTC"),
 		p.MethodClass, p.RetentionPreset, rawOr(p.RetentionGFS, "{}"),
 		rawOr(p.VerificationRules, "{}"), boolToInt(p.EncryptionEnabled),
-		p.NamingTemplate, string(destinations), "[]")
+		p.NamingTemplate, string(destinations), "[]", clampParallel(p.MaxParallel))
 	if err != nil {
 		return fmt.Errorf("создать версию %d политики %s: %w", version, e.EntityID, err)
 	}
@@ -376,6 +379,20 @@ func rawOr(r json.RawMessage, def string) string {
 		return def
 	}
 	return string(r)
+}
+
+// clampParallel — предел одновременных копий: 1 по умолчанию, не больше 4.
+// Значение вне диапазона не роняет запись политики, а приводится к границе:
+// политика с «0» не должна остановить резервное копирование целиком.
+func clampParallel(n int) int {
+	switch {
+	case n <= 0:
+		return 1
+	case n > 4:
+		return 4
+	default:
+		return n
+	}
 }
 
 func boolToInt(b bool) int {

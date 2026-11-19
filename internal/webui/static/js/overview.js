@@ -54,13 +54,28 @@ async function renderOverview({ soft = false } = {}) {
         attention.length ? attention : allGood(d.sources),
       ),
       el("div", { className: "section-stack" },
-        el("section", { className: "section" }, overline("Задачи"), tasksPanel(d.tasks, d.sources, d.restores)),
+        el("section", { className: "section" }, overline("Задачи", parallelismNote(d)), tasksPanel(d.tasks, d.sources, d.restores)),
         el("section", { className: "section" }, overline("Хранилища и самобэкап"),
           storagePanel(d.destinations, d.selfbackup)),
       ),
     ),
   ), { soft });
   scheduleRefresh(busy);
+}
+
+// parallelismNote — «идёт N из M, ждут K» (v1.45).
+//
+// Без этой строки ожидание выглядит как поломка: задача не началась, в списке
+// ничего не происходит, а причина — предел политики или занятый сервер СУБД.
+function parallelismNote(d) {
+  const running = d.tasks.filter((t) => t.status === "RUNNING").length;
+  const waiting = d.sources.filter((s) => s.queued).length;
+  const limits = (d.policies || []).map((p) => p.max_parallel || 1);
+  const limit = limits.length ? Math.max(...limits) : 1;
+  if (!running && !waiting) return "";
+  const parts = [`идёт ${running} из ${limit}`];
+  if (waiting) parts.push(`ждут ${waiting}`);
+  return el("span", { className: "overline-note" }, parts.join(" · "));
 }
 
 // newestRestorable — свежая восстанавливаемая точка каждой базы.

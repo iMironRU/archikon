@@ -68,6 +68,7 @@ func TestBackupNowRefusals(t *testing.T) {
 		{"не под защитой", core.ErrNotProtected, http.StatusConflict},
 		{"источник не OK", fmt.Errorf("%w: статус LOST", core.ErrSourceNotReady), http.StatusConflict},
 		{"задача идёт", core.ErrTaskAlreadyRunning, http.StatusConflict},
+		{"сервер СУБД занят", core.ErrServerBusy, http.StatusConflict},
 		{"уже в очереди", core.ErrAlreadyQueued, http.StatusConflict},
 	}
 	for _, tc := range cases {

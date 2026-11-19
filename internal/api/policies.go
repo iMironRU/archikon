@@ -31,8 +31,10 @@ type policyView struct {
 	VerificationRules json.RawMessage `json:"verification_rules"`
 	EncryptionEnabled bool            `json:"encryption_enabled"`
 	NamingTemplate    string          `json:"naming_template"`
-	Destinations      json.RawMessage `json:"destinations"`
-	CreatedAt         time.Time       `json:"created_at"`
+	// MaxParallel — сколько копий по этой политике идёт одновременно (v1.45).
+	MaxParallel  int             `json:"max_parallel"`
+	Destinations json.RawMessage `json:"destinations"`
+	CreatedAt    time.Time       `json:"created_at"`
 
 	// Последствия правки — UI показывает их ДО создания версии (мастер
 	// §10.4): сколько источников перейдёт на новую версию и сколько точек
@@ -52,7 +54,7 @@ func (s *Server) handlePolicies(w http.ResponseWriter, r *http.Request) {
 	rows, err := s.DB.QueryContext(r.Context(),
 		`SELECT p.id, p.version, p.name, p.is_active, p.cron_schedule, p.timezone, p.method_class,
 		        p.retention_preset, p.retention_gfs, p.verification_rules, p.encryption_enabled,
-		        p.naming_template, p.destinations_json, p.created_at,
+		        p.naming_template, p.destinations_json, p.created_at, COALESCE(p.max_parallel, 1),
 		        (SELECT COUNT(*) FROM R_Sources s WHERE s.active_policy_id = p.id),
 		        (SELECT COUNT(*) FROM R_RecoveryPoints rp
 		           JOIN D_BackupTasks t ON t.id = rp.task_ref
@@ -76,7 +78,7 @@ func (s *Server) handlePolicies(w http.ResponseWriter, r *http.Request) {
 		)
 		if err := rows.Scan(&item.ID, &item.Version, &item.Name, &active, &item.Cron,
 			&item.Timezone, &item.MethodClass, &item.Retention, &gfs, &rules, &encrypted,
-			&item.NamingTemplate, &dests, &item.CreatedAt,
+			&item.NamingTemplate, &dests, &item.CreatedAt, &item.MaxParallel,
 			&item.SourcesCount, &item.AlivePointsCount, &item.VersionPointsCount); err != nil {
 			writeError(w, http.StatusInternalServerError, err.Error())
 			return
