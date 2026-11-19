@@ -34,7 +34,7 @@ func (s *Server) handleMoveCandidates(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	var (
 		kind, config, version, format, coordinate string
-		size                                     int64
+		size                                      int64
 	)
 	err := s.DB.QueryRowContext(r.Context(),
 		`SELECT source_type, COALESCE(config_name,''), COALESCE(config_version,''),
