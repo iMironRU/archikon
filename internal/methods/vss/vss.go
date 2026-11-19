@@ -38,9 +38,22 @@ type Strategy struct {
 	// (инв. 23) — он и добирает их, чтобы снимок не пережил задачу.
 	mu      sync.Mutex
 	unfreed []Snapshot
+
+	// facts — как снят последний артефакт (v1.40). Читается ядром сразу после
+	// Produce и уезжает в meta.yml; без этого «crash-consistent» остаётся
+	// знанием разработчика, а не свойством копии.
+	factsMu sync.Mutex
+	facts   sdk.SnapFacts
 }
 
 var _ sdk.MethodStrategy = (*Strategy)(nil)
+
+// SnapshotFacts — что ядро пишет в meta.yml точки.
+func (s *Strategy) SnapshotFacts() sdk.SnapFacts {
+	s.factsMu.Lock()
+	defer s.factsMu.Unlock()
+	return s.facts
+}
 
 // New — стратегия с теневым копированием этой платформы. stateDir — каталог
 // состояния инстанса: там ведётся журнал выданных снимков, по которому на
@@ -153,6 +166,13 @@ func (s *Strategy) Produce(
 	if err != nil {
 		return sdk.ProduceResult{}, err
 	}
+
+	// Открыта ли база прямо сейчас. Ответ не меняет решения снимать копию:
+	// снимок тома согласован на уровне файловой системы, и открытая база не
+	// портит его. Но это факт для meta.yml и для предупреждения при
+	// восстановлении, и он нужен до снимка: после него файл уже из снимка.
+	s.setFacts(sdk.SnapFacts{Mode: "crash-consistent", Paused: false,
+		InUse: infobaseInUse(filepath.Join(dir, DatabaseFile))})
 
 	snap, err := s.snapshots.Snapshot(ctx, dir)
 	if err != nil {
@@ -278,6 +298,12 @@ func (s *Strategy) Cleanup(_ context.Context, tempPath string) error {
 		}
 	}
 	return errors.Join(errs...)
+}
+
+func (s *Strategy) setFacts(f sdk.SnapFacts) {
+	s.factsMu.Lock()
+	s.facts = f
+	s.factsMu.Unlock()
 }
 
 func (s *Strategy) release(snap Snapshot) {

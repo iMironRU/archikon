@@ -81,6 +81,10 @@ async function restoreDialog(p, s) {
       el("div", { className: "sheet-sub" }, dot(ps.tone),
         `из копии ${fmtShort(p.created_at)} · ${fmtBytes(p.size_bytes)} · ${ps.tone === "ok" ? "проверена" : ps.word}`)),
     el("div", { className: "sheet-scroll" },
+      // Снимок тома снимается без остановки 1С (v1.40): об этом надо сказать
+      // ДО восстановления, а не удивляться «тестированию и исправлению» после.
+      p.snapshot_note ? el("div", { className: "note warn-note" }, icon("warning", 16, "warn"),
+        el("span", {}, p.snapshot_note)) : "",
       el("h3", { className: "overline" }, "Куда восстановить"),
       safe, over,
       el("div", { className: "note" }, icon("info", 16, "muted"),

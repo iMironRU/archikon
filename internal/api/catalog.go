@@ -42,6 +42,13 @@ type catalogPoint struct {
 	DestinationID   string `json:"destination_id"`
 	DestinationName string `json:"destination_name,omitempty"`
 	PluginType      string `json:"plugin_type"`
+
+	// Как снят артефакт (v1.40): у файловых баз снимок тома crash-consistent.
+	// Показывается при восстановлении, чтобы «после восстановления 1С просит
+	// тестирование и исправление» не было неожиданностью.
+	SnapshotMode  string `json:"snapshot_mode,omitempty"`
+	SnapshotInUse bool   `json:"snapshot_in_use,omitempty"`
+	SnapshotNote  string `json:"snapshot_note,omitempty"`
 }
 
 func (s *Server) handleCatalog(w http.ResponseWriter, r *http.Request) {
@@ -51,7 +58,8 @@ func (s *Server) handleCatalog(w http.ResponseWriter, r *http.Request) {
 	                 c.pinned, c.retention_frozen,
 	                 COALESCE(pol.retention_preset, ''), COALESCE(pol.retention_gfs, ''),
 	                 COALESCE(pol.timezone, ''),
-	                 c.destination_ref, COALESCE(dst.name, ''), c.plugin_type
+	                 c.destination_ref, COALESCE(dst.name, ''), c.plugin_type,
+	                 COALESCE(c.snapshot_mode, ''), COALESCE(c.snapshot_in_use, 0)
 	            FROM V_Catalog c
 	            LEFT JOIN R_Sources src ON src.native_id = c.source_ref
 	            LEFT JOIN R_Destinations dst ON dst.id = c.destination_ref
@@ -92,12 +100,15 @@ func (s *Server) handleCatalog(w http.ResponseWriter, r *http.Request) {
 			pinned, frozen                     int
 			verified                           sql.NullTime
 			preset, rawGFS, timezone           string
+			snapshotMode                       string
+			snapshotInUse                      int
 		)
 		if err := rows.Scan(&item.ID, &item.SourceRef, &item.SourceName, &item.Class, &item.Key,
 			&item.Size, &item.TrustStatus, &item.State, &restorable, &item.CreatedAt,
 			&verified, &daily, &weekly, &monthly, &pinned, &frozen,
 			&preset, &rawGFS, &timezone,
-			&item.DestinationID, &item.DestinationName, &item.PluginType); err != nil {
+			&item.DestinationID, &item.DestinationName, &item.PluginType,
+			&snapshotMode, &snapshotInUse); err != nil {
 			writeError(w, http.StatusInternalServerError, err.Error())
 			return
 		}
@@ -106,6 +117,12 @@ func (s *Server) handleCatalog(w http.ResponseWriter, r *http.Request) {
 		item.LastDeepVerifyAt = utcPtr(verified)
 		item.Keep = keepView{Daily: daily == 1, Weekly: weekly == 1, Monthly: monthly == 1}
 		item.Pinned, item.Frozen = pinned == 1, frozen == 1
+		item.SnapshotMode, item.SnapshotInUse = snapshotMode, snapshotInUse == 1
+		if snapshotMode != "" {
+			item.SnapshotNote = core.SnapshotNote(core.SnapFacts{
+				Mode: snapshotMode, InUse: snapshotInUse == 1,
+			})
+		}
 
 		// Оценка срока — у живой незакреплённой: закреплённая хранится
 		// бессрочно. У замороженной это не оценка, а календарь (v1.25).

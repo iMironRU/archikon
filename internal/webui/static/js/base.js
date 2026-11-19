@@ -397,7 +397,9 @@ function copiesSection(s, points) {
         dot(ps.tone, true),
         el("span", { className: "grow" },
           el("span", { className: "item-title" }, `${fmtShort(p.created_at)} · ${fmtBytes(p.size_bytes)}`),
-          el("span", { className: `item-sub ${ps.tone}-text` }, ps.long + (keep.length ? ` · ${keep.join(", ")}` : "")),
+          el("span", { className: `item-sub ${ps.tone}-text` }, ps.long
+            + (keep.length ? ` · ${keep.join(", ")}` : "")
+            + (p.snapshot_mode && !p.snapshot_paused ? " · без паузы записи" : "")),
           pinToggle(p)),
         pointAction(p, "sm", s));
     }));

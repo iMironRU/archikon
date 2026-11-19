@@ -9,6 +9,12 @@ import (
 	"golang.org/x/sys/windows"
 )
 
+// infobaseInUse — открыта ли база хоть кем-то. Для резервного копирования это
+// не запрет, а факт: снимок тома снимается и с открытой базы.
+func infobaseInUse(path string) bool {
+	return errors.Is(assertNotInUse(path), ErrInfobaseInUse)
+}
+
 // assertNotInUse — не держит ли базу открытой хоть один процесс.
 //
 // Пробуем открыть файл монопольно (без разделения): если его открыл клиент

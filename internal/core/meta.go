@@ -51,6 +51,18 @@ type MetaBackup struct {
 	Immutable   bool       `yaml:"immutable,omitempty"`
 	LockMode    string     `yaml:"lock_mode,omitempty"`
 	RetainUntil *time.Time `yaml:"retain_until,omitempty"`
+	// Snapshot — как снята копия: файловым базам 1С «тихий» снимок недоступен,
+	// и через год по этой записи видно, ждать ли реиндексации после восстановления.
+	Snapshot *MetaSnapshot `yaml:"snapshot,omitempty"`
+}
+
+// MetaSnapshot — целостность снимка на момент копии (v1.40).
+type MetaSnapshot struct {
+	Mode   string `yaml:"mode"`
+	Paused bool   `yaml:"paused"`
+	InUse  bool   `yaml:"in_use_at_snapshot"`
+	// Note — словами, что это значит при восстановлении.
+	Note string `yaml:"note,omitempty"`
 }
 
 type MetaPolicy struct {

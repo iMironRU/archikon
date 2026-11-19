@@ -86,6 +86,13 @@ type BackupResult struct {
 	Size     int64
 	Hash     string
 	Duration time.Duration
+
+	// Как снят артефакт (v1.40): снимок тома crash-consistent, и при
+	// восстановлении это важно. Хранится рядом с точкой, чтобы не читать
+	// meta.yml из хранилища ради предупреждения.
+	SnapshotMode   string
+	SnapshotPaused bool
+	SnapshotInUse  bool
 }
 
 // ErrTaskAlreadyRunning — семафор источника занят (инв. 22). Не ошибка,
@@ -233,6 +240,20 @@ func RunBackup(
 			meta.Backup.Immutable = true
 			meta.Backup.LockMode = mode
 			meta.Backup.RetainUntil = &until
+		}
+	}
+	// Как снята копия: файловым базам 1С «тихий» снимок недоступен, и через
+	// год по meta.yml видно, ждать ли реиндексации после восстановления.
+	if reporter, ok := req.Method.(sdk.SnapshotReporter); ok {
+		facts := reporter.SnapshotFacts()
+		if facts.Mode != "" {
+			meta.Backup.Snapshot = &MetaSnapshot{
+				Mode:   facts.Mode,
+				Paused: facts.Paused,
+				InUse:  facts.InUse,
+				Note:   snapshotNote(facts),
+			}
+			res.SnapshotMode, res.SnapshotPaused, res.SnapshotInUse = facts.Mode, facts.Paused, facts.InUse
 		}
 	}
 	rawMeta, err := meta.Marshal()
@@ -501,10 +522,12 @@ func insertPoint(ctx context.Context, db crypto.Execer, res BackupResult, req Ba
 	_, err := db.ExecContext(ctx,
 		`INSERT INTO R_RecoveryPoints
 		 (id, source_ref, task_ref, class_type, destination_ref, artifact_key,
-		  artifact_hash, artifact_size, trust_status, artifact_state, meta_yml_written)
-		 VALUES (?,?,?,?,?,?,?,?, 'UNCONFIRMED', 'ALIVE', 1)`,
+		  artifact_hash, artifact_size, trust_status, artifact_state, meta_yml_written,
+		  snapshot_mode, snapshot_paused, snapshot_in_use)
+		 VALUES (?,?,?,?,?,?,?,?, 'UNCONFIRMED', 'ALIVE', 1, ?,?,?)`,
 		res.PointID, req.SourceRef, res.TaskID, req.Method.Manifest().ClassType,
-		req.DestinationID, res.Key, res.Hash, res.Size)
+		req.DestinationID, res.Key, res.Hash, res.Size,
+		nullIfEmpty(res.SnapshotMode), res.SnapshotPaused, res.SnapshotInUse)
 	if err != nil {
 		return fmt.Errorf("создать точку %s: %w", res.PointID, err)
 	}
@@ -547,4 +570,23 @@ func orDefaultStarter(s string) string {
 		return StartedBySchedule
 	}
 	return s
+}
+
+// SnapFacts — то же, что sdk.SnapFacts, но для тех, кто читает факты из БД
+// (API каталога): без зависимости от пакета стратегий.
+type SnapFacts = sdk.SnapFacts
+
+// SnapshotNote — словами, что значит этот снимок при восстановлении.
+func SnapshotNote(f SnapFacts) string { return snapshotNote(f) }
+
+// snapshotNote — словами, что значит этот снимок при восстановлении. Одна
+// строка: читают её не разработчики, а дежурный в 4 утра.
+func snapshotNote(f sdk.SnapFacts) string {
+	if f.Paused {
+		return "запись 1С останавливалась на время снимка: восстановление не потребует реиндексации"
+	}
+	if f.InUse {
+		return "снимок тома без паузы записи, база была открыта: после восстановления 1С может предложить тестирование и исправление"
+	}
+	return "снимок тома без паузы записи, база была закрыта: данные согласованы, реиндексация не ожидается"
 }
