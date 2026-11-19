@@ -129,6 +129,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/v1/restores/{id}", s.handleRestoreStatus)
 	mux.HandleFunc("GET /api/v1/alerts", s.handleAlerts)
 	mux.HandleFunc("POST /api/v1/alerts/{id}/ack", s.handleAlertAck)
+	mux.HandleFunc("POST /api/v1/alerts/ack", s.handleAlertsAck)
 
 	mux.HandleFunc("GET /api/v1/settings/selfbackup", s.handleSelfBackupStatus)
 	mux.HandleFunc("PUT /api/v1/settings/selfbackup", s.handleSelfBackupSettings)

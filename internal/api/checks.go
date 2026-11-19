@@ -318,6 +318,64 @@ func (s *Server) handleAlertAck(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]string{"id": id, "acked_by": actor})
 }
 
+// handleAlertsAck — «подтвердить группу» (v1.39): одна причина даёт десятки
+// алертов, и подтверждать их по одному — работа, которую оператор делает
+// формально, не читая. Ответ — сколько подтверждено и сколько уже было.
+func (s *Server) handleAlertsAck(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		IDs []string `json:"ids"`
+	}
+	if err := decodeBody(r, &body); err != nil {
+		writeError(w, http.StatusBadRequest, "не разобрать запрос: "+err.Error())
+		return
+	}
+	// Предел — не из вредности: подтверждение идёт в одном запросе, и тысяча
+	// идентификаторов означает «оператор нажал не ту кнопку».
+	if len(body.IDs) == 0 {
+		writeError(w, http.StatusBadRequest, "нет идентификаторов алертов")
+		return
+	}
+	if len(body.IDs) > 500 {
+		writeError(w, http.StatusBadRequest, "за один раз — не больше 500 алертов")
+		return
+	}
+	actor := s.actorName(r.Context())
+	tx, err := s.DB.BeginTx(r.Context(), nil)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	defer tx.Rollback()
+	acked := 0
+	for _, id := range body.IDs {
+		var exists int
+		if err := tx.QueryRowContext(r.Context(),
+			`SELECT COUNT(*) FROM D_Alerts WHERE id = ?`, id).Scan(&exists); err != nil {
+			writeError(w, http.StatusInternalServerError, err.Error())
+			return
+		}
+		if exists == 0 {
+			continue
+		}
+		res, err := tx.ExecContext(r.Context(),
+			`INSERT INTO D_AlertAcks (alert_ref, acked_by) VALUES (?, ?) ON CONFLICT(alert_ref) DO NOTHING`,
+			id, actor)
+		if err != nil {
+			writeError(w, http.StatusInternalServerError, err.Error())
+			return
+		}
+		if n, _ := res.RowsAffected(); n > 0 {
+			acked++
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	s.logf("подтверждено алертов: %d (%s)", acked, actor)
+	writeJSON(w, http.StatusOK, map[string]any{"acked": acked, "acked_by": actor})
+}
+
 // actorName — кто действует, словами: имя выпущенного токена или переменная
 // окружения. Для отметок, которые читают люди (квитирование).
 func (s *Server) actorName(ctx context.Context) string {
