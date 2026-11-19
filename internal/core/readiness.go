@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"time"
 
 	"github.com/archikon/archikon/pkg/sdk"
@@ -81,12 +82,17 @@ func ProbeSource(ctx context.Context, db *sql.DB, methods MethodResolver, conns 
 	}
 
 	rep := Readiness{SourceID: sourceID, CheckedAt: now.UTC()}
+	var (
+		conn   sdk.ConnectionInfo
+		method sdk.MethodStrategy
+	)
 	method, name, err := methods(engine, class)
 	if err != nil {
 		rep.Status, rep.Reasons = "ERROR", []string{err.Error()}
 	} else {
 		rep.Method = name
-		conn, cerr := conns(ctx, ProtectedSource{NativeID: sourceID, Engine: engine})
+		var cerr error
+		conn, cerr = conns(ctx, ProtectedSource{NativeID: sourceID, Engine: engine})
 		var probe sdk.ProbeResult
 		if cerr == nil {
 			probe, cerr = method.Probe(ctx, conn)
@@ -100,6 +106,15 @@ func ProbeSource(ctx context.Context, db *sql.DB, methods MethodResolver, conns 
 	}
 	if rep.Reasons == nil {
 		rep.Reasons = []string{}
+	}
+
+	// Успешная проверка — единственный момент до первой копии, когда Архикон
+	// уже держит в руках креды и живое соединение. Значит именно здесь можно
+	// дочитать родословную, не дожидаясь ночной задачи: иначе окно, в котором
+	// базу нельзя опознать (переименовали сервер, переставили экземпляр),
+	// растягивается до первого бэкапа (v1.44).
+	if rep.Status == "READY" {
+		confirmLineageOnProbe(ctx, db, method, conn, sourceID)
 	}
 
 	reasons, _ := json.Marshal(rep.Reasons)
@@ -201,4 +216,41 @@ func RaiseDailyBy(ctx context.Context, db *sql.DB, a Alert, key, value string, n
 		return nil
 	}
 	return Raise(ctx, db, a)
+}
+
+// confirmLineageOnProbe дочитывает родословную сразу после удачной проверки.
+//
+// Ошибку не возвращаем и в статус не пишем: родословная — уточнение
+// идентичности, а не условие копирования. Не прочиталась — прочитается на
+// первой задаче, как раньше.
+func confirmLineageOnProbe(ctx context.Context, db *sql.DB, method sdk.MethodStrategy,
+	conn sdk.ConnectionInfo, sourceID string) {
+	if method == nil || !method.Manifest().ProvidesLineage {
+		return
+	}
+	var stored sql.NullString
+	if err := db.QueryRowContext(ctx,
+		`SELECT lineage_fingerprint FROM R_Sources WHERE native_id = ?`, sourceID).Scan(&stored); err != nil {
+		return
+	}
+	if stored.Valid && stored.String != "" {
+		return
+	}
+	// Короткий таймаут: проверка источника не должна висеть из-за лишнего
+	// запроса к СУБД, если та отвечает медленно.
+	cctx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	defer cancel()
+	lineage, err := method.ReadLineage(cctx, conn)
+	if err != nil || lineage == "" {
+		return
+	}
+	if _, err := db.ExecContext(context.WithoutCancel(ctx),
+		`UPDATE R_Sources SET lineage_fingerprint = ?
+		  WHERE native_id = ? AND (lineage_fingerprint IS NULL OR lineage_fingerprint = '')`,
+		lineage, sourceID); err != nil {
+		return
+	}
+	// Строка в журнале нужна поддержке: по ней видно, что идентичность базы
+	// закреплена проверкой, а не ночной задачей.
+	log.Printf("источник %s: родословная прочитана проверкой (%s)", sourceID, lineage)
 }
