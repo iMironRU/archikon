@@ -38,6 +38,9 @@ type catalogPoint struct {
 	// KeepUntil — оценка, а не обещание: при регулярных копиях слот точки
 	// выпадет из окна хранения к этому моменту (core.EstimateKeepUntil).
 	KeepUntil *time.Time `json:"keep_until,omitempty"`
+	// KeepReason — почему точка ещё жива, словами (v1.46). Пусто — кандидат
+	// на истечение: ни один слот её не держит.
+	KeepReason string `json:"keep_reason,omitempty"`
 	// Хранилище точки (v1.15): откуда пойдёт восстановление.
 	DestinationID   string `json:"destination_id"`
 	DestinationName string `json:"destination_name,omitempty"`
@@ -117,6 +120,9 @@ func (s *Server) handleCatalog(w http.ResponseWriter, r *http.Request) {
 		item.LastDeepVerifyAt = utcPtr(verified)
 		item.Keep = keepView{Daily: daily == 1, Weekly: weekly == 1, Monthly: monthly == 1}
 		item.Pinned, item.Frozen = pinned == 1, frozen == 1
+		item.KeepReason = core.KeepReason(
+			core.Keep{Daily: item.Keep.Daily, Weekly: item.Keep.Weekly, Monthly: item.Keep.Monthly},
+			item.Pinned, item.Frozen)
 		item.SnapshotMode, item.SnapshotInUse = snapshotMode, snapshotInUse == 1
 		if snapshotMode != "" {
 			item.SnapshotNote = core.SnapshotNote(core.SnapFacts{

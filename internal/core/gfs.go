@@ -186,3 +186,60 @@ func EstimateKeepUntil(created time.Time, keep Keep, gfs GFS, loc *time.Location
 	}
 	return until, !until.IsZero()
 }
+
+// KeepReason — почему точка ещё хранится, словами оператора (v1.46).
+//
+// Нужно для разбора «почему удалилось именно это» и «почему это ещё лежит»:
+// флаги слотов отвечают на вопрос «в каком окне», а не «почему». Пустая строка —
+// точка ничего не держит и является кандидатом на истечение.
+func KeepReason(k Keep, pinned, frozen bool) string {
+	if pinned {
+		return "закреплена вручную: не удаляется до снятия закрепления"
+	}
+	if frozen {
+		return "оставлена при снятии источника или слиянии: доживает по своим флагам"
+	}
+	var slots []string
+	if k.Daily {
+		slots = append(slots, "дня")
+	}
+	if k.Weekly {
+		slots = append(slots, "недели")
+	}
+	if k.Monthly {
+		slots = append(slots, "месяца")
+	}
+	switch len(slots) {
+	case 0:
+		return ""
+	case 1:
+		return "последняя копия " + slots[0] + " в окне хранения"
+	default:
+		return "последняя копия " + joinRu(slots) + " в окне хранения"
+	}
+}
+
+// joinRu — «дня, недели и месяца»: перечисление по-русски, без Оксфордской запятой.
+func joinRu(parts []string) string {
+	switch len(parts) {
+	case 0:
+		return ""
+	case 1:
+		return parts[0]
+	case 2:
+		return parts[0] + " и " + parts[1]
+	default:
+		out := ""
+		for i, p := range parts {
+			switch i {
+			case 0:
+				out = p
+			case len(parts) - 1:
+				out += " и " + p
+			default:
+				out += ", " + p
+			}
+		}
+		return out
+	}
+}

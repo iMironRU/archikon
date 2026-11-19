@@ -135,6 +135,14 @@ function whatHappened(s, st, newest) {
       ...lines));
 }
 
+// keepWhy — почему точка хранится: подсказка к строке хранения (v1.46).
+// Оператор видит «хранится до 1 мая», но не видит, какой слот её держит.
+function keepWhy(p) {
+  if (p.keep_reason) return p.keep_reason;
+  if (p.artifact_state !== "ALIVE") return "точка вне окна хранения: ждёт удаления";
+  return "";
+}
+
 // movePanel — «похоже, база переехала»: отпечаток совпал, но путь другой.
 //
 // Связывать автоматически нельзя: две базы одной конфигурации — обычное дело, и
@@ -444,7 +452,10 @@ function copiesSection(s, points) {
         dot(ps.tone, true),
         el("span", { className: "grow" },
           el("span", { className: "item-title" }, `${fmtShort(p.created_at)} · ${fmtBytes(p.size_bytes)}`),
-          el("span", { className: `item-sub ${ps.tone}-text` }, ps.long
+          el("span", {
+            className: `item-sub ${ps.tone}-text`,
+            title: keepWhy(p),
+          }, ps.long
             + (keep.length ? ` · ${keep.join(", ")}` : "")
             + (p.snapshot_mode && !p.snapshot_paused ? " · без паузы записи" : "")),
           pinToggle(p)),
