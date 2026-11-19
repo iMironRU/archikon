@@ -24,8 +24,16 @@ async function renderOverview({ soft = false } = {}) {
   const warn = d.sources.filter((s) => stateOf(s).tone === "warn" && s.status !== "PARKED");
   const newest = newestRestorable(d.points);
 
+  // Пропавшие базы показываются одной карточкой: когда выключен сервер 1С или
+  // недоступна СУБД, «пропадают» сразу все базы, и 40 одинаковых карточек
+  // прячут настоящую причину. Порог — от трёх: две базы ещё читаются поимённо.
+  const lost = danger.filter((s) => s.status === "LOST");
+  const restDanger = danger.filter((s) => s.status !== "LOST");
+  const lostCard = lost.length >= LOST_GROUP_MIN ? [lostGroupAttention(lost)] : null;
+
   const attention = [
-    ...danger.map((s) => baseAttention(s, stateOf(s), newest.get(s.native_id))),
+    ...(lostCard || lost.map((s) => baseAttention(s, stateOf(s), newest.get(s.native_id)))),
+    ...restDanger.map((s) => baseAttention(s, stateOf(s), newest.get(s.native_id))),
     ...warn.map((s) => baseAttention(s, stateOf(s), newest.get(s.native_id))),
     ...(d.pending.count ? [natureAttention(d.pending.items[0], d.pending.count)] : []),
     ...selfBackupAttention(d.selfbackup),
@@ -154,7 +162,10 @@ function baseAttention(s, st, point) {
   }
 
   const actions = [];
-  if (canOperate() && st.tone === "danger" && point) {
+  // «Восстановить» у пропавшей базы — неверный совет: восстанавливать некуда,
+  // а копии целы. Восстановление живёт в карточке базы, где видно место.
+  const lostNow = s.status === "LOST";
+  if (canOperate() && st.tone === "danger" && point && !lostNow) {
     actions.push(button("Восстановить", { kind: "primary", onclick: () => restoreDialog(point, s) }));
   } else if (canOperate() && st.tone !== "danger" && needsCredentials(s)) {
     actions.push(button("Задать учётку", { onclick: () => credentialsForm(s) }));
@@ -163,6 +174,40 @@ function baseAttention(s, st, point) {
 
   const iconName = st.tone === "danger" ? "error" : st.word.includes("без копии") ? "clock" : "warning";
   return attentionCard({ tone: st.tone, iconName, title: s.name, href, badge: st.word, text: parts.join(" "), actions });
+}
+
+// LOST_GROUP_MIN — с какого числа пропавших баз показывать сводную карточку.
+const LOST_GROUP_MIN = 3;
+
+// lostGroupAttention — одна карточка на общую причину «источник не виден».
+//
+// Оператору нужно не 40 имён, а ответ на два вопроса: «это одна причина или
+// сорок?» и «копии от этого не пропали?». Оба ответа здесь; имена — первые
+// пять, остальные числом.
+function lostGroupAttention(list) {
+  const names = list.slice(0, 5).map((s) => s.name);
+  const more = list.length - names.length;
+  const actions = [];
+  if (canOperate()) {
+    actions.push(button("Искать снова", { kind: "primary", onclick: async () => {
+      try {
+        await api("/settings/scan/run", { method: "POST" });
+        toast("Ищу базы");
+        setTimeout(() => reroute({ soft: true }), 2500);
+      } catch (e) { toast(e.message, true); }
+    } }));
+  }
+  actions.push(button("Показать список", { onclick: () => go("bases") }));
+  return attentionCard({
+    tone: "danger", iconName: "error",
+    title: `${list.length} ${plural(list.length, ["база пропала", "базы пропали", "баз пропали"])}`,
+    badge: "Пропали",
+    text: `${names.join(", ")}${more > 0 ? ` и ещё ${more}` : ""}. `
+      + "Сервер больше не видит эти базы: чаще всего выключен сервер 1С или СУБД, "
+      + "реже — базу перенесли или переименовали. Копии целы: пропажа источника "
+      + "не удаляет ни одной точки, восстановить каждую можно из её карточки.",
+    actions,
+  });
 }
 
 function natureAttention(item, count) {
