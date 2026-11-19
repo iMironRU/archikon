@@ -241,11 +241,15 @@ function Get-Package([bool]$preferLocal) {
 
 function Copy-Package([string]$from) {
   New-Item -ItemType Directory -Force -Path $InstallDir | Out-Null
-  foreach ($name in $PackageFiles) {
-    $src = Join-Path $from $name
-    if (Test-Path $src) {
-      if ((Resolve-Path $src).Path -ne (Join-Path $InstallDir $name)) { Copy-Item $src (Join-Path $InstallDir $name) -Force }
-    }
+  # Копируем всё, что пришло в архиве, а не только $PackageFiles: список
+  # файлов может расшириться в новом выпуске, а обновление запускает СТАРЫЙ,
+  # уже установленный archikon.ps1 — его список об этом ещё не знает. Так при
+  # 0.1.3 → 0.1.4 не скопировался помощник archikon-1cdinfo.exe: exe обновился,
+  # а конфигурация баз перестала читаться — без единой ошибки в журнале.
+  # В архиве лежат только файлы продукта, поэтому лишнего здесь не окажется.
+  Get-ChildItem -Path $from -File | ForEach-Object {
+    $dst = Join-Path $InstallDir $_.Name
+    if ($_.FullName -ne $dst) { Copy-Item $_.FullName $dst -Force }
   }
 }
 
@@ -593,6 +597,11 @@ function Update-Archikon {
     Fail "Обновление откатили, но служба не отвечает. Журнал: $DataDir\archikond.log"
   }
 
+  # Помощник чтения конфигурации мог не доехать (так было в 0.1.4): служба
+  # работает, а конфигурация баз молча пустая. Лучше сказать вслух.
+  if (-not (Test-Path (Join-Path $InstallDir "archikon-1cdinfo.exe"))) {
+    Warn "Нет archikon-1cdinfo.exe: конфигурация файловых баз не будет видна. Повторите: archikon.ps1 update -Force"
+  }
   if (-not $cfg) { $cfg = [pscustomobject]@{ port = $port } }
   $cfg | Add-Member -NotePropertyName version -NotePropertyValue $newVersion -Force
   $cfg | Add-Member -NotePropertyName updated_at -NotePropertyValue (Get-Date).ToString("s") -Force
