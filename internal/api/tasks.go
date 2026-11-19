@@ -4,8 +4,10 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"fmt"
 	"net/http"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/archikon/archikon/internal/core"
@@ -116,9 +118,34 @@ func (s *Server) handleTasks(w http.ResponseWriter, r *http.Request) {
 		limit = min(n, maxTaskLimit)
 	}
 
-	filter, args := "", []any{}
+	// Фильтры экрана «Задачи» (v1.38): статус и окно по времени. Собираются
+	// через AND, порядок не важен.
+	var conds []string
+	var args []any
 	if source := r.URL.Query().Get("source_id"); source != "" {
-		filter, args = ` WHERE t.source_ref = ?`, append(args, source)
+		conds = append(conds, `t.source_ref = ?`)
+		args = append(args, source)
+	}
+	if status := r.URL.Query().Get("status"); status != "" {
+		for _, one := range strings.Split(status, ",") {
+			if one = strings.TrimSpace(one); one != "" {
+				conds = append(conds, `t.status = ?`)
+				args = append(args, one)
+			}
+		}
+	}
+	if raw := r.URL.Query().Get("days"); raw != "" {
+		n, err := strconv.Atoi(raw)
+		if err != nil || n <= 0 || n > 365 {
+			writeError(w, http.StatusBadRequest, "days — от 1 до 365")
+			return
+		}
+		conds = append(conds, `t.start_time >= datetime('now', ?)`)
+		args = append(args, fmt.Sprintf("-%d days", n))
+	}
+	filter := ""
+	if len(conds) > 0 {
+		filter = " WHERE " + strings.Join(conds, " AND ")
 	}
 	tasks, err := s.queryTasks(r.Context(), filter+` ORDER BY t.start_time DESC, t.rowid DESC LIMIT ?`,
 		append(args, limit)...)

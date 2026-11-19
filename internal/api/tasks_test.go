@@ -299,3 +299,39 @@ func TestCatalogShowsDestination(t *testing.T) {
 		t.Fatalf("фильтр по чужому хранилищу: %d точек", n)
 	}
 }
+
+// Фильтры экрана «Задачи» (v1.38): статус и окно по времени считаются на
+// сервере, а не в браузере — иначе однажды «упавшие» покажут только тех, кто
+// попал в первые 50 строк истории.
+func TestTasksFilters(t *testing.T) {
+	env := newEnv(t, true)
+	seedPointUnderPolicy(t, env.db, "pol-1")
+	mustExecAPI(t, env, `UPDATE D_BackupTasks SET start_time = datetime('now','-2 days'), status = 'SUCCESS' WHERE id = 'task-1'`)
+	mustExecAPI(t, env, `INSERT INTO D_BackupTasks (id, source_ref, policy_id, policy_version, status, start_time, step_log)
+	                      VALUES ('task-old','src-1','pol-1',1,'FAILED', datetime('now','-40 days'), 'старый отказ')`)
+
+	// За сутки успешная задача не попадает: она двухдневная.
+	rec := env.do(t, http.MethodGet, "/api/v1/tasks?days=1", viewerToken, nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("код %d: %s", rec.Code, rec.Body)
+	}
+	if got := decode[[]taskView](t, rec); len(got) != 0 {
+		t.Fatalf("за сутки ожидалось 0 задач, получено %d", len(got))
+	}
+
+	// Упавшая 40 дней назад видна без окна и не видна в окне 30 дней.
+	rec = env.do(t, http.MethodGet, "/api/v1/tasks?status=FAILED", viewerToken, nil)
+	if got := decode[[]taskView](t, rec); len(got) != 1 || got[0].ID != "task-old" {
+		t.Fatalf("фильтр по статусу: %+v", got)
+	}
+	rec = env.do(t, http.MethodGet, "/api/v1/tasks?status=FAILED&days=30", viewerToken, nil)
+	if got := decode[[]taskView](t, rec); len(got) != 0 {
+		t.Fatalf("окно 30 дней не отсекло старую задачу: %+v", got)
+	}
+
+	// Неверное окно — 400, а не «тихо без фильтра».
+	rec = env.do(t, http.MethodGet, "/api/v1/tasks?days=0", viewerToken, nil)
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("days=0: код %d, ожидался 400", rec.Code)
+	}
+}

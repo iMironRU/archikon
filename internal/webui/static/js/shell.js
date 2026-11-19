@@ -12,6 +12,9 @@ const NAV = [
   { key: "overview", label: "Обзор", icon: "home", phone: true, desk: true },
   { key: "bases", label: "Базы", icon: "database", phone: true, desk: true },
   { key: "copies", label: "Копии", icon: "copies", phone: true, desk: true },
+  // Задачи — история запусков: ночью нужен ответ «что шло и что упало»,
+  // а не только каталог точек (v1.38).
+  { key: "tasks", label: "Задачи", icon: "clock", phone: true, desk: true },
   { key: "policies", label: "Политики", icon: "policy", desk: true },
   { key: "storage", label: "Хранилища", icon: "folder", desk: true },
   { key: "alerts", label: "Алерты", icon: "bell", phone: true, desk: true },
@@ -25,6 +28,7 @@ const ROUTES = {
   base: (arg, opts) => renderBase(arg, opts),
   restore: (arg, opts) => renderRestore(arg, opts),
   copies: (arg, opts) => renderCopies(opts),
+  tasks: (arg, opts) => renderTasks(opts),
   policies: (arg, opts) => renderPolicies("policies", opts),
   storage: (arg, opts) => renderPolicies("storage", opts),
   alerts: (arg, opts) => renderAlerts(opts),
@@ -36,7 +40,7 @@ const ROUTES = {
 // Какой пункт меню подсвечен на маршруте. На телефоне политики и настройки
 // живут в «Ещё».
 const NAV_OF = { base: "bases", restore: "bases", protect: "bases" };
-const PHONE_NAV_OF = { base: "bases", restore: "bases", protect: "bases", policies: "more", storage: "more", settings: "more" };
+const PHONE_NAV_OF = { base: "bases", restore: "bases", protect: "bases", policies: "more", storage: "more", settings: "more", tasks: "tasks" };
 
 function parseRoute() {
   const [name, ...rest] = location.hash.replace(/^#\/?/, "").split("/");
