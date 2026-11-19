@@ -232,6 +232,16 @@ func List(ctx context.Context, storage sdk.StoragePlugin, creds []byte) ([]Avail
 			Key: key, CreatedAt: meta.CreatedAt, SizeBytes: meta.SizeBytes, MasterFP: meta.MasterFP,
 		})
 	}
+	// Свежие сверху: по этому списку человек выбирает, из чего поднимать
+	// инстанс, а порядок хранилища (по именам объектов) к делу не относится.
+	// Хранилище отдаёт старые первыми — мастер показывал первым самый старый
+	// самобэкап, и «восстановиться» на неделю назад было одним нажатием.
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].CreatedAt.Equal(out[j].CreatedAt) {
+			return out[i].Key > out[j].Key
+		}
+		return out[i].CreatedAt.After(out[j].CreatedAt)
+	})
 	return out, nil
 }
 

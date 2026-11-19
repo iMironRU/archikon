@@ -290,3 +290,30 @@ func TestListNewestReturnsLatestFirst(t *testing.T) {
 		t.Fatalf("свежие самобэкапы: %+v", got)
 	}
 }
+
+// Список для мастера DR — свежие сверху (v1.43).
+//
+// Хранилище отдаёт объекты в порядке имён (старые первыми), и мастер показывал
+// первым самый старый самобэкап. В четыре утра это ровно тот выбор, после
+// которого «восстановились» на неделю назад.
+func TestListReturnsLatestFirst(t *testing.T) {
+	env := newEnv(t)
+	base := time.Date(2026, 10, 1, 3, 0, 0, 0, time.UTC)
+	for i := 0; i < 3; i++ {
+		if _, err := Create(context.Background(), env.deps, base.Add(time.Duration(i)*24*time.Hour)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	got, err := List(context.Background(), env.storage, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 3 {
+		t.Fatalf("самобэкапов %d, ожидалось 3", len(got))
+	}
+	for i := 1; i < len(got); i++ {
+		if got[i].CreatedAt.After(got[i-1].CreatedAt) {
+			t.Fatalf("порядок не по времени: %+v", got)
+		}
+	}
+}
