@@ -258,7 +258,11 @@ func run(ctx context.Context, cfg config) error {
 		StagingDir:   stagingDir,
 		RPO:          rpo,
 		Lane:         lane,
-		Progress:     progress,
+		// Копии идут по полосе с пределом политики (v1.45); проверки — по
+		// прежней одиночной полосе, чтобы не мешать копиям и не конкурировать
+		// за то же место на хранилище.
+		Gate:     core.NewGate(),
+		Progress: progress,
 	}
 	jobs := core.NewOnDemand(ctx, scheduler, verifier)
 	jobs.Logf = log.Printf

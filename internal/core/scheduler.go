@@ -99,6 +99,10 @@ type Scheduler struct {
 	// полосы (тесты).
 	Lane *sync.Mutex
 
+	// Gate — полоса копий с учётом предела политики (v1.45). Пусто — полоса
+	// из одного места (тесты и старые вызовы).
+	Gate *Gate
+
 	// Now подменяется в тестах; в бою — time.Now.
 	Now func() time.Time
 }
@@ -218,12 +222,6 @@ func (s *Scheduler) Tick(ctx context.Context) (TickReport, error) {
 // оператора (v1.9). Ждёт полосу задач, затем перечитывает источник: пока
 // запрос стоял в очереди, политику могли сменить, а источник — потерять.
 func (s *Scheduler) RunNow(ctx context.Context, sourceID, taskID string) error {
-	unlock, err := s.takeLane(ctx)
-	if err != nil {
-		return err
-	}
-	defer unlock()
-
 	src, err := LoadProtectedSource(ctx, s.DB, sourceID)
 	if err != nil {
 		return err
@@ -231,6 +229,12 @@ func (s *Scheduler) RunNow(ctx context.Context, sourceID, taskID string) error {
 	if src.Status != "OK" {
 		return fmt.Errorf("%w: статус %s", ErrSourceNotReady, src.Status)
 	}
+	unlock, err := s.takeSlot(ctx, src)
+	if err != nil {
+		return err
+	}
+	defer unlock()
+
 	// Ручной запуск тоже не должен ставить вторую копию на тот же экземпляр
 	// СУБД: оператору нужен результат, а не очередь внутри SQL Server.
 	if host := hostOf(src.Coordinate); host != "" && src.Engine != "" && src.Engine != "NONE" {
@@ -247,12 +251,20 @@ func (s *Scheduler) RunNow(ctx context.Context, sourceID, taskID string) error {
 }
 
 func (s *Scheduler) runOne(ctx context.Context, src ProtectedSource, taskID string) error {
-	unlock, err := s.takeLane(ctx)
+	unlock, err := s.takeSlot(ctx, src)
 	if err != nil {
 		return err
 	}
 	defer unlock()
 	return s.runLocked(ctx, src, taskID, StartedBySchedule)
+}
+
+// takeSlot — место в полосе копий по пределу политики источника.
+func (s *Scheduler) takeSlot(ctx context.Context, src ProtectedSource) (func(), error) {
+	if s.Gate == nil {
+		return s.takeLane(ctx)
+	}
+	return s.Gate.Acquire(ctx, capacityOf(src))
 }
 
 // takeLane занимает полосу задач. Пока ждали, демон могли остановить — тогда
