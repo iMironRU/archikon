@@ -5,7 +5,7 @@
 
 const SETTINGS_TABS = {
   selfbackup: "Самобэкап", passphrase: "Passphrase", tokens: "Токены доступа", scan: "Где искать базы",
-  db: "Связь с СУБД", notify: "Уведомления",
+  db: "Связь с СУБД", notify: "Уведомления", access: "Доступ к панели",
 };
 
 async function renderSettings(tab, { soft = false } = {}) {
@@ -13,14 +13,15 @@ async function renderSettings(tab, { soft = false } = {}) {
   if (!soft) render(loading("Настройки"));
   let d;
   try {
-    const [selfbackup, destinations, scan, channels, dbAliases] = await Promise.all([
+    const [selfbackup, destinations, scan, channels, dbAliases, remote] = await Promise.all([
       api("/settings/selfbackup"), api("/destinations"), api("/settings/scan").catch(() => null),
       api("/channels").catch(() => null), api("/settings/db-aliases").catch(() => null),
+      api("/settings/remote").catch(() => null),
     ]);
     // Токены видит только оператор: наблюдателю API отвечает 403.
     let tokens = null;
     try { tokens = await api("/tokens"); } catch (e) { if (e.status !== 403) throw e; }
-    d = { selfbackup, destinations, scan, tokens, channels, dbAliases };
+    d = { selfbackup, destinations, scan, tokens, channels, dbAliases, remote };
   } catch (e) {
     return handleLoadError(e);
   }
@@ -42,6 +43,7 @@ async function renderSettings(tab, { soft = false } = {}) {
     scan: () => scanTab(d.scan),
     db: () => dbAliasesTab(d.dbAliases),
     notify: () => notifyTab(d.channels),
+    access: () => accessTab(d.remote),
   }[tab]();
 
   render(el("div", { className: "screen settings" },
@@ -715,4 +717,69 @@ function channelForm(f, channels) {
     ...fields,
     err, result,
     el("div", { className: "side-actions" }, save, probe, button("Отмена", { kind: "ghost-plain", size: "md", onclick: close })));
+}
+
+// ── Доступ к панели ────────────────────────────────────────────────────────
+
+// accessTab — открыть панель для сети (v1.48).
+//
+// По умолчанию Архикон слушает только себя. Рабочее место оператора — не
+// сервер, поэтому доступ открывается осознанно: либо всему, кого пустит
+// файрвол, либо перечисленным адресам. Служба при этом пишет правило файрвола
+// и держит гейт в API — «выключено» значит 403, а не тишину в сети.
+function accessTab(ra) {
+  if (!ra) {
+    return el("section", { className: "panel pad-l" },
+      el("div", { className: "hint" }, "Состояние доступа недоступно."));
+  }
+  const loopback = !ra.listen || /^127\.|^\[::1\]/.test(ra.listen);
+  const enabled = el("input", { type: "checkbox", checked: !!ra.enabled });
+  const allow = el("textarea", { rows: 3, placeholder: "192.168.78.253\n192.168.78.0/24",
+    value: (ra.allow || []).join("\n") });
+  const result = el("div", { className: "check-result flush", hidden: true });
+
+  const state = ra.enabled ? ["Открыт", "ok"] : ["Только с этой машины", "neutral"];
+  const save = button("Применить", { kind: "primary", size: "md", onclick: async () => {
+    result.hidden = false; result.className = "check-result flush"; result.textContent = "применяю…";
+    const list = allow.value.split(/\r?\n/).map((s) => s.trim()).filter(Boolean);
+    try {
+      const r = await api("/settings/remote", { method: "PUT", body: { enabled: enabled.checked, allow: list } });
+      result.className = "check-result flush ok";
+      const parts = [r.enabled ? "Доступ открыт" : "Доступ закрыт"];
+      if (r.enabled && r.listen) parts.push(`адрес панели: http://${r.listen}/`);
+      if (r.firewall_error) parts.push(`правило файрвола не применено: ${r.firewall_error}`);
+      if (r.restarted) parts.push(`служба перезапускается и через несколько секунд слушает ${r.listen} — откройте панель по этому адресу`);
+      if (r.restart_required) parts.push("служба слушает только 127.0.0.1 — нужен перезапуск службы, иначе из сети не подключиться");
+      result.textContent = parts.join(" · ");
+      reroute({ soft: true });
+    } catch (e) {
+      result.className = "check-result flush danger";
+      result.textContent = e.message;
+    }
+  } });
+
+  return el("section", { className: "panel pad-l" },
+    el("div", { className: "panel-head flat" }, el("h2", {}, "Доступ к панели"),
+      statusText(state[0], state[1])),
+    el("div", { className: "panel-text flush" },
+      "Сейчас панель слушает " + (ra.listen || "127.0.0.1:8787") + ". Открыть её для других машин можно здесь: "
+      + "Архикон создаст правило файрвола и разрешит вход только перечисленным адресам."),
+    el("div", { className: "form-field" },
+      el("label", { className: "check" }, enabled, "Разрешить вход в панель из сети")),
+    el("div", { className: "form-field" },
+      el("div", { className: "form-label" }, "Кому можно — по одному в строке"),
+      allow,
+      el("div", { className: "hint" },
+        "Адрес или подсеть (192.168.78.253, 192.168.78.0/24). Пусто — доступ открыт любому, "
+        + "кого пустит файрвол; так делают в больших сетях, и тогда границу держите вы.")),
+    enabled.checked && loopback ? el("div", { className: "warn-note" },
+      "Служба запущена с адресом 127.0.0.1: из сети к панели не подключиться, сколько правил ни пиши. "
+      + "Чтобы открыть доступ, перезапустите службу с -listen 0.0.0.0:8787 (это делает установщик: "
+      + "archikon.ps1 access -Allow 192.168.78.253).") : "",
+    el("div", { className: "warn-note" },
+      "Соединение идёт по HTTP: внутри вашей сети пароль-фраза и токен видны тому, кто слушает трафик. "
+      + "Вход всё равно требует passphrase и токен оператора."),
+    result,
+    el("div", { className: "side-actions" }, save),
+  );
 }

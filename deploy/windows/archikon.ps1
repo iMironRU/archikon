@@ -31,6 +31,9 @@ param(
   # local — интерфейс только с этой машины; lan — из локальной сети (правило брандмауэра).
   [ValidateSet("local", "lan", "")]
   [string]$Access = "",
+  # Кому открыть панель при -Access lan: адреса или подсети через «;». Пусто — любому,
+  # кого пустит брандмауэр.
+  [string]$Allow = "",
   [int]$Port = 8787,
   # Каталоги с файловыми базами 1С через «;» — для сканера.
   [string]$ScanDirs = "",
@@ -460,12 +463,25 @@ function Install-Archikon {
   if (-not $access) {
     if ($Yes) { $access = "local" } else {
       Say ""
-      Say "Откуда открывать интерфейс Архикона?"
+      Say "Откуда открывать панель Архикона?"
       Say "  1 — только с этой машины (по умолчанию, безопаснее)"
-      Say "  2 — из локальной сети, например с телефона (соединение без TLS)"
+      Say "  2 — из локальной сети: со своего ноутбука или с телефона"
+      Say "      Вход всё равно спросит passphrase и токен, но соединение идёт по HTTP."
       $answer = Read-Host "Выбор [1]"
-      if ($answer -eq "2") { $access = "lan" } else { $access = "local" }
+      if ($answer -eq "2") {
+        $access = "lan"
+        Say ""
+        Say "Кому именно открыть? Перечислите адреса или подсети через «;»."
+        Say "  Например: 192.168.78.253;192.168.78.0/24"
+        Say "  Пусто — любому в сети, кого пустит брандмауэр."
+        $Allow = Read-Host "Адреса [любому]"
+      } else { $access = "local" }
     }
+  }
+  if ($access -eq "lan" -and -not $Allow -and -not $Yes) {
+    Say ""
+    Say "Кому открыть панель? Адреса или подсети через «;», пусто — любому в сети."
+    $Allow = Read-Host "Адреса [любому]"
   }
   $bind = "127.0.0.1"
   if ($access -eq "lan") { $bind = "0.0.0.0" }
@@ -519,14 +535,27 @@ function Install-Archikon {
   Set-ServiceEnvironment $vars
   Ok "Служба $ServiceName создана: автозапуск, перезапуск при сбое"
 
+  # Правило одно на продукт, с тем же именем, что пишет сама служба: иначе в
+  # брандмауэре окажутся два правила, и выключение доступа из панели оставит
+  # старое открытым.
+  & netsh advfirewall firewall delete rule "name=Archikon panel" | Out-Null
+  Remove-NetFirewallRule -Name "Archikon-$Port" -ErrorAction SilentlyContinue
   if ($access -eq "lan") {
-    New-NetFirewallRule -Name "Archikon-$Port" -DisplayName "Архикон (порт $Port)" -Direction Inbound -Protocol TCP `
-      -LocalPort $Port -Action Allow -Profile Private, Domain | Out-Null
-    Ok "Брандмауэр: порт $Port открыт для частных и доменных сетей"
+    $remote = "any"
+    if ($Allow) { $remote = ($Allow -split "[;,]\s*" | Where-Object { $_ }) -join "," }
+    & netsh advfirewall firewall add rule "name=Archikon panel" "dir=in" "action=allow" `
+      "protocol=TCP" "localport=$Port" "remoteip=$remote" "profile=any" | Out-Null
+    if ($remote -eq "any") {
+      Ok "Брандмауэр: панель открыта любому в сети (вход — passphrase и токен)"
+    } else {
+      Ok "Брандмауэр: панель открыта для $remote"
+    }
+  } else {
+    Ok "Панель только с этой машины: правило брандмауэра не создано"
   }
 
   Set-Content -Path $ShortcutPath -Value @("[InternetShortcut]", "URL=http://127.0.0.1:$Port/") -Encoding ASCII
-  Write-Config ([ordered]@{ port = $Port; access = $access; version = $newVersion; installed_at = (Get-Date).ToString("s") })
+  Write-Config ([ordered]@{ port = $Port; access = $access; allow = $Allow; version = $newVersion; installed_at = (Get-Date).ToString("s") })
 
   Step "Запускаю службу"
   Start-Service -Name $ServiceName

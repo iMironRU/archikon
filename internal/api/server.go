@@ -2,6 +2,7 @@ package api
 
 import (
 	"bytes"
+	"context"
 	"database/sql"
 	"encoding/json"
 	"errors"
@@ -52,6 +53,10 @@ type Server struct {
 	// Version — версия сборки (v1.17): /state и /me, установщику и интерфейсу.
 	Version string
 
+	// ListenAddr — адрес, который служба слушает (v1.48). Нужен панели, чтобы
+	// честно сказать «нужен перезапуск», а не обещать доступ, которого нет.
+	ListenAddr string
+
 	// KDF — параметры вывода KEK при смене passphrase. Пусто — боевые
 	// (crypto.DefaultKDF); тесты ставят дешёвые.
 	KDF crypto.KDFParams
@@ -76,6 +81,11 @@ type Server struct {
 // сейчас вообще работать. Иначе анонимный запрос к заблокированному инстансу
 // получил бы 423 вместо 401 и узнал бы о нём больше, чем следует.
 func (s *Server) Handler() http.Handler {
+	// Начальное состояние доступа к панели — из адреса прослушивания (v1.48):
+	// установщик уже решил, открывать ли панель для сети.
+	if err := s.SeedRemoteAccess(context.Background()); err != nil {
+		s.logf("доступ к панели: начальное состояние не записано: %v", err)
+	}
 	mux := http.NewServeMux()
 
 	// Доступны всегда: без них не выйти из LOCKED и не понять, что происходит.
@@ -149,10 +159,16 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/v1/scan/ras-scan", s.handleRasScan)
 	mux.HandleFunc("PUT /api/v1/instance/passphrase", s.handlePassphrase)
 	mux.HandleFunc("GET /api/v1/tokens", s.handleTokens)
+	// Доступ к панели из сети (v1.48).
+	mux.HandleFunc("GET /api/v1/settings/remote", s.handleRemoteAccess)
+	mux.HandleFunc("PUT /api/v1/settings/remote", s.handleRemoteAccess)
+
 	mux.HandleFunc("POST /api/v1/tokens", s.handleCreateToken)
 	mux.HandleFunc("DELETE /api/v1/tokens/{id}", s.handleRevokeToken)
 
-	apiHandler := s.recoveryGate(s.authenticate(s.gate(mux)))
+	// remoteGate — раньше авторизации: сетевой клиент при выключенном доступе
+	// получает «выключено», а не подсказку про токены.
+	apiHandler := s.remoteGate(s.recoveryGate(s.authenticate(s.gate(mux))))
 
 	// PWA-оболочка отдаётся вне контура авторизации и гейта: это статика, с
 	// которой пользователь как раз и вводит passphrase/токен. Данные она берёт

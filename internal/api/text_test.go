@@ -14,6 +14,7 @@ import (
 func (e *testEnv) doRaw(t *testing.T, method, path, token string, body []byte) *httptest.ResponseRecorder {
 	t.Helper()
 	req := httptest.NewRequest(method, path, bytes.NewReader(body))
+	req.RemoteAddr = "127.0.0.1:51234"
 	req.Header.Set("Authorization", "Bearer "+token)
 	rec := httptest.NewRecorder()
 	e.http.ServeHTTP(rec, req)

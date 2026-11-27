@@ -90,6 +90,10 @@ func (e *testEnv) do(t *testing.T, method, path, token string, body any) *httpte
 	}
 
 	req := httptest.NewRequest(method, path, reader)
+	// Запросы в тестах — как из браузера на самой машине: панель по умолчанию
+	// открыта только локально, и сетевой адрес по умолчанию у httptest (192.0.2.1)
+	// получал бы 403 от remoteGate. Сетевой случай проверяется отдельным тестом.
+	req.RemoteAddr = "127.0.0.1:51234"
 	if token != "" {
 		req.Header.Set("Authorization", "Bearer "+token)
 	}

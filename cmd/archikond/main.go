@@ -375,6 +375,7 @@ func serveRecovery(ctx context.Context, db *sql.DB, restoredPath, listen string)
 
 	server, err := serve(listen, &api.Server{
 		DB: db, Instance: instance, Tokens: envTokens(), Version: version, WebUI: webui.Handler(), Log: log.Default(),
+		ListenAddr: listen,
 	})
 	if err != nil {
 		return nil, err
@@ -526,6 +527,7 @@ func startAPI(
 	return serve(listen, &api.Server{
 		DB:          db,
 		Instance:    instance,
+		ListenAddr:  listen,
 		Registry:    registry,
 		Methods:     methods.For,
 		Connections: connections,
@@ -585,6 +587,7 @@ func waitUnlock(ctx context.Context, db *sql.DB, listen string) (*crypto.Keyring
 	}
 	server, err := serve(listen, &api.Server{
 		DB: db, Instance: instance, Tokens: envTokens(), Version: version, WebUI: webui.Handler(), Log: log.Default(),
+		ListenAddr: listen,
 	})
 	if err != nil {
 		return nil, err

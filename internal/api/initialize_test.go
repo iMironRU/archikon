@@ -103,7 +103,9 @@ func TestRecoveryInitializeRefusals(t *testing.T) {
 func TestStateShowsVersion(t *testing.T) {
 	env := newCleanEnv(t)
 	rec := httptest.NewRecorder()
-	env.http.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/v1/state", nil))
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/state", nil)
+	req.RemoteAddr = "127.0.0.1:51234" // локальный браузер: панель по умолчанию только для себя
+	env.http.ServeHTTP(rec, req)
 	st := decode[map[string]string](t, rec)
 	if st["mode"] != ModeRecovery || st["version"] != "0.1.0" {
 		t.Fatalf("/state: %v", st)
