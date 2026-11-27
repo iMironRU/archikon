@@ -334,13 +334,19 @@ func methodFor(engine, methodClass, platform, stateDir string) (sdk.MethodStrate
 		// pg_dump ходит по сети, платформа Архикона значения не имеет.
 		return pgdump.New(), "pg_dump", nil
 	case engine == "NONE" && methodClass == sdk.ClassSnapshot:
-		// Файловая база: снимок тома. VSS есть только в Windows; снимки
-		// LVM/ZFS/btrfs (`fs_snapshot`) — отдельная, ещё не написанная реализация.
-		if platform != sdk.PlatformWindows {
-			return nil, "", fmt.Errorf("%w: снимок файловой базы на %s — нужен fs_snapshot, он не реализован",
+		// Файловая база: снимок тома.
+		//
+		// Windows — VSS. Linux — ZFS, а если его нет, копия каталога в staging
+		// (согласованность честно помечается crash-consistent, см.
+		// docs/file-snapshot.md). macOS пока отказывает: APFS-снимок не сделан,
+		// и делать вид, что копия снята, нельзя.
+		switch platform {
+		case sdk.PlatformWindows, sdk.PlatformLinux:
+			return vss.New(stateDir), "vss", nil
+		default:
+			return nil, "", fmt.Errorf("%w: снимок файловой базы на %s не поддерживается",
 				ErrNoMethod, platform)
 		}
-		return vss.New(stateDir), "vss", nil
 	default:
 		return nil, "", fmt.Errorf("%w: движок %s, класс %s", ErrNoMethod, engine, methodClass)
 	}

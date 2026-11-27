@@ -864,3 +864,25 @@ API: `GET/PUT /api/v1/settings/auto-unlock` `{enabled, passphrase}`; на не-W
 `CONTRIBUTING.md` приведён к закрытой модели: issue принимаются, пул-реквесты — нет;
 запрет статических LGPL/GPL-зависимостей (только отдельный процесс или модуль).
 
+## Linux: служба, снимок, credential (0.1.31, #40)
+
+Сделано: `deploy/linux/` (install.sh, uninstall.sh, archikon.service, README),
+снимок файловой базы на Linux — ZFS с откатом на копию каталога
+(`internal/methods/vss/snapshot_linux.go`), фраза из systemd-credential, job CI
+«Linux-поставка» (tar.gz + sha256). Реестр методов больше не отказывает файловым
+базам на Linux; macOS отказывает на pre-flight осознанно.
+
+Проверено вживую в контейнере (linux/arm64): демон стартует, инстанс создаётся,
+сканер находит файловую базу, защита выбирает метод `vss`. Полный цикл копии на
+Linux — не проверен: нужна настоящая база 1С. Синтетическая (правильный заголовок
+8.3.8, но без содержимого) остаётся в статусе `DISCOVERED`, и «снять сейчас»
+честно отказывает.
+
+Грабли, которые уже стоили времени:
+- Cloud-image Ubuntu на Hyper-V (Gen1 и Gen2) не поднялся: сеть не появилась ни
+  на WAN, ни на Default Switch. ВМ `ArchikonLinux` на 192.168.78.104 оставлена
+  выключенной, диски `D:\Hyper-V\Archikon\{base,seed}.vhdx` на месте.
+- systemd-контейнер `jrei/systemd-ubuntu` на VPS (2 ГБ RAM) сразу выходит.
+- Docker Desktop на маке не делит `/tmp` — монтировать только из `/Users`.
+- PowerShell 5.1 читает `.ps1` без BOM как ANSI: кириллица в скрипте ломает парсер.
+

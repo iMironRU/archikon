@@ -92,10 +92,16 @@ SQLite в каталоге состояния (`archikon.db`), миграции 
 
 ## Платформы
 
-Ядро и демон — Go, собираются под linux/darwin/windows. Платформенные различия
-живут в отдельном слое с build-тегами (`*_windows.go`, `*_other.go`): VSS и DPAPI
-на Windows, DPAPI-заглушка на остальных. Служба, снимки и авторазблокировка для
-Linux/macOS — задача #40.
+Ядро и демон — Go, собираются под linux/darwin/windows без cgo (SQLite чистый Go).
+
+| Что | Windows | Linux | macOS |
+|---|---|---|---|
+| Служба | SCM (`archikon.ps1`) | systemd (`deploy/linux/install.sh`) | пока нет |
+| Снимок файловой базы | VSS | ZFS, иначе копия каталога | нет (отказ на pre-flight) |
+| Фраза при старте | `ARCHIKON_PASSPHRASE`, DPAPI, панель | `ARCHIKON_PASSPHRASE`, systemd-credential, панель | — |
+
+Платформенные различия живут в файлах с build-тегами (`*_windows.go`, `*_linux.go`,
+`*_other.go`); в бизнес-логике `runtime.GOOS` нет.
 
 ## Что нельзя ломать
 

@@ -1,5 +1,7 @@
 # Установка
 
+Windows — ниже. Linux (systemd, ZFS или копия каталога) — [deploy/linux/README.md](../deploy/linux/README.md).
+
 ## Что нужно
 
 - Windows Server 2016 или новее (или Windows 10/11) на машине, где будет жить
@@ -14,6 +16,8 @@
 них нужен клиент соответствующей СУБД на этой машине.
 
 ## Установка
+
+Windows — ниже. Linux (systemd, ZFS или копия каталога) — [deploy/linux/README.md](../deploy/linux/README.md).
 
 1. Скачайте `ArchikonSetup_<версия>.exe` (или `archikon-windows-amd64.zip` и
    распакуйте: внутри `archikon.ps1` — тот же установщик).

@@ -175,8 +175,9 @@ func TestMethodFor(t *testing.T) {
 	}
 }
 
-// Файловая база берётся снимком тома, и только там, где VSS есть: на Linux
-// отказ виден при настройке, а не посреди ночной задачи (§8.5).
+// Файловая база берётся снимком тома: на Windows через VSS, на Linux — через
+// ZFS или копию каталога. На прочих платформах отказ виден при настройке, а не
+// посреди ночной задачи (§8.5).
 func TestMethodForFileInfobase(t *testing.T) {
 	strategy, name, err := methodFor("NONE", sdk.ClassSnapshot, sdk.PlatformWindows, "")
 	if err != nil {
@@ -185,8 +186,11 @@ func TestMethodForFileInfobase(t *testing.T) {
 	if name != "vss" || strategy.Manifest().ClassType != sdk.ClassSnapshot {
 		t.Fatalf("подобрана реализация %s (%s)", name, strategy.Manifest().ClassType)
 	}
-	if _, _, err := methodFor("NONE", sdk.ClassSnapshot, sdk.PlatformLinux, ""); !errors.Is(err, ErrNoMethod) {
-		t.Fatalf("VSS подобран на Linux: %v", err)
+	if _, name, err := methodFor("NONE", sdk.ClassSnapshot, sdk.PlatformLinux, ""); err != nil || name != "vss" {
+		t.Fatalf("файловая база на Linux: %v, %q", err, name)
+	}
+	if _, _, err := methodFor("NONE", sdk.ClassSnapshot, "darwin", ""); !errors.Is(err, ErrNoMethod) {
+		t.Fatalf("на macOS снимок файловой базы не должен подбираться: %v", err)
 	}
 	// Файловую базу BACKUP DATABASE не снять — класс из политики не подходит.
 	if _, _, err := methodFor("NONE", sdk.ClassPhysical, sdk.PlatformWindows, ""); !errors.Is(err, ErrNoMethod) {
