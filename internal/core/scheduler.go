@@ -147,6 +147,16 @@ func (s *Scheduler) Tick(ctx context.Context) (TickReport, error) {
 		return report, err
 	}
 
+	// Алерт на отсутствие, а не только на падение (§11.5). Проверяем до копий,
+	// а не после: такт может идти часами (27 баз), и тогда проверка тишины
+	// доходит до конца последней — то есть «ни разу», если службу перезапустили.
+	// Ровно это и случилось на стенде: восемь дней без копий и ни одного алерта.
+	rpoAlerts, err := s.checkRPO(ctx, sources, now)
+	if err != nil {
+		return report, err
+	}
+	report.RPOAlerts = rpoAlerts
+
 	for _, src := range sources {
 		// Автопауза: пока источник не OK, бэкапить нечего и незачем.
 		// Про причину (пропал, degraded) сообщает сканер — планировщик молчит,
@@ -189,13 +199,6 @@ func (s *Scheduler) Tick(ctx context.Context) (TickReport, error) {
 		}
 		report.Started = append(report.Started, src.NativeID)
 	}
-
-	// Алерт на отсутствие, а не только на падение (§11.5).
-	rpoAlerts, err := s.checkRPO(ctx, sources, now)
-	if err != nil {
-		return report, err
-	}
-	report.RPOAlerts = rpoAlerts
 
 	// Ротация удаляет артефакты — тоже по полосе: иначе проверка по требованию
 	// могла бы читать точку, которую ротация в этот момент вычищает, и
