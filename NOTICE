@@ -1,0 +1,48 @@
+# Сторонние компоненты
+
+Архикон использует следующие сторонние компоненты. Список ведётся для поставки:
+тексты лицензий, требующих приложения, лежат рядом с компонентом.
+
+## Поставляется отдельным исполняемым файлом
+
+| Компонент | Где | Лицензия | Что делает |
+|---|---|---|---|
+| 1cdinfo (порт info1cd) | `third_party/1cdinfo`, бинарник `archikon-1cdinfo.exe` | **LGPL-3.0** | читает `1Cv8.1CD`: имя и версия конфигурации, число таблиц |
+
+Помощник — **отдельный процесс и отдельный модуль Go**, а не часть `archikond`.
+Так выполнено условие LGPL о связывании: заменить его на свою сборку можно, положив
+свой `archikon-1cdinfo.exe` рядом; исходный текст — в `third_party/1cdinfo`,
+текст лицензии — `third_party/1cdinfo/LICENSE`.
+
+## Собирается в `archikond` (статические зависимости Go)
+
+Лицензии — MIT / BSD-3 / Apache-2.0, тексты в модулях Go (`go.sum`, кеш модулей).
+
+| Модуль | Лицензия | Зачем |
+|---|---|---|
+| `github.com/google/uuid` | BSD-3-Clause | идентификаторы |
+| `github.com/jackc/pgx/v5` | MIT | PostgreSQL |
+| `github.com/jlaffaye/ftp` | ISC | хранилище по FTP |
+| `github.com/khorevaa/ras-client` | MIT | RAS: список баз кластера 1С |
+| `github.com/microsoft/go-mssqldb` | MIT | MS SQL |
+| `github.com/minio/minio-go/v7` | Apache-2.0 | S3/MinIO |
+| `github.com/mxk/go-vss` | MIT | теневые копии Windows (VSS) |
+| `github.com/pkg/sftp` | BSD-2-Clause | хранилище по SFTP |
+| `github.com/robfig/cron/v3` | MIT | расписания |
+| `golang.org/x/crypto` | BSD-3-Clause | шифрование, scrypt |
+| `golang.org/x/net` | BSD-3-Clause | SOCKS5 для Telegram |
+| `golang.org/x/sys` | BSD-3-Clause | Windows API: реестр, DPAPI |
+| `gopkg.in/yaml.v3` | MIT и Apache-2.0 | `meta.yml` точки |
+| `modernc.org/sqlite` | BSD-3-Clause | SQLite без cgo |
+
+## Шрифты и графика
+
+Интерфейс использует системные шрифты Windows, macOS и Linux; своих шрифтов в
+поставке нет. Значки — встроенный SVG в офлайн-оболочке PWA.
+
+## Что делать при обновлении зависимостей
+
+1. `go get -u <модуль>` и `go mod tidy`.
+2. Проверить лицензию новой версии — если она сменилась на copyleft, обсудить до
+   вливания.
+3. Добавить или поправить строку в этом файле в том же коммите.
