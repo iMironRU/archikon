@@ -186,6 +186,22 @@ func run(ctx context.Context, cfg config) error {
 	// галочке в панели. Без неё каждый перезапуск службы — LOCKED, а в LOCKED
 	// планировщик не работает: копии молча не делаются, пока оператор не
 	// откроет панель. Переменная окружения важнее: если её задали, её и берём.
+	// systemd-credential (v1.50): LoadCredential=archikon_passphrase кладёт
+	// фразу в каталог, доступный только процессу службы, — это аналог DPAPI на
+	// Linux и штатный способ не держать секрет в Environment= (его видно в
+	// `systemctl show`). Читаем раньше запечатанного файла.
+	if passphrase == "" && hasKeys {
+		if dir := os.Getenv("CREDENTIALS_DIRECTORY"); dir != "" {
+			if raw, err := os.ReadFile(filepath.Join(dir, "archikon_passphrase")); err == nil {
+				if phrase := strings.TrimRight(string(raw), "\r\n"); phrase != "" {
+					passphrase = phrase
+					log.Print("archikon: фраза взята из systemd-credential")
+				}
+			} else if !os.IsNotExist(err) {
+				log.Printf("archikon: credential не прочитан: %v", err)
+			}
+		}
+	}
 	if passphrase == "" && hasKeys {
 		sealed, err := crypto.LoadSealedPassphrase(dataDir)
 		switch {

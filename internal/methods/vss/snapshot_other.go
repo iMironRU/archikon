@@ -1,4 +1,4 @@
-//go:build !windows
+//go:build !windows && !linux
 
 package vss
 
@@ -7,8 +7,9 @@ import (
 	"fmt"
 )
 
-// Вне Windows теневого копирования нет. Снимки LVM/ZFS/btrfs — отдельная
-// реализация `fs_snapshot` (мастер §8.1), а не ветка этой.
+// Ни Windows (VSS), ни Linux (ZFS или копия каталога) — значит снимков нет.
+// Здесь остаются macOS и прочие: там файловые базы пока не поддерживаются,
+// и честнее отказать на pre-flight, чем сделать вид, что копия снята.
 type unsupportedSnapshotter struct{}
 
 func platformSnapshotter(string) Snapshotter { return unsupportedSnapshotter{} }

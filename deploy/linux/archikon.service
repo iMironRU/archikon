@@ -1,0 +1,40 @@
+[Unit]
+Description=Архикон — резервное копирование баз 1С
+Documentation=https://dl.ubitek.ru/archikon/
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=archikon
+Group=archikon
+WorkingDirectory=/var/lib/archikon
+ExecStart=/usr/local/bin/archikond -data /var/lib/archikon -listen 127.0.0.1:8787
+Restart=always
+RestartSec=5
+# Останавливаемся мягко: служба должна успеть закрыть текущую задачу и убрать
+# staging, иначе следующая копия начнётся с уборки мусора.
+KillSignal=SIGTERM
+TimeoutStopSec=90
+
+# Фраза шифрования: systemd читает файл как root и отдаёт его только процессу
+# службы через $CREDENTIALS_DIRECTORY. Строку добавляет install.sh, если фразу
+# передали при установке; без неё служба встанет в LOCKED и попросит фразу в панели.
+# LoadCredential=archikon_passphrase:/etc/archikon/passphrase
+
+# Каталоги с базами: install.sh пишет сюда -ScanDirs.
+# Environment=ARCHIKON_SCAN_DIRS=/srv/1c
+
+# Минимальная изоляция: пишем только в свой каталог состояния. Файловые базы
+# читаются оттуда, где лежат, а ZFS-снимки требуют делегированных прав
+# (`zfs allow archikon snapshot,destroy <dataset>`) — без них продукт честно
+# переходит на копию каталога.
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=full
+ProtectHome=read-only
+ReadWritePaths=/var/lib/archikon
+CapabilityBoundingSet=CAP_DAC_READ_SEARCH CAP_CHOWN CAP_FOWNER
+
+[Install]
+WantedBy=multi-user.target
