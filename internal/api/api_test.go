@@ -70,6 +70,8 @@ func newEnv(t *testing.T, unlocked bool) *testEnv {
 			return sdk.ConnectionInfo{}, nil
 		},
 		StagingDir: t.TempDir(),
+		DataDir:    t.TempDir(),
+		ListenAddr: "127.0.0.1:8787",
 		Tokens: map[string]string{
 			operatorToken: RoleOperator,
 			viewerToken:   RoleViewer,

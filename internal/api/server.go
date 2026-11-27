@@ -53,6 +53,10 @@ type Server struct {
 	// Version — версия сборки (v1.17): /state и /me, установщику и интерфейсу.
 	Version string
 
+	// DataDir — каталог состояния: там же лежит запечатанная фраза для
+	// авторазблокировки (v1.49).
+	DataDir string
+
 	// ListenAddr — адрес, который служба слушает (v1.48). Нужен панели, чтобы
 	// честно сказать «нужен перезапуск», а не обещать доступ, которого нет.
 	ListenAddr string
@@ -159,6 +163,14 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/v1/scan/ras-scan", s.handleRasScan)
 	mux.HandleFunc("PUT /api/v1/instance/passphrase", s.handlePassphrase)
 	mux.HandleFunc("GET /api/v1/tokens", s.handleTokens)
+	// Порог «давно нет копии» (v1.49).
+	mux.HandleFunc("GET /api/v1/settings/rpo", s.handleRPO)
+	mux.HandleFunc("PUT /api/v1/settings/rpo", s.handleRPO)
+
+	// Авторазблокировка службы (v1.49).
+	mux.HandleFunc("GET /api/v1/settings/auto-unlock", s.handleAutoUnlock)
+	mux.HandleFunc("PUT /api/v1/settings/auto-unlock", s.handleAutoUnlock)
+
 	// Доступ к панели из сети (v1.48).
 	mux.HandleFunc("GET /api/v1/settings/remote", s.handleRemoteAccess)
 	mux.HandleFunc("PUT /api/v1/settings/remote", s.handleRemoteAccess)

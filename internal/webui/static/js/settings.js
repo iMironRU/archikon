@@ -13,15 +13,16 @@ async function renderSettings(tab, { soft = false } = {}) {
   if (!soft) render(loading("Настройки"));
   let d;
   try {
-    const [selfbackup, destinations, scan, channels, dbAliases, remote] = await Promise.all([
+    const [selfbackup, destinations, scan, channels, dbAliases, remote, autoUnlock, rpo] = await Promise.all([
       api("/settings/selfbackup"), api("/destinations"), api("/settings/scan").catch(() => null),
       api("/channels").catch(() => null), api("/settings/db-aliases").catch(() => null),
-      api("/settings/remote").catch(() => null),
+      api("/settings/remote").catch(() => null), api("/settings/auto-unlock").catch(() => null),
+      api("/settings/rpo").catch(() => null),
     ]);
     // Токены видит только оператор: наблюдателю API отвечает 403.
     let tokens = null;
     try { tokens = await api("/tokens"); } catch (e) { if (e.status !== 403) throw e; }
-    d = { selfbackup, destinations, scan, tokens, channels, dbAliases, remote };
+    d = { selfbackup, destinations, scan, tokens, channels, dbAliases, remote, autoUnlock, rpo };
   } catch (e) {
     return handleLoadError(e);
   }
@@ -38,11 +39,11 @@ async function renderSettings(tab, { soft = false } = {}) {
 
   const body = {
     selfbackup: () => selfBackupTab(d),
-    passphrase: () => passphraseTab(),
+    passphrase: () => passphraseTab(d.autoUnlock),
     tokens: () => tokensTab(d.tokens),
     scan: () => scanTab(d.scan),
     db: () => dbAliasesTab(d.dbAliases),
-    notify: () => notifyTab(d.channels),
+    notify: () => notifyTab(d.channels, d.rpo),
     access: () => accessTab(d.remote),
   }[tab]();
 
@@ -142,7 +143,7 @@ function selfBackupForm(st, destinations) {
 // ── Passphrase ────────────────────────────────────────────────────────────
 
 // Последствия смены — до кнопки: переменная службы и прежние самобэкапы.
-function passphraseTab() {
+function passphraseTab(auto) {
   const current = el("input", { type: "password", autocomplete: "current-password", placeholder: "текущая фраза" });
   const next = el("input", { type: "password", autocomplete: "new-password", placeholder: "не короче 12 символов" });
   const repeat = el("input", { type: "password", autocomplete: "new-password", placeholder: "повторите" });
@@ -189,6 +190,7 @@ function passphraseTab() {
         el("li", {}, "Сразу снимется самобэкап с новой фразой."),
         el("li", {}, "Прежние самобэкапы открываются прежней фразой — её стоит сохранить, пока они хранятся."),
         el("li", {}, "Если новую фразу забыть, после перезапуска поможет только прежний самобэкап и прежняя фраза."))),
+    autoUnlockCard(auto),
   );
 }
 
@@ -513,7 +515,7 @@ const CLASS_WORDS = [["OPERATIONAL", "Операционные", "сломало
   ["GOVERNANCE", "Governance", "данные оказались там, где их не было, — ответственному за ПДн и ИБ"],
   ["INFO", "Инфо", "факты без действий — админу"]];
 
-function notifyTab(data) {
+function notifyTab(data, rpo) {
   const head = el("div", { className: "panel-head flat" }, el("h2", {}, "Уведомления"),
     canOperate() && !NotifyUI.form ? button("Добавить канал", { kind: "primary", size: "md", onclick: () => { NotifyUI.form = { kind: "new" }; reroute({ soft: true }); } }) : "");
   if (!data) return el("section", { className: "panel pad-l" }, head, el("div", { className: "hint" }, "Список каналов недоступен."));
@@ -526,7 +528,37 @@ function notifyTab(data) {
     form || "",
     channels.length ? el("div", { className: "list" }, ...channels.map(channelRow))
       : !form ? el("div", { className: "hint" }, "Каналов пока нет: алерты видны только в интерфейсе.") : "",
+    rpoCard(rpo),
   );
+}
+
+// rpoCard — когда сообщать, что копий нет (v1.49).
+//
+// Проверка тишины была всегда, но порог 48 часов жил в коде. Восемь дней без
+// копий на стенде прошли незамеченными — и в том числе поэтому порог теперь
+// виден и меняется здесь, а не в исходниках.
+function rpoCard(rpo) {
+  if (!rpo || !canOperate()) return "";
+  const hours = el("input", { type: "number", min: 0, max: 8760, step: 1, value: rpo.hours || 0 });
+  const result = el("div", { className: "check-result flush", hidden: true });
+  const save = button("Сохранить", { kind: "secondary", size: "md", onclick: async () => {
+    result.hidden = false; result.className = "check-result flush"; result.textContent = "сохраняю…";
+    try {
+      const r = await api("/settings/rpo", { method: "PUT", body: { hours: Number(hours.value) || 0 } });
+      result.className = "check-result flush ok";
+      result.textContent = r.hours ? `Готово: сообщать, если копий нет больше ${r.effective} ч.` : `Готово: значение по умолчанию — ${r.effective} ч.`;
+      reroute({ soft: true });
+    } catch (e) {
+      result.className = "check-result flush danger";
+      result.textContent = e.message;
+    }
+  } });
+  return el("div", { className: "panel-sub" },
+    el("div", { className: "panel-head flat" }, el("h3", {}, "Если копий давно нет")),
+    el("div", { className: "hint flush" },
+      `Алерт «база давно не копировалась» поднимается, когда успешной копии нет дольше указанного срока. 0 — по умолчанию (${rpo.default} ч).`),
+    el("div", { className: "inline-form" }, labeled("Часов", hours), save),
+    result);
 }
 
 function channelWhere(c) {
@@ -779,6 +811,65 @@ function accessTab(ra) {
     el("div", { className: "warn-note" },
       "Соединение идёт по HTTP: внутри вашей сети пароль-фраза и токен видны тому, кто слушает трафик. "
       + "Вход всё равно требует passphrase и токен оператора."),
+    result,
+    el("div", { className: "side-actions" }, save),
+  );
+}
+
+// autoUnlockCard — запуск службы без оператора (v1.49).
+//
+// Служба после перезапуска встаёт в LOCKED, а в LOCKED планировщик не работает:
+// копии не делаются молча, пока кто-нибудь не откроет панель. На стенде так
+// прошло восемь дней. Галочка решает это честно и с оговоркой: фраза ляжет на
+// диск запечатанной DPAPI, то есть доступна тому, у кого права администратора.
+function autoUnlockCard(st) {
+  if (!st) return el("section", { className: "panel pad-l" }, el("div", { className: "hint" }, "Состояние неизвестно."));
+  if (!st.supported) {
+    return el("section", { className: "panel pad-l" },
+      el("div", { className: "panel-head flat" }, el("h2", {}, "Запуск службы")),
+      el("div", { className: "hint" },
+        "Здесь не Windows: фразу при старте подаёт менеджер служб (systemd, launchd), а не Архикон."));
+  }
+  const enabled = el("input", { type: "checkbox", checked: !!st.enabled });
+  const phrase = el("input", { type: "password", autocomplete: "current-password", placeholder: "фраза шифрования" });
+  const result = el("div", { className: "check-result flush", hidden: true });
+  const save = button("Применить", { kind: "primary", size: "md", onclick: async () => {
+    result.hidden = false;
+    result.className = "check-result flush";
+    result.textContent = "применяю…";
+    try {
+      const r = await api("/settings/auto-unlock", {
+        method: "PUT", body: { enabled: enabled.checked, passphrase: enabled.checked ? phrase.value : "" },
+      });
+      phrase.value = "";
+      result.className = "check-result flush ok";
+      result.textContent = r.enabled
+        ? "Включено: служба разблокируется сама при старте — копии пойдут без оператора."
+        : "Выключено: после перезапуска служба встанет в LOCKED и будет ждать фразу.";
+      reroute({ soft: true });
+    } catch (e) {
+      result.className = "check-result flush danger";
+      result.textContent = e.message;
+    }
+  } });
+
+  return el("section", { className: "panel pad-l" },
+    el("div", { className: "panel-head flat" }, el("h2", {}, "Запуск службы"),
+      statusText(st.enabled ? "Разблокируется сама" : "Нужен оператор", st.enabled ? "ok" : "warn")),
+    el("div", { className: "panel-text flush" },
+      "После перезапуска служба не может расшифровать копии без фразы и встаёт в LOCKED. "
+      + "В LOCKED планировщик не работает — копии не делаются, и узнать об этом можно только открыв панель."),
+    el("div", { className: "form-field" },
+      el("label", { className: "check" }, enabled, "Разблокировать при старте на этой машине")),
+    el("div", { className: "form-field" },
+      el("div", { className: "form-label" }, "Фраза для хранения"),
+      phrase,
+      el("div", { className: "hint" },
+        "Нужна при включении: без неё хранить нечего. Фраза проверяется и запечатывается DPAPI Windows — "
+        + "ключ машины, а не файл с паролем рядом с базой.")),
+    el("div", { className: "warn-note" },
+      "Кто имеет права администратора и доступ к диску — тот фразу достанет. Это цена того, "
+      + "что копии идут без человека; если такая цена не годится, оставьте выключенным и разблокируйте вручную."),
     result,
     el("div", { className: "side-actions" }, save),
   );

@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 	"sync"
 	"time"
 
@@ -378,6 +379,12 @@ func (s *Scheduler) checkRPO(ctx context.Context, sources []ProtectedSource, now
 	if threshold <= 0 {
 		threshold = DefaultRPO
 	}
+	// Порог можно задать в интерфейсе: у разных контор разное «давно». Читаем
+	// на каждом проходе, а не один раз на старте — иначе смена настройки ждала
+	// бы перезапуска службы, то есть следующего LOCKED.
+	if hours, err := RPOHoursFromSettings(ctx, s.DB); err == nil && hours > 0 {
+		threshold = time.Duration(hours) * time.Hour
+	}
 
 	var raised []string
 	for _, src := range sources {
@@ -410,6 +417,28 @@ func (s *Scheduler) checkRPO(ctx context.Context, sources []ProtectedSource, now
 		raised = append(raised, src.NativeID)
 	}
 	return raised, nil
+}
+
+// SettingRPOHours — ключ настройки «сколько часов без копии считать тишиной».
+const SettingRPOHours = "rpo_hours"
+
+// RPOHoursFromSettings читает порог из настроек инстанса. Нет настройки — 0,
+// и работает значение по умолчанию.
+func RPOHoursFromSettings(ctx context.Context, db *sql.DB) (int, error) {
+	var raw string
+	err := db.QueryRowContext(ctx,
+		`SELECT value FROM R_InstanceSettings WHERE key = ?`, SettingRPOHours).Scan(&raw)
+	if err == sql.ErrNoRows {
+		return 0, nil
+	}
+	if err != nil {
+		return 0, err
+	}
+	hours := 0
+	if _, err := fmt.Sscanf(strings.TrimSpace(strings.Trim(raw, `"`)), "%d", &hours); err != nil {
+		return 0, nil
+	}
+	return hours, nil
 }
 
 func (s *Scheduler) now() time.Time {

@@ -143,6 +143,7 @@ func logToFile(path string) (func(), error) {
 
 func run(ctx context.Context, cfg config) error {
 	dataDir, listen := cfg.dataDir, cfg.listen
+	stateDir = dataDir
 	interval, rpo, verifyAfter, verifyBatch := cfg.interval, cfg.rpo, cfg.verifyAfter, cfg.verifyBatch
 	spaceEvery, lowSpacePct := cfg.spaceEvery, cfg.lowSpacePct
 	stagingDir := filepath.Join(dataDir, "staging")
@@ -181,6 +182,20 @@ func run(ctx context.Context, cfg config) error {
 	}
 
 	passphrase := os.Getenv("ARCHIKON_PASSPHRASE")
+	// Авторазблокировка (v1.49): фраза, запечатанная DPAPI при включённой
+	// галочке в панели. Без неё каждый перезапуск службы — LOCKED, а в LOCKED
+	// планировщик не работает: копии молча не делаются, пока оператор не
+	// откроет панель. Переменная окружения важнее: если её задали, её и берём.
+	if passphrase == "" && hasKeys {
+		sealed, err := crypto.LoadSealedPassphrase(dataDir)
+		switch {
+		case err != nil:
+			log.Printf("archikon: авторазблокировка не удалась: %v", err)
+		case sealed != "":
+			passphrase = sealed
+			log.Print("archikon: фраза взята из авторазблокировки (DPAPI)")
+		}
+	}
 
 	var keyring *crypto.Keyring
 	if !hasKeys && passphrase == "" {
@@ -364,6 +379,10 @@ func run(ctx context.Context, cfg config) error {
 // serveRecovery поднимает API чистого инстанса и ждёт, чем кончится. Новый
 // экземпляр — отдаёт ключи; восстановление из самобэкапа — errRestart;
 // остановка — nil, nil. Планировщика здесь нет: ключей ещё нет.
+// stateDir — каталог состояния для вспомогательных серверов (RECOVERY, LOCKED):
+// там же лежит запечатанная фраза авторазблокировки.
+var stateDir string
+
 func serveRecovery(ctx context.Context, db *sql.DB, restoredPath, listen string) (*crypto.Keyring, error) {
 	log.Printf("archikon: режим RECOVERY, API на %s — новый экземпляр или восстановление из самобэкапа", listen)
 
@@ -376,6 +395,7 @@ func serveRecovery(ctx context.Context, db *sql.DB, restoredPath, listen string)
 	server, err := serve(listen, &api.Server{
 		DB: db, Instance: instance, Tokens: envTokens(), Version: version, WebUI: webui.Handler(), Log: log.Default(),
 		ListenAddr: listen,
+		DataDir:    stateDir,
 	})
 	if err != nil {
 		return nil, err
@@ -528,6 +548,7 @@ func startAPI(
 		DB:          db,
 		Instance:    instance,
 		ListenAddr:  listen,
+		DataDir:     stateDir,
 		Registry:    registry,
 		Methods:     methods.For,
 		Connections: connections,
@@ -588,6 +609,7 @@ func waitUnlock(ctx context.Context, db *sql.DB, listen string) (*crypto.Keyring
 	server, err := serve(listen, &api.Server{
 		DB: db, Instance: instance, Tokens: envTokens(), Version: version, WebUI: webui.Handler(), Log: log.Default(),
 		ListenAddr: listen,
+		DataDir:    stateDir,
 	})
 	if err != nil {
 		return nil, err
