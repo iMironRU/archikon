@@ -286,7 +286,13 @@ func (r *Restorer) perform(
 	// («каталог восстановления должен быть абсолютным путём: \"\"»).
 	target := req.TargetDatabase
 	if strings.TrimSpace(point.Engine) == "" || strings.EqualFold(point.Engine, "NONE") {
-		target = req.TargetCoordinate
+		// Файловая база: цель — каталог. Координата нормализована (нижний
+		// регистр — для сравнения), а на Linux путь регистрозависим, поэтому
+		// реальный путь из target_database важнее. Нет его — берём координату:
+		// так приходит запрос от API, когда оператор указал каталог напрямую.
+		if strings.TrimSpace(req.TargetDatabase) == "" {
+			target = req.TargetCoordinate
+		}
 	}
 	evidence, err := method.Restore(ctx, conn, artifact, target, req.ReplacementMode)
 	// Потоковый restore: хеш сходится только после того, как стратегия всё
