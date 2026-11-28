@@ -190,7 +190,11 @@ func run(ctx context.Context, cfg config) error {
 	// фразу в каталог, доступный только процессу службы, — это аналог DPAPI на
 	// Linux и штатный способ не держать секрет в Environment= (его видно в
 	// `systemctl show`). Читаем раньше запечатанного файла.
-	if passphrase == "" && hasKeys {
+	// Читаем credential и запечатанную фразу всегда, когда фразы нет в
+	// окружении — в том числе на чистом инстансе: установщик ставит
+	// LoadCredential именно для того, чтобы первый старт сразу поднялся, а не
+	// вставал в RECOVERY и ждал оператора.
+	if passphrase == "" {
 		if dir := os.Getenv("CREDENTIALS_DIRECTORY"); dir != "" {
 			if raw, err := os.ReadFile(filepath.Join(dir, "archikon_passphrase")); err == nil {
 				if phrase := strings.TrimRight(string(raw), "\r\n"); phrase != "" {
@@ -693,8 +697,18 @@ func connectionResolver(db *sql.DB, keyring *crypto.Keyring) core.ConnectionReso
 			return sdk.ConnectionInfo{}, err
 		}
 
+		// Координата, переданная вызывающим, важнее сохранённой: так
+		// восстановление идёт в цель, а не в источник. У файловой базы
+		// connection_1c пуст (её координата — каталог в другой колонке), и без
+		// этой ветки восстановление получало пустой путь и падало на «каталог
+		// восстановления должен быть абсолютным» — найдено живым прогоном на Linux.
+		path1C := conn1C.String
+		if c := strings.TrimSpace(src.Coordinate); c != "" {
+			path1C = c
+		}
+
 		return sdk.ConnectionInfo{
-			Conn1C: conn1C.String,
+			Conn1C: path1C,
 			ConnDB: merged,
 			Creds:  creds,
 		}, nil

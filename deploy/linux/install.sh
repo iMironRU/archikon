@@ -69,7 +69,12 @@ else
   say "  чтобы служба поднималась сама, переустановите с ARCHIKON_PASSPHRASE='фраза'"
 fi
 
-# Слушатель и каталоги с базами — в unit, чтобы не разъезжались с systemd.
+# Слушатель, каталог состояния и каталоги с базами — в unit, чтобы не
+# разъезжались с systemd. Каталог состояния обязательно: ReadWritePaths с чужим
+# путём роняет службу с 226/NAMESPACE ещё до старта (проверено на живом прогоне).
+sed -i "s|-data /var/lib/archikon|-data $DATA_DIR|" "$UNIT"
+sed -i "s|^ReadWritePaths=/var/lib/archikon|ReadWritePaths=$DATA_DIR|" "$UNIT"
+sed -i "s|^WorkingDirectory=/var/lib/archikon|WorkingDirectory=$DATA_DIR|" "$UNIT"
 sed -i "s|-listen 127.0.0.1:8787|-listen $LISTEN|" "$UNIT"
 if [ -n "$SCAN_DIRS" ]; then
   sed -i "s|^# Environment=ARCHIKON_SCAN_DIRS=.*|Environment=ARCHIKON_SCAN_DIRS=$SCAN_DIRS|" "$UNIT"

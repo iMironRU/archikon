@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/archikon/archikon/pkg/sdk"
@@ -279,7 +280,15 @@ func (r *Restorer) perform(
 	if needFile {
 		meter.Phase(PhaseApply, 0)
 	}
-	evidence, err := method.Restore(ctx, conn, artifact, req.TargetDatabase, req.ReplacementMode)
+	// Куда класть: у клиент-серверной базы цель — имя базы на сервере, у
+	// файловой — каталог. Передавать в метод TargetDatabase для файловой базы
+	// значит отдать пустую строку: живой прогон на Linux падал именно на этом
+	// («каталог восстановления должен быть абсолютным путём: \"\"»).
+	target := req.TargetDatabase
+	if strings.TrimSpace(point.Engine) == "" || strings.EqualFold(point.Engine, "NONE") {
+		target = req.TargetCoordinate
+	}
+	evidence, err := method.Restore(ctx, conn, artifact, target, req.ReplacementMode)
 	// Потоковый restore: хеш сходится только после того, как стратегия всё
 	// прочитала. Разошёлся — восстановление признаётся проваленным, даже если
 	// стратегия о порче не узнала. Стратегиям, которые затирают живое,
