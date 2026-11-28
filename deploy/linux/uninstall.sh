@@ -27,6 +27,10 @@ if systemctl list-unit-files 2>/dev/null | grep -q '^archikon.service'; then
   systemctl disable --now archikon.service 2>/dev/null || true
 fi
 rm -f /etc/systemd/system/archikon.service
+# Drop-in каталог тоже наш: если его оставить, следующий systemctl будет
+# ругаться на висящие настройки, а следы установки останутся (найдено живым
+# прогоном: после uninstall оставался archikon.service.d).
+rm -rf /etc/systemd/system/archikon.service.d
 systemctl daemon-reload 2>/dev/null || true
 
 rm -f "$PREFIX/archikond" "$PREFIX/archikon-1cdinfo"
