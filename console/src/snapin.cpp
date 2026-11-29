@@ -100,6 +100,7 @@ LONG g_serverLocks = 0;
 // внятного, поэтому пишем строку в %ProgramData%\Archikon\console.log:
 // есть строка — оснастку MMC действительно поднял.
 void LogLoad(const wchar_t* what);
+void LogQuery(const char* who, REFIID riid, HRESULT hr);
 void LogStep(const wchar_t* what, HRESULT hr) {
     wchar_t buf[256];
     swprintf_s(buf, L"%s -> 0x%08X", what, static_cast<unsigned>(hr));
@@ -129,6 +130,16 @@ void LogLoad(const wchar_t* what) {
         WriteFile(file, utf8.data(), static_cast<DWORD>(utf8.size()), &written, nullptr);
     }
     CloseHandle(file);
+}
+
+// Какой интерфейс спросили и что ответили — единственный способ понять, почему
+// MMC говорит «не удаётся инициализировать оснастку».
+void LogQuery(const char* who, REFIID riid, HRESULT hr) {
+    wchar_t iid_text[64] = {};
+    StringFromGUID2(riid, iid_text, 64);
+    wchar_t line[256];
+    swprintf_s(line, L"QI %S %s -> 0x%08X", who, iid_text, static_cast<unsigned>(hr));
+    LogLoad(line);
 }
 
 // Данные узлов дерева: адреса стабильны, MMC держит их как lParam.
@@ -801,10 +812,6 @@ std::wstring GuidText(const GUID& guid) {
                guid.Data4[6], guid.Data4[7]);
     return buf;
 }
-
-// LogQuery — какой интерфейс спросили и что ответили. Единственный способ
-// понять, почему MMC говорит «не удаётся инициализировать оснастку».
-void LogQuery(const char* who, REFIID riid, HRESULT hr);
 
 // SetValue — строка реестра, создавая ключ при необходимости.
 bool SetValue(const std::wstring& path, const wchar_t* name, const std::wstring& value) {
