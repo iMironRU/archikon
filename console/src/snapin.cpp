@@ -188,6 +188,14 @@ public:
     // IDataObject
     STDMETHODIMP GetData(LPFORMATETC format, LPSTGMEDIUM medium) override {
         if (!format || !medium) return E_POINTER;
+        {
+            static int calls = 0;
+            if (calls++ < 10) {
+                wchar_t line[128];
+                swprintf_s(line, L"DataObject::GetData cf=%u", static_cast<unsigned>(format->cfFormat));
+                LogLoad(line);
+            }
+        }
         if (format->cfFormat == g_cfDisplayName) {
             std::wstring name = LabelOf(node_.type);
             return SaveString(name, medium);
@@ -515,6 +523,12 @@ public:
     }
     STDMETHODIMP QueryDataObject(MMC_COOKIE cookie, DATA_OBJECT_TYPES type, LPDATAOBJECT* out) override {
         if (!out) return E_POINTER;
+        {
+            wchar_t line[128];
+            swprintf_s(line, L"ComponentData::QueryDataObject cookie=%lld type=%d", static_cast<long long>(cookie),
+                       static_cast<int>(type));
+            LogLoad(line);
+        }
         NodeData node;
         if (cookie == 0) {
             node.type = GUID_Root;
