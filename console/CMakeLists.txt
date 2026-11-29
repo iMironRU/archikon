@@ -30,6 +30,7 @@ set_target_properties(ArchikonSnapin PROPERTIES
 
 # Тест разбора JSON: на живой оснастке его не поймать, а сломать легко.
 add_executable(json_test tests/json_test.cpp src/json.cpp)
+target_include_directories(json_test PRIVATE src)
 target_compile_definitions(json_test PRIVATE UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX)
 target_compile_options(json_test PRIVATE /W4 /permissive- /utf-8)
 
