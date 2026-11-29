@@ -262,7 +262,7 @@ void TestTreeAndRows(IComponentData* data) {
     g_state.inserted_scope_items = 0;
     // HSCOPEITEM — непрозрачный указатель MMC; в подделке годится адрес объекта.
     static int root_item_marker = 0;
-    const HSCOPEITEM root_handle = reinterpret_cast<HSCOPEITEM>(&root_item_marker);
+    HSCOPEITEM root_handle = reinterpret_cast<HSCOPEITEM>(&root_item_marker);
     data->Notify(root, MMCN_EXPAND, 1, reinterpret_cast<LPARAM>(root_handle));
     Check(g_state.inserted_scope_items == 5,
           "под корнем создано пять разделов (и у каждого — настоящий родитель)");
