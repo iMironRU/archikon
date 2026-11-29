@@ -1,0 +1,9 @@
+; Экспорт оснастки. Через .def, а не __declspec(dllexport): combaseapi.h уже
+; объявляет DllGetClassObject/DllCanUnloadNow как STDAPI, и добавление
+; dllexport в определение даёт «redefinition with different linkage».
+LIBRARY ArchikonSnapin
+EXPORTS
+    DllGetClassObject
+    DllCanUnloadNow
+    DllRegisterServer
+    DllUnregisterServer
