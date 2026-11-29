@@ -42,6 +42,14 @@ if (-not $NoTest) {
   if ($LASTEXITCODE -ne 0) { throw "тест разбора JSON провалился" }
 }
 
+Write-Host "» Харнесс оснастки"
+& cmake --build $build --config Release --target component_test
+if ($LASTEXITCODE -ne 0) { throw "сборка харнесса не прошла" }
+$harness = Get-ChildItem -Path $build -Recurse -Filter component_test.exe |
+  Where-Object { $_.FullName -match "Release" } | Select-Object -First 1
+& $harness.FullName $dll.FullName
+if ($LASTEXITCODE -ne 0) { throw "харнесс оснастки провалился" }
+
 Write-Host "» Дымовая проверка (сборка)"
 & cmake --build $build --config Release --target ArchikonSnapinSmoke | Out-Null
 if ($LASTEXITCODE -ne 0) { throw "сборка дымовой проверки не прошла" }

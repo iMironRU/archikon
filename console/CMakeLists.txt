@@ -53,5 +53,15 @@ target_link_libraries(ArchikonSnapinSmoke PRIVATE ole32 oleaut32 uuid shlwapi)
 set_property(TARGET ArchikonSnapinSmoke PROPERTY
   MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
 
+# Харнесс оснастки: гоняет её по протоколу MMC с поддельными интерфейсами.
+# Проверяет то, что в удалённой сессии не проверить: дерево, строки, имя узла.
+add_executable(component_test tests/component_test.cpp)
+target_compile_definitions(component_test PRIVATE UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX)
+target_compile_options(component_test PRIVATE /W4 /permissive- /utf-8)
+target_link_libraries(component_test PRIVATE ole32 oleaut32 uuid shlwapi comctl32)
+set_property(TARGET component_test PROPERTY
+  MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
+
 enable_testing()
 add_test(NAME json_test COMMAND json_test)
+add_test(NAME component_test COMMAND component_test $<TARGET_FILE:ArchikonSnapin>)
