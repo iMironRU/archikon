@@ -448,9 +448,10 @@ private:
         --g_objects;
     }
 
-    static void release(IUnknown*& p) {
+    template <class T>
+    static void release(T*& p) {
         if (p) {
-            p->Release();
+            static_cast<IUnknown*>(p)->Release();
             p = nullptr;
         }
     }
@@ -588,9 +589,10 @@ private:
         --g_objects;
     }
 
-    static void release(IUnknown*& p) {
+    template <class T>
+    static void release(T*& p) {
         if (p) {
-            p->Release();
+            static_cast<IUnknown*>(p)->Release();
             p = nullptr;
         }
     }
@@ -669,9 +671,9 @@ public:
         *icon = nullptr;
         return S_FALSE;
     }
-    STDMETHODIMP GetStaticFolderImage(HBITMAP* small, HBITMAP* smallOpen, HBITMAP* large, COLORREF* mask) override {
-        if (!small || !smallOpen || !large || !mask) return E_POINTER;
-        *small = *smallOpen = *large = nullptr;
+    STDMETHODIMP GetStaticFolderImage(HBITMAP* sm, HBITMAP* smOpen, HBITMAP* lg, COLORREF* mask) override {
+        if (!sm || !smOpen || !lg || !mask) return E_POINTER;
+        *sm = *smOpen = *lg = nullptr;
         *mask = RGB(255, 255, 255);
         return S_FALSE;
     }
