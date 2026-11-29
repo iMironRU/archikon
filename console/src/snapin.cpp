@@ -608,8 +608,18 @@ private:
             table_.columns = {L"Почему пусто"};
             table_.cells = {{table_.problem.empty() ? L"данных нет" : table_.problem}};
         }
+        // Колонки пересоздаём сами: MMC в этом SDK их не сбрасывает, и на паре
+        // MMCN_SHOW + MMCN_SELECT заголовки дублировались. Удаляем ровно столько,
+        // сколько добавили (S_FALSE от DeleteColumn — тоже «успех», поэтому цикл
+        // «пока успешно» однажды уже повесил консоль).
+        for (size_t i = 0; i < columns_; ++i) {
+            header_->DeleteColumn(0);
+        }
+        columns_ = 0;
         for (size_t i = 0; i < table_.columns.size(); ++i) {
-            header_->InsertColumn(static_cast<int>(i), table_.columns[i].c_str(), LVCFMT_LEFT, 200);
+            if (SUCCEEDED(header_->InsertColumn(static_cast<int>(i), table_.columns[i].c_str(), LVCFMT_LEFT, 200))) {
+                ++columns_;
+            }
         }
         for (size_t i = 0; i < table_.cells.size(); ++i) {
             RESULTDATAITEM item{};
@@ -627,6 +637,7 @@ private:
     IResultData* result_ = nullptr;
     IHeaderCtrl* header_ = nullptr;
     MMC_COOKIE cookie_ = kCookieRoot;
+    size_t columns_ = 0;
     Table table_;
 };
 
