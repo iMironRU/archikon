@@ -491,6 +491,12 @@ public:
     // они давали InsertItem с мусорным родителем, и MMC падал с
     // RPC_E_SERVERFAULT при добавлении оснастки.
     STDMETHODIMP Notify(LPDATAOBJECT, MMC_NOTIFY_TYPE event, LPARAM arg, LPARAM param) override {
+        {
+            wchar_t line[128];
+            swprintf_s(line, L"ComponentData::Notify событие %d arg=%lld param=%lld", static_cast<int>(event),
+                       static_cast<long long>(arg), static_cast<long long>(param));
+            LogLoad(line);
+        }
         if (event == MMCN_EXPAND && arg != 0 && console_) {
             InsertChildren(param);
         }
@@ -562,7 +568,9 @@ private:
     // а не new на каждый разворот.
     void InsertChildren(LPARAM parent_handle) {
         IConsoleNameSpace2* names = nullptr;
-        if (FAILED(console_->QueryInterface(__uuidof(IConsoleNameSpace2), reinterpret_cast<void**>(&names))) || !names) return;
+        const HRESULT hr_names = console_->QueryInterface(__uuidof(IConsoleNameSpace2), reinterpret_cast<void**>(&names));
+        LogStep(L"InsertChildren: QI IConsoleNameSpace2", hr_names);
+        if (FAILED(hr_names) || !names) return;
 
         for (size_t i = 1; i < sizeof(g_nodeTypes) / sizeof(g_nodeTypes[0]); ++i) {
             SCOPEDATAITEM item{};
@@ -571,7 +579,8 @@ private:
             item.nImage = 0;
             item.nOpenImage = 0;
             item.lParam = reinterpret_cast<LPARAM>(&g_staticNodes[i]);
-            names->InsertItem(&item);
+            const HRESULT hr = names->InsertItem(&item);
+            LogStep(L"InsertChildren: InsertItem", hr);
         }
         names->Release();
     }
