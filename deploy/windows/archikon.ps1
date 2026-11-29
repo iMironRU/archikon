@@ -256,7 +256,17 @@ function Copy-Package([string]$from) {
     if ($_.FullName -eq $dst) { return }
     $dir = Split-Path $dst -Parent
     if (-not (Test-Path $dir)) { New-Item -ItemType Directory -Force -Path $dir | Out-Null }
-    Copy-Item $_.FullName $dst -Force
+    try {
+      Copy-Item $_.FullName $dst -Force -ErrorAction Stop
+    } catch {
+      # Оснастку держит открытая консоль MMC. Это не повод откатывать службу:
+      # служба от DLL не зависит, а файл подменится после закрытия консоли.
+      if ($relative -like "console*") {
+        Warn ("Не удалось обновить " + $relative + ": файл занят (открыта консоль MMC). Закройте консоль и повторите: archikon.ps1 update -Force")
+      } else {
+        throw
+      }
+    }
   }
 }
 
