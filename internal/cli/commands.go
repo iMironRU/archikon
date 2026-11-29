@@ -418,7 +418,11 @@ func cmdAlerts(client *Client, out, errOut io.Writer, asJSON bool, limit int, ac
 		return fail(errOut, err)
 	}
 	for i := range alerts {
-		alerts[i].Title = reasonWords(alerts[i])
+		// Заголовок приходит из API (ядро: тот же текст, что уходит в каналы).
+		// Свой словарь — запасной путь для старых демонов.
+		if alerts[i].Title == "" {
+			alerts[i].Title = reasonWords(alerts[i])
+		}
 	}
 	if asJSON && !ackAll {
 		return writeJSON(out, alerts)

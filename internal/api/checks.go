@@ -218,6 +218,11 @@ func (s *Server) handleSourceCheck(w http.ResponseWriter, r *http.Request) {
 
 // alertView — алерт с квитированием.
 type alertView struct {
+	// Title / Body — текст словами из ядра (AlertTitle/AlertBody). Тот же текст
+	// уходит в каналы уведомлений и показывается в панели: клиентам незачем
+	// держать свой словарь и расходиться с продуктом.
+	Title      string          `json:"title"`
+	Body       string          `json:"body,omitempty"`
 	ID         string          `json:"id"`
 	Class      string          `json:"class"`
 	Type       string          `json:"type"`
@@ -287,11 +292,26 @@ func (s *Server) handleAlerts(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		item.Payload = json.RawMessage(payload)
+		item.Title = core.AlertTitle(item.Type)
+		item.Body = core.AlertBody(item.Type, decodePayload(payload))
 		item.CreatedAt = item.CreatedAt.UTC()
 		item.AckedAt = utcPtr(acked)
 		out = append(out, item)
 	}
 	writeJSON(w, http.StatusOK, out)
+}
+
+// decodePayload — payload алерта в map для текста: битый JSON не должен ломать
+// список алертов, поэтому ошибка разбора даёт пустую карту.
+func decodePayload(raw string) map[string]any {
+	if raw == "" {
+		return nil
+	}
+	var payload map[string]any
+	if err := json.Unmarshal([]byte(raw), &payload); err != nil {
+		return nil
+	}
+	return payload
 }
 
 // handleAlertAck — «увидел, занимаюсь» (v1.13): отдельный факт рядом с
