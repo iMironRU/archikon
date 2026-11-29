@@ -554,6 +554,20 @@ function Install-Archikon {
     Ok "Панель только с этой машины: правило брандмауэра не создано"
   }
 
+  # Каталог установки в реестре: по нему оснастка MMC и сторонние средства
+  # находят archikon.exe, даже если лежат в другом каталоге.
+  $appKey = "HKLM:\SOFTWARE\Archikon"
+  New-Item -Path $appKey -Force | Out-Null
+  New-ItemProperty -Path $appKey -Name "InstallDir" -Value ($InstallDir.TrimEnd('\') + '\') -PropertyType String -Force | Out-Null
+  New-ItemProperty -Path $appKey -Name "Version" -Value $Version -PropertyType String -Force | Out-Null
+
+  # Каталог установки в реестре: по нему оснастка MMC и сторонние средства
+  # находят archikon.exe, даже если лежат в другом каталоге.
+  $appKey = "HKLM:\SOFTWARE\Archikon"
+  New-Item -Path $appKey -Force | Out-Null
+  New-ItemProperty -Path $appKey -Name "InstallDir" -Value $InstallDir -PropertyType String -Force | Out-Null
+  New-ItemProperty -Path $appKey -Name "Version" -Value $Version -PropertyType String -Force | Out-Null
+
   # Оснастка MMC «Архикон — консоль» (issue #39): регистрируем DLL и пишем .msc.
   # Если DLL в поставке нет (сборка без консоли) — просто пропускаем: продукт
   # работает и без оснастки.
@@ -703,6 +717,14 @@ function Uninstall-Archikon {
   Get-NetFirewallRule -Name "Archikon-*" -ErrorAction SilentlyContinue | Remove-NetFirewallRule
   Remove-Item $ShortcutPath -Force -ErrorAction SilentlyContinue
   if (Test-Path $InstallDir) { Remove-Item $InstallDir -Recurse -Force; Ok "Программа удалена: $InstallDir" }
+  # Оснастка MMC: снимаем регистрацию и убираем ключ каталога установки.
+  $clsid = "{1C4354F7-8B1F-4FF0-912D-50493CBE677D}"
+  if (Test-Path "HKLM:\SOFTWARE\Microsoft\MMC\SnapIns\$clsid") {
+    Remove-Item "HKLM:\SOFTWARE\Microsoft\MMC\SnapIns\$clsid" -Recurse -Force -ErrorAction SilentlyContinue
+    Remove-Item "HKLM:\SOFTWARE\Classes\CLSID\$clsid" -Recurse -Force -ErrorAction SilentlyContinue
+  }
+  Remove-Item "HKLM:\SOFTWARE\Archikon" -Recurse -Force -ErrorAction SilentlyContinue
+  Remove-Item (Join-Path ([Environment]::GetFolderPath("Programs")) "Архикон — консоль.lnk") -Force -ErrorAction SilentlyContinue
 
   if (-not $RemoveData) {
     Say "Данные оставлены: $StateRoot (ключи, состояние, журналы). Стереть: .\archikon.ps1 uninstall -RemoveData"

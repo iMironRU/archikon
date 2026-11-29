@@ -51,9 +51,27 @@ std::wstring ReadAll(HANDLE handle) {
 
 } // namespace
 
+// FromRegistry — каталог установки, который записал установщик.
+std::wstring FromRegistry() {
+    HKEY key = nullptr;
+    if (RegOpenKeyExW(HKEY_LOCAL_MACHINE, L"SOFTWARE\\Archikon", 0, KEY_READ | KEY_WOW64_64KEY, &key) != ERROR_SUCCESS) {
+        return L"";
+    }
+    wchar_t buf[MAX_PATH] = {};
+    DWORD size = sizeof(buf);
+    DWORD type = 0;
+    std::wstring result;
+    if (RegQueryValueExW(key, L"InstallDir", nullptr, &type, reinterpret_cast<LPBYTE>(buf), &size) == ERROR_SUCCESS &&
+        type == REG_SZ) {
+        result = buf;
+    }
+    RegCloseKey(key);
+    return result;
+}
+
 std::wstring ConsolePath() {
-    // 1) рядом с оснасткой — так ставит установщик;
-    // 2) PATH — если человек запускает оснастку из своей сборки.
+    // Порядок: рядом с оснасткой (так ставит установщик), затем каталог из
+    // реестра, затем Program Files, затем PATH.
     wchar_t module[MAX_PATH] = {};
     HMODULE self = nullptr;
     if (GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
@@ -76,6 +94,19 @@ std::wstring ConsolePath() {
             }
         }
     }
+    // Реестр и Program Files: оснастку могли положить отдельно от консоли.
+    const std::wstring install_dir = FromRegistry();
+    if (!install_dir.empty()) {
+        const std::wstring candidate = install_dir + L"\\archikon.exe";
+        if (GetFileAttributesW(candidate.c_str()) != INVALID_FILE_ATTRIBUTES) return candidate;
+    }
+
+    wchar_t program_files[MAX_PATH] = {};
+    if (GetEnvironmentVariableW(L"ProgramFiles", program_files, MAX_PATH) > 0) {
+        const std::wstring candidate = std::wstring(program_files) + L"\\Archikon\\archikon.exe";
+        if (GetFileAttributesW(candidate.c_str()) != INVALID_FILE_ATTRIBUTES) return candidate;
+    }
+
     return L"archikon.exe";
 }
 
