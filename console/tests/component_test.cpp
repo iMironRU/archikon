@@ -30,6 +30,11 @@ void Check(bool ok, const char* what) {
 }
 
 // ── Поддельные интерфейсы MMC ─────────────────────────────────────────────
+//
+// Сигнатуры взяты не по памяти: компилятор перечислил их сам, когда подделки
+// не объявляли override («HRESULT IConsole::MessageBoxW(LPCWSTR,LPCWSTR,UINT,
+// int *) is abstract»). Так vtable совпадает с настоящей, и вызовы оснастки
+// попадают в наши счётчики, а не в никуда.
 
 struct FakeState {
     int inserted_scope_items = 0;
@@ -38,14 +43,13 @@ struct FakeState {
     int deleted_result_items = 0;
     std::vector<std::wstring> scope_names;
     std::vector<std::wstring> column_titles;
-    std::vector<std::wstring> first_cells;
 };
 
 FakeState g_state;
 
 class FakeNameSpace : public IConsoleNameSpace2 {
 public:
-    STDMETHODIMP QueryInterface(REFIID riid, void** ppv) {
+    STDMETHODIMP QueryInterface(REFIID riid, void** ppv) override {
         if (!ppv) return E_POINTER;
         if (IsEqualIID(riid, IID_IUnknown) || IsEqualIID(riid, __uuidof(IConsoleNameSpace2)) ||
             IsEqualIID(riid, __uuidof(IConsoleNameSpace))) {
@@ -56,29 +60,33 @@ public:
         *ppv = nullptr;
         return E_NOINTERFACE;
     }
-    STDMETHODIMP_(ULONG) AddRef() { return 2; }
-    STDMETHODIMP_(ULONG) Release() { return 1; }
+    STDMETHODIMP_(ULONG) AddRef() override { return 2; }
+    STDMETHODIMP_(ULONG) Release() override { return 1; }
 
-    STDMETHODIMP InsertItem(LPSCOPEDATAITEM item) {
+    STDMETHODIMP InsertItem(LPSCOPEDATAITEM item) override {
         ++g_state.inserted_scope_items;
-        // MMC отдаёт оснастке относительный узел; оснастка обязана передать
-        // настоящий HANDLE родителя, а не флаг разворачивания.
-        return item && item->relativeID ? S_OK : E_INVALIDARG;
+        // Родитель должен быть настоящим handle: флаг разворачивания вместо него
+        // ронял MMC. Подделка это ловит.
+        if (!item || !item->relativeID) return E_INVALIDARG;
+        if (item->lParam) {
+            auto* node = reinterpret_cast<const GUID*>(item->lParam);
+            (void)node;
+        }
+        return S_OK;
     }
-    STDMETHODIMP DeleteItem(HSCOPEITEM, long) { return S_OK; }
-    STDMETHODIMP GetChildItem(HSCOPEITEM, HSCOPEITEM*, long) { return S_FALSE; }
-    STDMETHODIMP GetNextItem(HSCOPEITEM, HSCOPEITEM*, long) { return S_FALSE; }
-    STDMETHODIMP GetParentItem(HSCOPEITEM, HSCOPEITEM*, long) { return S_FALSE; }
-    STDMETHODIMP SetItem(LPSCOPEDATAITEM) { return S_OK; }
-    STDMETHODIMP GetItem(LPSCOPEDATAITEM) { return S_OK; }
-    STDMETHODIMP GetChildItem2(HSCOPEITEM, HSCOPEITEM*, long, long) { return S_FALSE; }
-    STDMETHODIMP GetNextItem2(HSCOPEITEM, HSCOPEITEM*, long, long) { return S_FALSE; }
+    STDMETHODIMP DeleteItem(HSCOPEITEM, long) override { return S_OK; }
+    STDMETHODIMP GetChildItem(HSCOPEITEM, HSCOPEITEM*, MMC_COOKIE*) override { return S_FALSE; }
+    STDMETHODIMP GetNextItem(HSCOPEITEM, HSCOPEITEM*, MMC_COOKIE*) override { return S_FALSE; }
+    STDMETHODIMP GetParentItem(HSCOPEITEM, HSCOPEITEM*, MMC_COOKIE*) override { return S_FALSE; }
+    STDMETHODIMP SetItem(LPSCOPEDATAITEM) override { return S_OK; }
+    STDMETHODIMP GetItem(LPSCOPEDATAITEM) override { return S_OK; }
+    STDMETHODIMP Expand(HSCOPEITEM) override { return S_OK; }
+    STDMETHODIMP AddExtension(HSCOPEITEM, LPCLSID) override { return E_NOTIMPL; }
 };
 
 class FakeResultData : public IResultData {
 public:
-    enum { kFakeInterfaces = 1 };
-    STDMETHODIMP QueryInterface(REFIID riid, void** ppv) {
+    STDMETHODIMP QueryInterface(REFIID riid, void** ppv) override {
         if (!ppv) return E_POINTER;
         if (IsEqualIID(riid, IID_IUnknown) || IsEqualIID(riid, __uuidof(IResultData))) {
             *ppv = static_cast<IResultData*>(this);
@@ -87,35 +95,36 @@ public:
         *ppv = nullptr;
         return E_NOINTERFACE;
     }
-    STDMETHODIMP_(ULONG) AddRef() { return 2; }
-    STDMETHODIMP_(ULONG) Release() { return 1; }
+    STDMETHODIMP_(ULONG) AddRef() override { return 2; }
+    STDMETHODIMP_(ULONG) Release() override { return 1; }
 
-    STDMETHODIMP DeleteAllRsltItems() {
+    STDMETHODIMP InsertItem(LPRESULTDATAITEM item) override {
+        ++g_state.inserted_result_items;
+        (void)item;
+        return S_OK;
+    }
+    STDMETHODIMP DeleteItem(HRESULTITEM, int) override { return E_NOTIMPL; }
+    STDMETHODIMP FindItemByLParam(LPARAM, HRESULTITEM*) override { return E_NOTIMPL; }
+    STDMETHODIMP DeleteAllRsltItems() override {
         ++g_state.deleted_result_items;
         return S_OK;
     }
-    STDMETHODIMP InsertItem(LPRESULTDATAITEM item) {
-        ++g_state.inserted_result_items;
-        if (item && item->str) g_state.first_cells.push_back(item->str);
-        return S_OK;
-    }
-    STDMETHODIMP SetItem(LPRESULTDATAITEM) { return S_OK; }
-    STDMETHODIMP GetItem(LPRESULTDATAITEM) { return S_FALSE; }
-    STDMETHODIMP GetNextItem(LPRESULTDATAITEM, long) { return S_FALSE; }
-    STDMETHODIMP Sort(LPRESULTDATAITEM) { return S_OK; }
-    STDMETHODIMP SetViewMode(long) { return S_OK; }
-    STDMETHODIMP GetViewMode(long*) { return E_NOTIMPL; }
-    STDMETHODIMP SetColumnWidth(long, long) { return S_OK; }
-    STDMETHODIMP GetColumnWidth(long, long*) { return E_NOTIMPL; }
-    STDMETHODIMP InsertColumn(long) { return E_NOTIMPL; }
-    STDMETHODIMP SetColumnText(long, long, LPOLESTR) { return E_NOTIMPL; }
-    STDMETHODIMP InsertColumnItem(long, long, LPOLESTR) { return E_NOTIMPL; }
-    STDMETHODIMP ModifyViewStyle(LPRESULTDATAITEM, long) { return E_NOTIMPL; }
+    STDMETHODIMP SetItem(LPRESULTDATAITEM) override { return S_OK; }
+    STDMETHODIMP GetItem(LPRESULTDATAITEM) override { return S_FALSE; }
+    STDMETHODIMP GetNextItem(LPRESULTDATAITEM) override { return S_FALSE; }
+    STDMETHODIMP UpdateItem(HRESULTITEM) override { return E_NOTIMPL; }
+    STDMETHODIMP Sort(int, DWORD, LPARAM) override { return S_OK; }
+    STDMETHODIMP SetDescBarText(LPOLESTR) override { return E_NOTIMPL; }
+    STDMETHODIMP ModifyItemState(int, HRESULTITEM, UINT, UINT) override { return E_NOTIMPL; }
+    STDMETHODIMP SetItemCount(int, DWORD) override { return E_NOTIMPL; }
+    STDMETHODIMP SetViewMode(long) override { return S_OK; }
+    STDMETHODIMP GetViewMode(long*) override { return E_NOTIMPL; }
+    STDMETHODIMP ModifyViewStyle(MMC_RESULT_VIEW_STYLE, MMC_RESULT_VIEW_STYLE) override { return E_NOTIMPL; }
 };
 
 class FakeHeader : public IHeaderCtrl {
 public:
-    STDMETHODIMP QueryInterface(REFIID riid, void** ppv) {
+    STDMETHODIMP QueryInterface(REFIID riid, void** ppv) override {
         if (!ppv) return E_POINTER;
         if (IsEqualIID(riid, IID_IUnknown) || IsEqualIID(riid, __uuidof(IHeaderCtrl))) {
             *ppv = static_cast<IHeaderCtrl*>(this);
@@ -124,25 +133,24 @@ public:
         *ppv = nullptr;
         return E_NOINTERFACE;
     }
-    STDMETHODIMP_(ULONG) AddRef() { return 2; }
-    STDMETHODIMP_(ULONG) Release() { return 1; }
+    STDMETHODIMP_(ULONG) AddRef() override { return 2; }
+    STDMETHODIMP_(ULONG) Release() override { return 1; }
 
-    STDMETHODIMP InsertColumn(int index, LPCWSTR title, int, int) {
+    STDMETHODIMP InsertColumn(int index, LPCWSTR title, int, int) override {
         ++g_state.inserted_columns;
         if (title) g_state.column_titles.push_back(title);
         return S_OK;
     }
-    STDMETHODIMP DeleteColumn(int) { return S_FALSE; }
-    STDMETHODIMP SetColumnText(int, LPCWSTR) { return S_OK; }
-    STDMETHODIMP GetColumnText(int, LPWSTR*) { return E_NOTIMPL; }
-    STDMETHODIMP SetColumnWidth(int, int) { return S_OK; }
-    STDMETHODIMP GetColumnWidth(int, int*) { return E_NOTIMPL; }
-    STDMETHODIMP SetColumnWidthAuto(int) { return S_OK; }
+    STDMETHODIMP DeleteColumn(int) override { return S_FALSE; }
+    STDMETHODIMP SetColumnText(int, LPCWSTR) override { return S_OK; }
+    STDMETHODIMP GetColumnText(int, LPWSTR*) override { return E_NOTIMPL; }
+    STDMETHODIMP SetColumnWidth(int, int) override { return S_OK; }
+    STDMETHODIMP GetColumnWidth(int, int*) override { return E_NOTIMPL; }
 };
 
 class FakeConsole : public IConsole {
 public:
-    STDMETHODIMP QueryInterface(REFIID riid, void** ppv) {
+    STDMETHODIMP QueryInterface(REFIID riid, void** ppv) override {
         if (!ppv) return E_POINTER;
         if (IsEqualIID(riid, IID_IUnknown) || IsEqualIID(riid, __uuidof(IConsole))) {
             *ppv = static_cast<IConsole*>(this);
@@ -156,38 +164,20 @@ public:
         *ppv = nullptr;
         return E_NOINTERFACE;
     }
-    STDMETHODIMP_(ULONG) AddRef() { return 2; }
-    STDMETHODIMP_(ULONG) Release() { return 1; }
+    STDMETHODIMP_(ULONG) AddRef() override { return 2; }
+    STDMETHODIMP_(ULONG) Release() override { return 1; }
 
-    STDMETHODIMP SetHeader(IHeaderCtrl*) { return S_OK; }
-    STDMETHODIMP SetToolbar(IToolbar*) { return S_OK; }
-    STDMETHODIMP QueryResultView(IUnknown** view) {
-        if (view) *view = nullptr;
-        return S_FALSE;
-    }
-    STDMETHODIMP QueryScopeImageList(IImageList** list) {
-        if (list) *list = nullptr;
-        return S_FALSE;
-    }
-    STDMETHODIMP QueryResultImageList(IImageList** list) {
-        if (list) *list = nullptr;
-        return S_FALSE;
-    }
-    STDMETHODIMP UpdateAllViews(IUnknown*, long, LPARAM) { return S_OK; }
-    STDMETHODIMP MessageBox(LPOLESTR, LPOLESTR, UINT) { return S_OK; }
-    STDMETHODIMP QueryConsoleVerb(IConsoleVerb** verb) {
-        if (verb) *verb = nullptr;
-        return E_NOTIMPL;
-    }
-    STDMETHODIMP SelectScopeItem(HSCOPEITEM) { return S_OK; }
-    STDMETHODIMP GetMainWindow(HWND* window) {
-        if (window) *window = nullptr;
-        return S_OK;
-    }
-    STDMETHODIMP NewWindow(HSCOPEITEM, RECT, IConsole** console) {
-        if (console) *console = nullptr;
-        return E_NOTIMPL;
-    }
+    STDMETHODIMP SetHeader(IHeaderCtrl*) override { return S_OK; }
+    STDMETHODIMP SetToolbar(IToolbar*) override { return S_OK; }
+    STDMETHODIMP QueryResultView(IDataObject**) override { return S_FALSE; }
+    STDMETHODIMP QueryScopeImageList(IImageList**) override { return S_FALSE; }
+    STDMETHODIMP QueryResultImageList(IImageList**) override { return S_FALSE; }
+    STDMETHODIMP UpdateAllViews(LPDATAOBJECT, LPARAM, LONG_PTR) override { return S_OK; }
+    STDMETHODIMP MessageBoxW(LPCWSTR, LPCWSTR, UINT, int*) override { return S_OK; }
+    STDMETHODIMP QueryConsoleVerb(IConsoleVerb**) override { return E_NOTIMPL; }
+    STDMETHODIMP SelectScopeItem(HSCOPEITEM) override { return S_OK; }
+    STDMETHODIMP GetMainWindow(HWND*) override { return S_OK; }
+    STDMETHODIMP NewWindow(HSCOPEITEM, unsigned long) override { return E_NOTIMPL; }
 
 private:
     FakeResultData results_;
