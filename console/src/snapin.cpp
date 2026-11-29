@@ -14,6 +14,11 @@
 
 #include <windows.h>
 #include <commctrl.h>
+
+// mmc.h объявляет интерфейсы через MIDL_INTERFACE, но символов IID_IComponentData
+// и компании в uuid.lib нет. initguid.h заставляет объявления стать определениями
+// — иначе линковка падает на шести unresolved external.
+#include <initguid.h>
 #include <mmc.h>
 #include <objbase.h>
 #include <shlwapi.h>
@@ -433,7 +438,7 @@ public:
         return IsEqualGUID(na->type, nb->type) ? S_OK : S_FALSE;
     }
     STDMETHODIMP CreateComponent(LPCOMPONENT* out) override;
-    STDMETHODIMP Notify(LPDATAOBJECT data, MMC_NOTIFY_TYPE event, LPARAM arg, LPARAM) override {
+    STDMETHODIMP Notify(LPDATAOBJECT, MMC_NOTIFY_TYPE event, LPARAM arg, LPARAM) override {
         // Дети корня создаём при разворачивании: до этого MMC их не спрашивает,
         // а грузить данные раньше времени незачем.
         if (event == MMCN_EXPAND && arg != 0 && console_) {
