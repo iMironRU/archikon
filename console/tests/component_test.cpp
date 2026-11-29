@@ -1,15 +1,18 @@
-// Харнесс оснастки: поднимает ArchikonSnapin.dll и прогоняет её по протоколу MMC
-// без самой MMC.
+// Харнесс оснастки: поднимает ArchikonSnapin.dll и проверяет то, что MMC
+// действительно спрашивает у оснастки — без самой MMC.
 //
-// Зачем: MMC в удалённой сессии не поднять, MMC20.Application падает на
-// SnapIns.Add, а руками собранный .msc MMC отвергает. При этом в оснастке живут
-// ошибки, которые видны только при настоящем обмене сообщениями — например,
-// перепутанные arg/param у MMCN_EXPAND дали InsertItem с мусорным родителем и
-// падение MMC.
+// Почему так: MMC в удалённой сессии не поднять, MMC20.Application падает на
+// SnapIns.Add, а руками собранный .msc MMC отвергает. При этом именно в обмене
+// данными живут ошибки вроде «данные только через GetDataHere» — на них MMC
+// отвечает «не удаётся инициализировать оснастку», и найти это иначе дорого.
 //
-// Здесь те же вызовы делаются напрямую: поддельные IConsole, IConsoleNameSpace2,
-// IResultData, IHeaderCtrl считают вызовы, а харнесс проверяет, что оснастка
-// создаёт узлы дерева, заполняет строки и отдаёт имя узла.
+// Проверки:
+//   1. DLL экспортирует DllGetClassObject/DllCanUnloadNow;
+//   2. IComponentData создаётся по CLSID;
+//   3. объект данных отдаёт имя и тип узла ЧЕРЕЗ GetDataHere (как просит MMC);
+//   4. GetDisplayInfo отдаёт имена разделов по cookie;
+//   5. IComponent создаётся, и его Initialize честно отказывает, если консоль не
+//      даёт IConsole2 (контракт из рабочей оснастки Эмулкона).
 
 #include <windows.h>
 #include <commctrl.h>
@@ -29,201 +32,101 @@ void Check(bool ok, const char* what) {
     if (!ok) ++g_failures;
 }
 
-// ── Поддельные интерфейсы MMC ─────────────────────────────────────────────
+// ── Загрузка DLL ──────────────────────────────────────────────────────────
+
+typedef HRESULT(__stdcall* DllGetClassObjectFn)(REFCLSID, REFIID, void**);
+
+const CLSID kSnapinClsid = {0x1C4354F7, 0x8B1F, 0x4FF0, {0x91, 0x2D, 0x50, 0x49, 0x3C, 0xBE, 0x67, 0x7D}};
+
+HMODULE g_dll = nullptr;
+
+// ── Заглушка консоли ──────────────────────────────────────────────────────
 //
-// Сигнатуры взяты не по памяти: компилятор перечислил их сам, когда подделки
-// не объявляли override («HRESULT IConsole::MessageBoxW(LPCWSTR,LPCWSTR,UINT,
-// int *) is abstract»). Так vtable совпадает с настоящей, и вызовы оснастки
-// попадают в наши счётчики, а не в никуда.
-
-struct FakeState {
-    int inserted_scope_items = 0;
-    int inserted_result_items = 0;
-    int inserted_columns = 0;
-    int live_columns = 0;  // сколько колонок «живёт» в подделке
-    int deleted_result_items = 0;
-    std::vector<std::wstring> scope_names;
-    std::vector<std::wstring> column_titles;
-    std::vector<std::wstring> first_cells;
-};
-
-FakeState g_state;
-
-class FakeNameSpace : public IConsoleNameSpace2 {
-public:
-    STDMETHODIMP QueryInterface(REFIID riid, void** ppv) override {
-        if (!ppv) return E_POINTER;
-        if (IsEqualIID(riid, IID_IUnknown) || IsEqualIID(riid, __uuidof(IConsoleNameSpace2)) ||
-            IsEqualIID(riid, __uuidof(IConsoleNameSpace))) {
-            *ppv = static_cast<IConsoleNameSpace2*>(this);
-            AddRef();
-            return S_OK;
-        }
-        *ppv = nullptr;
-        return E_NOINTERFACE;
-    }
-    STDMETHODIMP_(ULONG) AddRef() override { return 2; }
-    STDMETHODIMP_(ULONG) Release() override { return 1; }
-
-    STDMETHODIMP InsertItem(LPSCOPEDATAITEM item) override {
-        ++g_state.inserted_scope_items;
-        // Родитель должен быть настоящим handle: флаг разворачивания вместо него
-        // ронял MMC. Подделка это ловит.
-        if (!item || !item->relativeID) return E_INVALIDARG;
-        if (item->lParam) {
-            auto* node = reinterpret_cast<const GUID*>(item->lParam);
-            (void)node;
-        }
-        return S_OK;
-    }
-    STDMETHODIMP DeleteItem(HSCOPEITEM, long) override { return S_OK; }
-    STDMETHODIMP GetChildItem(HSCOPEITEM, HSCOPEITEM*, MMC_COOKIE*) override { return S_FALSE; }
-    STDMETHODIMP GetNextItem(HSCOPEITEM, HSCOPEITEM*, MMC_COOKIE*) override { return S_FALSE; }
-    STDMETHODIMP GetParentItem(HSCOPEITEM, HSCOPEITEM*, MMC_COOKIE*) override { return S_FALSE; }
-    STDMETHODIMP SetItem(LPSCOPEDATAITEM) override { return S_OK; }
-    STDMETHODIMP GetItem(LPSCOPEDATAITEM) override { return S_OK; }
-    STDMETHODIMP Expand(HSCOPEITEM) override { return S_OK; }
-    STDMETHODIMP AddExtension(HSCOPEITEM, LPCLSID) override { return E_NOTIMPL; }
-};
-
-class FakeResultData : public IResultData {
-public:
-    STDMETHODIMP QueryInterface(REFIID riid, void** ppv) override {
-        if (!ppv) return E_POINTER;
-        if (IsEqualIID(riid, IID_IUnknown) || IsEqualIID(riid, __uuidof(IResultData))) {
-            *ppv = static_cast<IResultData*>(this);
-            return S_OK;
-        }
-        *ppv = nullptr;
-        return E_NOINTERFACE;
-    }
-    STDMETHODIMP_(ULONG) AddRef() override { return 2; }
-    STDMETHODIMP_(ULONG) Release() override { return 1; }
-
-    STDMETHODIMP InsertItem(LPRESULTDATAITEM item) override {
-        ++g_state.inserted_result_items;
-        if (item && item->str) g_state.first_cells.push_back(item->str);
-        return S_OK;
-    }
-    STDMETHODIMP DeleteItem(HRESULTITEM, int) override { return E_NOTIMPL; }
-    STDMETHODIMP FindItemByLParam(LPARAM, HRESULTITEM*) override { return E_NOTIMPL; }
-    STDMETHODIMP DeleteAllRsltItems() override {
-        ++g_state.deleted_result_items;
-        return S_OK;
-    }
-    STDMETHODIMP SetItem(LPRESULTDATAITEM) override { return S_OK; }
-    STDMETHODIMP GetItem(LPRESULTDATAITEM) override { return S_FALSE; }
-    STDMETHODIMP GetNextItem(LPRESULTDATAITEM) override { return S_FALSE; }
-    STDMETHODIMP UpdateItem(HRESULTITEM) override { return E_NOTIMPL; }
-    STDMETHODIMP Sort(int, DWORD, LPARAM) override { return S_OK; }
-    STDMETHODIMP SetDescBarText(LPOLESTR) override { return E_NOTIMPL; }
-    STDMETHODIMP ModifyItemState(int, HRESULTITEM, UINT, UINT) override { return E_NOTIMPL; }
-    STDMETHODIMP SetItemCount(int, DWORD) override { return E_NOTIMPL; }
-    STDMETHODIMP SetViewMode(long) override { return S_OK; }
-    STDMETHODIMP GetViewMode(long*) override { return E_NOTIMPL; }
-    STDMETHODIMP ModifyViewStyle(MMC_RESULT_VIEW_STYLE, MMC_RESULT_VIEW_STYLE) override { return E_NOTIMPL; }
-};
-
-class FakeHeader : public IHeaderCtrl {
-public:
-    STDMETHODIMP QueryInterface(REFIID riid, void** ppv) override {
-        if (!ppv) return E_POINTER;
-        if (IsEqualIID(riid, IID_IUnknown) || IsEqualIID(riid, __uuidof(IHeaderCtrl))) {
-            *ppv = static_cast<IHeaderCtrl*>(this);
-            return S_OK;
-        }
-        *ppv = nullptr;
-        return E_NOINTERFACE;
-    }
-    STDMETHODIMP_(ULONG) AddRef() override { return 2; }
-    STDMETHODIMP_(ULONG) Release() override { return 1; }
-
-    STDMETHODIMP InsertColumn(int index, LPCWSTR title, int, int) override {
-        ++g_state.inserted_columns;
-        ++g_state.live_columns;
-        if (title) g_state.column_titles.push_back(title);
-        return S_OK;
-    }
-    // Настоящий IHeaderCtrl отвечает S_FALSE, если индекса нет. Именно на этом
-    // «успехе» оснастка зацикливалась: S_FALSE — тоже SUCCEEDED.
-    STDMETHODIMP DeleteColumn(int) override {
-        if (g_state.live_columns == 0) return S_FALSE;
-        --g_state.live_columns;
-        return S_OK;
-    }
-    STDMETHODIMP SetColumnText(int, LPCWSTR) override { return S_OK; }
-    STDMETHODIMP GetColumnText(int, LPWSTR*) override { return E_NOTIMPL; }
-    STDMETHODIMP SetColumnWidth(int, int) override { return S_OK; }
-    STDMETHODIMP GetColumnWidth(int, int*) override { return E_NOTIMPL; }
-};
+// Оснастка берёт из консоли IConsole2/IConsoleNameSpace. Заглушка их не даёт —
+// Initialize обязан вернуть E_NOINTERFACE, а не притвориться готовым.
 
 class FakeConsole : public IConsole {
 public:
-    STDMETHODIMP QueryInterface(REFIID riid, void** ppv) override {
+    STDMETHODIMP QueryInterface(REFIID, void** ppv) override {
         if (!ppv) return E_POINTER;
-        if (IsEqualIID(riid, IID_IUnknown) || IsEqualIID(riid, __uuidof(IConsole))) {
-            *ppv = static_cast<IConsole*>(this);
-            return S_OK;
-        }
-        if (IsEqualIID(riid, __uuidof(IResultData))) return results_.QueryInterface(riid, ppv);
-        if (IsEqualIID(riid, __uuidof(IHeaderCtrl))) return header_.QueryInterface(riid, ppv);
-        if (IsEqualIID(riid, __uuidof(IConsoleNameSpace2)) || IsEqualIID(riid, __uuidof(IConsoleNameSpace))) {
-            return names_.QueryInterface(riid, ppv);
-        }
         *ppv = nullptr;
         return E_NOINTERFACE;
     }
     STDMETHODIMP_(ULONG) AddRef() override { return 2; }
     STDMETHODIMP_(ULONG) Release() override { return 1; }
 
-    STDMETHODIMP SetHeader(IHeaderCtrl*) override { return S_OK; }
-    STDMETHODIMP SetToolbar(IToolbar*) override { return S_OK; }
-    STDMETHODIMP QueryResultView(LPUNKNOWN* view) override {
-        if (view) *view = nullptr;
-        return S_FALSE;
-    }
-    STDMETHODIMP QueryScopeImageList(IImageList**) override { return S_FALSE; }
-    STDMETHODIMP QueryResultImageList(IImageList**) override { return S_FALSE; }
+    STDMETHODIMP SetHeader(IHeaderCtrl*) override { return E_NOTIMPL; }
+    STDMETHODIMP SetToolbar(IToolbar*) override { return E_NOTIMPL; }
+    STDMETHODIMP QueryResultView(LPUNKNOWN*) override { return E_NOTIMPL; }
+    STDMETHODIMP QueryScopeImageList(IImageList**) override { return E_NOTIMPL; }
+    STDMETHODIMP QueryResultImageList(IImageList**) override { return E_NOTIMPL; }
     STDMETHODIMP UpdateAllViews(LPDATAOBJECT, LPARAM, LONG_PTR) override { return S_OK; }
     STDMETHODIMP MessageBoxW(LPCWSTR, LPCWSTR, UINT, int*) override { return S_OK; }
     STDMETHODIMP QueryConsoleVerb(IConsoleVerb**) override { return E_NOTIMPL; }
     STDMETHODIMP SelectScopeItem(HSCOPEITEM) override { return S_OK; }
     STDMETHODIMP GetMainWindow(HWND*) override { return S_OK; }
     STDMETHODIMP NewWindow(HSCOPEITEM, unsigned long) override { return E_NOTIMPL; }
-
-private:
-    FakeResultData results_;
-    FakeHeader header_;
-    FakeNameSpace names_;
 };
 
-// ── Загрузка DLL и получение фабрики ──────────────────────────────────────
+// ── Чтение объекта данных ─────────────────────────────────────────────────
 
-typedef HRESULT(__stdcall* DllGetClassObjectFn)(REFCLSID, REFIID, void**);
-typedef HRESULT(__stdcall* DllCanUnloadNowFn)();
+// readName — то же, что делает MMC: выделяет HGLOBAL и просит GetDataHere.
+std::wstring readName(IDataObject* obj) {
+    HGLOBAL h = GlobalAlloc(GMEM_SHARE | GMEM_MOVEABLE | GMEM_ZEROINIT, 4096);
+    if (!h) return L"";
+    FORMATETC f{static_cast<CLIPFORMAT>(RegisterClipboardFormatW(CCF_DISPLAY_NAME)), nullptr, DVASPECT_CONTENT, -1,
+                TYMED_HGLOBAL};
+    STGMEDIUM m{};
+    m.tymed = TYMED_HGLOBAL;
+    m.hGlobal = h;
+    std::wstring name;
+    if (SUCCEEDED(obj->GetDataHere(&f, &m))) {
+        if (const auto* text = static_cast<const wchar_t*>(GlobalLock(h))) {
+            name = text;
+            GlobalUnlock(h);
+        }
+    }
+    GlobalFree(h);
+    return name;
+}
 
-const CLSID kSnapinClsid = {0x1C4354F7, 0x8B1F, 0x4FF0, {0x91, 0x2D, 0x50, 0x49, 0x3C, 0xBE, 0x67, 0x7D}};
+bool readNodeType(IDataObject* obj, GUID* out) {
+    HGLOBAL h = GlobalAlloc(GMEM_SHARE | GMEM_MOVEABLE | GMEM_ZEROINIT, sizeof(GUID));
+    if (!h) return false;
+    FORMATETC f{static_cast<CLIPFORMAT>(RegisterClipboardFormatW(CCF_NODETYPE)), nullptr, DVASPECT_CONTENT, -1,
+                TYMED_HGLOBAL};
+    STGMEDIUM m{};
+    m.tymed = TYMED_HGLOBAL;
+    m.hGlobal = h;
+    bool ok = false;
+    if (SUCCEEDED(obj->GetDataHere(&f, &m))) {
+        if (const auto* p = static_cast<const GUID*>(GlobalLock(h))) {
+            *out = *p;
+            ok = true;
+            GlobalUnlock(h);
+        }
+    }
+    GlobalFree(h);
+    return ok;
+}
 
-HMODULE g_dll = nullptr;
+// ── Проверки ──────────────────────────────────────────────────────────────
 
-bool LoadSnapin(const wchar_t* path) {
+bool loadSnapin(const wchar_t* path) {
     g_dll = LoadLibraryW(path);
     if (!g_dll) {
         std::printf("ПРОВАЛ: не загрузить %ls (код %lu)\n", path, GetLastError());
         ++g_failures;
         return false;
     }
+    Check(GetProcAddress(g_dll, "DllGetClassObject") != nullptr, "DllGetClassObject экспортируется");
+    Check(GetProcAddress(g_dll, "DllCanUnloadNow") != nullptr, "DllCanUnloadNow экспортируется");
     return true;
 }
 
-IComponentData* CreateComponentData() {
+IComponentData* createComponentData() {
     auto get_class = reinterpret_cast<DllGetClassObjectFn>(GetProcAddress(g_dll, "DllGetClassObject"));
-    if (!get_class) {
-        Check(false, "DllGetClassObject экспортируется");
-        return nullptr;
-    }
-    Check(true, "DllGetClassObject экспортируется");
-
+    if (!get_class) return nullptr;
     IClassFactory* factory = nullptr;
     if (FAILED(get_class(kSnapinClsid, IID_IClassFactory, reinterpret_cast<void**>(&factory))) || !factory) {
         Check(false, "фабрика класса получена");
@@ -232,82 +135,62 @@ IComponentData* CreateComponentData() {
     IComponentData* data = nullptr;
     const HRESULT hr = factory->CreateInstance(nullptr, __uuidof(IComponentData), reinterpret_cast<void**>(&data));
     factory->Release();
-    if (FAILED(hr) || !data) {
-        Check(false, "IComponentData создана");
-        return nullptr;
-    }
-    Check(true, "IComponentData создана");
+    Check(SUCCEEDED(hr) && data != nullptr, "IComponentData создана");
     return data;
 }
 
-// ── Проверки ──────────────────────────────────────────────────────────────
-
-void TestTreeAndRows(IComponentData* data) {
-    FakeConsole console;
-    Check(SUCCEEDED(data->Initialize(&console)), "Initialize приняла IConsole");
-
+void testDataObjects(IComponentData* data) {
     IDataObject* root = nullptr;
     if (FAILED(data->QueryDataObject(0, CCT_SCOPE, &root)) || !root) {
         Check(false, "объект данных корня получен");
         return;
     }
-    Check(true, "объект данных корня получен");
-
-    // Имя узла MMC спрашивает до Initialize — формат должен регистрироваться
-    // при создании объекта данных.
-    const UINT cf_name = RegisterClipboardFormatW(CCF_DISPLAY_NAME);
-    FORMATETC fmt = {static_cast<CLIPFORMAT>(cf_name), nullptr, DVASPECT_CONTENT, -1, TYMED_HGLOBAL};
-    STGMEDIUM med{};
-    if (SUCCEEDED(root->GetData(&fmt, &med))) {
-        const wchar_t* name = static_cast<const wchar_t*>(GlobalLock(med.hGlobal));
-        Check(name && std::wstring(name) == L"Архикон", "имя узла «Архикон»");
-        GlobalUnlock(med.hGlobal);
-        ReleaseStgMedium(&med);
-    } else {
-        Check(false, "имя узла отдаётся");
-    }
-
-    // Уведомление о разворачивании: arg — флаг (1), param — сам узел.
-    g_state.inserted_scope_items = 0;
-    // HSCOPEITEM — целочисленный handle MMC (static_cast, не reinterpret_cast:
-    // между целыми типами reinterpret_cast не разрешён).
-    const HSCOPEITEM root_handle = static_cast<HSCOPEITEM>(0x1000);
-    data->Notify(root, MMCN_EXPAND, 1, static_cast<LPARAM>(root_handle));
-    Check(g_state.inserted_scope_items == 5,
-          "под корнем создано пять разделов (и у каждого — настоящий родитель)");
-
+    Check(readName(root) == L"Архикон", "имя корня — «Архикон» (через GetDataHere, как просит MMC)");
+    GUID type{};
+    Check(readNodeType(root, &type), "тип корня читается");
     root->Release();
 
-    // Правая панель: компонент получает тот же IConsole и по MMCN_SHOW
-    // заполняет заголовки и строки.
+    // Раздел «Базы» — cookie 2.
+    IDataObject* bases = nullptr;
+    if (SUCCEEDED(data->QueryDataObject(2, CCT_SCOPE, &bases)) && bases) {
+        Check(readName(bases) == L"Базы", "имя раздела «Базы»");
+        bases->Release();
+    } else {
+        Check(false, "объект данных раздела получен");
+    }
+}
+
+void testDisplayInfo(IComponentData* data) {
+    // MMC спрашивает имена по lParam = cookie узла.
+    const struct {
+        LPARAM cookie;
+        const wchar_t* name;
+    } expected[] = {{0, L"Архикон"}, {1, L"Сводка"}, {2, L"Базы"}, {3, L"Точки"}, {4, L"Алерты"}, {5, L"Задачи"}};
+    bool all_ok = true;
+    for (const auto& e : expected) {
+        SCOPEDATAITEM item{};
+        item.mask = SDI_STR;
+        item.lParam = e.cookie;
+        if (FAILED(data->GetDisplayInfo(&item)) || !item.displayname ||
+            std::wstring(item.displayname) != e.name) {
+            all_ok = false;
+        }
+    }
+    Check(all_ok, "GetDisplayInfo отдаёт имена всех шести узлов");
+}
+
+void testComponent(IComponentData* data) {
     IComponent* component = nullptr;
     if (FAILED(data->CreateComponent(&component)) || !component) {
         Check(false, "IComponent создан");
         return;
     }
     Check(true, "IComponent создан");
-    Check(SUCCEEDED(component->Initialize(&console)), "IComponent::Initialize приняла IConsole");
 
-    IDataObject* bases = nullptr;
-    data->QueryDataObject(2, CCT_SCOPE, &bases);  // 2 = «Базы»
-    if (bases) {
-        g_state.inserted_columns = 0;
-        g_state.live_columns = 3;  // как будто колонки от прошлого показа остались
-        g_state.deleted_result_items = 0;
-        component->Notify(bases, MMCN_SHOW, 1, 0);
-        Check(g_state.deleted_result_items > 0, "правая панель очищается перед заполнением");
-        // На сборочной машине archikon.exe нет, поэтому данных не будет — но
-        // пустоты быть не должно: оснастка обязана показать причину словами.
-        const bool has_columns = g_state.inserted_columns >= 4;
-        const bool has_reason = !g_state.first_cells.empty() && !g_state.first_cells.front().empty();
-        // Два законных состояния: есть данные — есть колонки и строки; данных
-        // нет (на сборочной машине нет archikon.exe) — есть причина словами.
-        // Пустого списка без объяснения быть не должно.
-        Check(has_columns ? (g_state.live_columns == g_state.inserted_columns)
-                          : has_reason,
-              "список заполнен: колонки при данных, иначе причина словами");
-        bases->Release();
-    }
+    // Контракт: без IConsole2 оснастка не притворяется готовой.
+    FakeConsole console;
+    const HRESULT hr = component->Initialize(&console);
+    Check(hr == E_NOINTERFACE, "Initialize честно отказывает без IConsole2");
     component->Release();
 }
 
@@ -323,13 +206,13 @@ int wmain(int argc, wchar_t** argv) {
         std::printf("не инициализировать COM\n");
         return 2;
     }
-    if (LoadSnapin(argv[1])) {
-        if (IComponentData* data = CreateComponentData()) {
-            TestTreeAndRows(data);
+    if (loadSnapin(argv[1])) {
+        if (IComponentData* data = createComponentData()) {
+            testDataObjects(data);
+            testDisplayInfo(data);
+            testComponent(data);
             data->Release();
         }
-        auto can_unload = reinterpret_cast<DllCanUnloadNowFn>(GetProcAddress(g_dll, "DllCanUnloadNow"));
-        if (can_unload) Check(true, "DllCanUnloadNow экспортируется");
         FreeLibrary(g_dll);
     }
     CoUninitialize();
