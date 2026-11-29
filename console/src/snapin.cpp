@@ -437,14 +437,17 @@ public:
     // IUnknown
     STDMETHODIMP QueryInterface(REFIID riid, void** ppv) override {
         if (!ppv) return E_POINTER;
+        HRESULT hr = S_OK;
         if (IsEqualIID(riid, IID_IUnknown) || IsEqualIID(riid, __uuidof(IComponentData))) {
             *ppv = static_cast<IComponentData*>(this);
         } else if (IsEqualIID(riid, IID_IPersistStream) || IsEqualIID(riid, IID_IPersist)) {
             *ppv = static_cast<IPersistStream*>(this);
         } else {
             *ppv = nullptr;
-            return E_NOINTERFACE;
+            hr = E_NOINTERFACE;
         }
+        LogQuery("ComponentData", riid, hr);
+        if (FAILED(hr)) return hr;
         AddRef();
         return S_OK;
     }
@@ -578,13 +581,15 @@ public:
 
     STDMETHODIMP QueryInterface(REFIID riid, void** ppv) override {
         if (!ppv) return E_POINTER;
-        if (IsEqualIID(riid, IID_IUnknown) || IsEqualIID(riid, __uuidof(IComponent))) {
-            *ppv = static_cast<IComponent*>(this);
-            AddRef();
-            return S_OK;
+        const bool ok = IsEqualIID(riid, IID_IUnknown) || IsEqualIID(riid, __uuidof(IComponent));
+        LogQuery("Component", riid, ok ? S_OK : E_NOINTERFACE);
+        if (!ok) {
+            *ppv = nullptr;
+            return E_NOINTERFACE;
         }
-        *ppv = nullptr;
-        return E_NOINTERFACE;
+        *ppv = static_cast<IComponent*>(this);
+        AddRef();
+        return S_OK;
     }
     STDMETHODIMP_(ULONG) AddRef() override { return InterlockedIncrement(&refs_); }
     STDMETHODIMP_(ULONG) Release() override {
@@ -796,6 +801,10 @@ std::wstring GuidText(const GUID& guid) {
                guid.Data4[6], guid.Data4[7]);
     return buf;
 }
+
+// LogQuery — какой интерфейс спросили и что ответили. Единственный способ
+// понять, почему MMC говорит «не удаётся инициализировать оснастку».
+void LogQuery(const char* who, REFIID riid, HRESULT hr);
 
 // SetValue — строка реестра, создавая ключ при необходимости.
 bool SetValue(const std::wstring& path, const wchar_t* name, const std::wstring& value) {
