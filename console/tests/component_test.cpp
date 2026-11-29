@@ -298,10 +298,14 @@ void TestTreeAndRows(IComponentData* data) {
         Check(g_state.deleted_result_items > 0, "правая панель очищается перед заполнением");
         // На сборочной машине archikon.exe нет, поэтому данных не будет — но
         // пустоты быть не должно: оснастка обязана показать причину словами.
-        const bool has_data = g_state.inserted_columns >= 4;
+        const bool has_columns = g_state.inserted_columns >= 4;
         const bool has_reason = !g_state.first_cells.empty() && !g_state.first_cells.front().empty();
-        Check(has_data, "колонки заголовков создаются (когда данные есть)");
-        Check(has_data || has_reason, "без данных оснастка показывает причину, а не пустой список");
+        // Два законных состояния: есть данные — есть колонки и строки; данных
+        // нет (на сборочной машине нет archikon.exe) — есть причина словами.
+        // Пустого списка без объяснения быть не должно.
+        Check(has_columns ? (g_state.live_columns == g_state.inserted_columns)
+                          : has_reason,
+              "список заполнен: колонки при данных, иначе причина словами");
         bases->Release();
     }
     component->Release();
