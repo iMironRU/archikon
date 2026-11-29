@@ -169,7 +169,10 @@ public:
 
     STDMETHODIMP SetHeader(IHeaderCtrl*) override { return S_OK; }
     STDMETHODIMP SetToolbar(IToolbar*) override { return S_OK; }
-    STDMETHODIMP QueryResultView(IDataObject**) override { return S_FALSE; }
+    STDMETHODIMP QueryResultView(LPUNKNOWN* view) override {
+        if (view) *view = nullptr;
+        return S_FALSE;
+    }
     STDMETHODIMP QueryScopeImageList(IImageList**) override { return S_FALSE; }
     STDMETHODIMP QueryResultImageList(IImageList**) override { return S_FALSE; }
     STDMETHODIMP UpdateAllViews(LPDATAOBJECT, LPARAM, LONG_PTR) override { return S_OK; }
@@ -257,7 +260,9 @@ void TestTreeAndRows(IComponentData* data) {
 
     // Уведомление о разворачивании: arg — флаг (1), param — сам узел.
     g_state.inserted_scope_items = 0;
-    const HSCOPEITEM root_handle = reinterpret_cast<HSCOPEITEM>(static_cast<INT_PTR>(0x1000));
+    // HSCOPEITEM — непрозрачный указатель MMC; в подделке годится адрес объекта.
+    static int root_item_marker = 0;
+    const HSCOPEITEM root_handle = reinterpret_cast<HSCOPEITEM>(&root_item_marker);
     data->Notify(root, MMCN_EXPAND, 1, reinterpret_cast<LPARAM>(root_handle));
     Check(g_state.inserted_scope_items == 5,
           "под корнем создано пять разделов (и у каждого — настоящий родитель)");
