@@ -521,7 +521,10 @@ private:
 class CComponent : public IComponent {
 public:
     CComponent() { ++g_serverLocks; RegisterClipboardFormats(); }
-    ~CComponent() { --g_serverLocks; }
+    ~CComponent() {
+        if (console_) console_->Release();
+        --g_serverLocks;
+    }
 
     STDMETHODIMP QueryInterface(REFIID riid, void** ppv) override {
         if (!ppv) return E_POINTER;
@@ -540,9 +543,13 @@ public:
         return n;
     }
 
-    STDMETHODIMP Initialize(LPUNKNOWN unknown) {
-        if (!unknown) return E_INVALIDARG;
-        return unknown->QueryInterface(IID_IConsole, reinterpret_cast<void**>(&console_));
+    // Внимание: у IComponent::Initialize параметр — LPCONSOLE, а не LPUNKNOWN
+    // (у IComponentData — наоборот, IUnknown). Разница стоила двух сборок.
+    STDMETHODIMP Initialize(LPCONSOLE console) override {
+        if (console_) console_->Release();
+        console_ = console;
+        if (console_) console_->AddRef();
+        return S_OK;
     }
 
     STDMETHODIMP Notify(LPDATAOBJECT data, MMC_NOTIFY_TYPE event, LPARAM, LPARAM) override {
