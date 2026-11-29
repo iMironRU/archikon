@@ -43,12 +43,29 @@ Windows: `ArchikonSetup_<версия>.exe` от имени администра
 Дальше — панель на `http://127.0.0.1:8787`: фраза шифрования, токен оператора,
 и первое сканирование.
 
+## Консоль
+
+Кроме панели есть консоль — одно ядро на Windows, Linux и macOS:
+
+```sh
+archikon login --token ark_…      # адрес и токен сохранятся в ~/.archikon/cli.json
+archikon status                   # режим, базы, алерты, место в хранилищах
+archikon sources                  # базы: состояние, конфигурация, размер
+archikon backup Колос             # снять копию сейчас
+archikon restore Колос --to /srv/restore/Колос
+archikon doctor                   # быстрая проверка «почему не работает»
+```
+
+Полное описание и примеры — [docs/cli.md](docs/cli.md). Оснастка Windows (MMC) и
+трей используют это же ядро (issue #39).
+
 ## Документация
 
 | Документ | О чём |
 |---|---|
 | [ARCHITECTURE.md](ARCHITECTURE.md) | слои, поток работы, границы доверия, что нельзя ломать |
 | [docs/install.md](docs/install.md) | установка и первый запуск для заказчика |
+| [docs/cli.md](docs/cli.md) | консоль `archikon`: команды, вывод, коды выхода |
 | [docs/archikon.md](docs/archikon.md) | мастер: границы, инварианты, грамматика сущностей |
 | [docs/archikon-design-doc.md](docs/archikon-design-doc.md) | схема БД, API, Go-SDK, алгоритмы ядра |
 | [docs/dr.md](docs/dr.md) | восстановление инстанса из самобэкапа |

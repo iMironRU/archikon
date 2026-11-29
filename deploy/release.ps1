@@ -48,6 +48,10 @@ try {
 
   # Помощник чтения конфигурации файловых баз — отдельный процесс (LGPL-3).
   # Без него служба работает, но не знает, что за конфигурация в базе.
+  Write-Host "» Сборка archikon.exe (консоль)"
+  & $go build -trimpath -ldflags "-s -w -X github.com/archikon/archikon/internal/cli.BuildVersion=$Version" -o (Join-Path $stage "archikon.exe") ./cmd/archikon
+  if ($LASTEXITCODE -ne 0) { throw "Сборка консоли archikon.exe не прошла" }
+
   Write-Host "» Сборка archikon-1cdinfo.exe"
   Push-Location (Join-Path $root "third_party\1cdinfo")
   try {

@@ -82,6 +82,33 @@ jobs:
           go install golang.org/x/vuln/cmd/govulncheck@latest
           govulncheck ./...
 
+  cli:
+    name: Консоль (все платформы)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+          check-latest: true
+          cache-dependency-path: go.sum
+      - name: Сборка archikon для linux/darwin/windows
+        run: |
+          VERSION=$(tr -d '[:space:]' < VERSION)
+          mkdir -p dist/cli
+          for target in linux/amd64 linux/arm64 darwin/amd64 darwin/arm64 windows/amd64; do
+            GOOS=${target%/*} GOARCH=${target#*/} CGO_ENABLED=0 go build -trimpath \
+              -ldflags "-s -w -X github.com/archikon/archikon/internal/cli.BuildVersion=${VERSION}" \
+              -o "dist/cli/archikon-${target%/*}-${target#*/}" ./cmd/archikon
+          done
+          ls -la dist/cli
+      - uses: actions/upload-artifact@v5
+        with:
+          name: archikon-cli
+          path: dist/cli/
+          retention-days: 14
+
+
   linux:
     name: Linux-поставка
     runs-on: ubuntu-latest
