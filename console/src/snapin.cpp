@@ -96,6 +96,34 @@ struct NodeSnapshot {
 
 LONG g_serverLocks = 0;
 
+// LogLoad — след загрузки оснастки. MMC при сбое оснастки не говорит ничего
+// внятного, поэтому пишем строку в %ProgramData%\Archikon\console.log:
+// есть строка — оснастку MMC действительно поднял.
+void LogLoad(const wchar_t* what) {
+    wchar_t dir[MAX_PATH] = {};
+    if (GetEnvironmentVariableW(L"ProgramData", dir, MAX_PATH) == 0) return;
+    const std::wstring path = std::wstring(dir) + L"\\Archikon\\console.log";
+    CreateDirectoryW((std::wstring(dir) + L"\\Archikon").c_str(), nullptr);
+
+    SYSTEMTIME st{};
+    GetLocalTime(&st);
+    wchar_t line[512];
+    swprintf_s(line, L"%04d-%02d-%02d %02d:%02d:%02d %s\r\n", st.wYear, st.wMonth, st.wDay, st.wHour, st.wMinute,
+               st.wSecond, what);
+
+    HANDLE file = CreateFileW(path.c_str(), FILE_APPEND_DATA, FILE_SHARE_READ, nullptr, OPEN_ALWAYS,
+                              FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (file == INVALID_HANDLE_VALUE) return;
+    DWORD written = 0;
+    int len = WideCharToMultiByte(CP_UTF8, 0, line, -1, nullptr, 0, nullptr, nullptr);
+    if (len > 1) {
+        std::string utf8(static_cast<size_t>(len - 1), '\0');
+        WideCharToMultiByte(CP_UTF8, 0, line, -1, &utf8[0], len, nullptr, nullptr);
+        WriteFile(file, utf8.data(), static_cast<DWORD>(utf8.size()), &written, nullptr);
+    }
+    CloseHandle(file);
+}
+
 // Данные узлов дерева: адреса стабильны, MMC держит их как lParam.
 struct StaticNode { GUID type; };
 StaticNode g_staticNodes[8];
@@ -438,11 +466,13 @@ public:
         return IsEqualGUID(na->type, nb->type) ? S_OK : S_FALSE;
     }
     STDMETHODIMP CreateComponent(LPCOMPONENT* out) override;
-    STDMETHODIMP Notify(LPDATAOBJECT, MMC_NOTIFY_TYPE event, LPARAM arg, LPARAM) override {
-        // Дети корня создаём при разворачивании: до этого MMC их не спрашивает,
-        // а грузить данные раньше времени незачем.
+    // Внимание к параметрам: у MMCN_EXPAND arg — это флаг «разворачивают ли»
+    // (BOOL), а сам узел приходит в param (HSCOPEITEM). Перепутанные местами,
+    // они давали InsertItem с мусорным родителем, и MMC падал с
+    // RPC_E_SERVERFAULT при добавлении оснастки.
+    STDMETHODIMP Notify(LPDATAOBJECT, MMC_NOTIFY_TYPE event, LPARAM arg, LPARAM param) override {
         if (event == MMCN_EXPAND && arg != 0 && console_) {
-            InsertChildren(arg);
+            InsertChildren(param);
         }
         return S_OK;
     }
@@ -463,6 +493,7 @@ public:
     STDMETHODIMP Initialize(LPUNKNOWN unknown) override {
         if (!unknown) return E_INVALIDARG;
         InitStaticNodes();
+        LogLoad(L"оснастка загружена (IComponentData::Initialize)");
         return unknown->QueryInterface(__uuidof(IConsole), reinterpret_cast<void**>(&console_));
     }
     STDMETHODIMP Destroy() override { return S_OK; }

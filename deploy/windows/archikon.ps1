@@ -250,9 +250,13 @@ function Copy-Package([string]$from) {
   # 0.1.3 → 0.1.4 не скопировался помощник archikon-1cdinfo.exe: exe обновился,
   # а конфигурация баз перестала читаться — без единой ошибки в журнале.
   # В архиве лежат только файлы продукта, поэтому лишнего здесь не окажется.
-  Get-ChildItem -Path $from -File | ForEach-Object {
-    $dst = Join-Path $InstallDir $_.Name
-    if ($_.FullName -ne $dst) { Copy-Item $_.FullName $dst -Force }
+  Get-ChildItem -Path $from -File -Recurse | ForEach-Object {
+    $relative = $_.FullName.Substring($from.Length).TrimStart("\")
+    $dst = Join-Path $InstallDir $relative
+    if ($_.FullName -eq $dst) { return }
+    $dir = Split-Path $dst -Parent
+    if (-not (Test-Path $dir)) { New-Item -ItemType Directory -Force -Path $dir | Out-Null }
+    Copy-Item $_.FullName $dst -Force
   }
 }
 
@@ -447,6 +451,38 @@ function Set-ServiceEnvironment([string[]]$vars) {
   }
 }
 
+function Register-Snapin {
+  # Оснастка MMC «Архикон — консоль» (issue #39): регистрируем DLL и ставим ярлык
+  # в меню Пуск. Вызывается из установки, починки и обновления: при обновлении
+  # со старой версии оснастки в каталоге ещё нет.
+  #
+  # .msc сами не пишем: файл консоли MMC — это XML с бинарными блоками, и
+  # собранный руками он открывается пустым. Готовый файл лежит в поставке
+  # (Archikon.msc) и сделан самой MMC.
+  $snapin = Join-Path $InstallDir "console\ArchikonSnapin.dll"
+  if (-not (Test-Path $snapin)) { return }
+  & regsvr32.exe /s "$snapin"
+  if ($LASTEXITCODE -ne 0) {
+    Warn "Оснастка не зарегистрирована (regsvr32 вернул $LASTEXITCODE): продукт работает и без неё"
+    return
+  }
+  Ok "Оснастка MMC зарегистрирована"
+
+  $mscPath = Join-Path $InstallDir "Archikon.msc"
+  if (-not (Test-Path $mscPath)) {
+    Warn "В поставке нет Archikon.msc — оснастку можно добавить вручную в mmc.exe"
+    return
+  }
+  $consoleShortcut = Join-Path ([Environment]::GetFolderPath("Programs")) "Архикон — консоль.lnk"
+  $shell = New-Object -ComObject WScript.Shell
+  $link = $shell.CreateShortcut($consoleShortcut)
+  $link.TargetPath = "mmc.exe"
+  $link.Arguments = "`"$mscPath`""
+  $link.Description = "Архикон — консоль управления"
+  $link.Save()
+  Ok "Ярлык «Архикон — консоль» — в меню Пуск"
+}
+
 function Install-Archikon {
   if (Get-ArchikonService -and -not $Reconfigure) {
     Warn "Архикон уже установлен — обновляю"
@@ -568,56 +604,7 @@ function Install-Archikon {
   New-ItemProperty -Path $appKey -Name "InstallDir" -Value $InstallDir -PropertyType String -Force | Out-Null
   New-ItemProperty -Path $appKey -Name "Version" -Value $Version -PropertyType String -Force | Out-Null
 
-  # Оснастка MMC «Архикон — консоль» (issue #39): регистрируем DLL и пишем .msc.
-  # Если DLL в поставке нет (сборка без консоли) — просто пропускаем: продукт
-  # работает и без оснастки.
-  $snapin = Join-Path $InstallDir "console\ArchikonSnapin.dll"
-  if (Test-Path $snapin) {
-    & regsvr32.exe /s "$snapin"
-    if ($LASTEXITCODE -eq 0) {
-      $mscPath = Join-Path $InstallDir "Archikon.msc"
-      $msc = @"
-<?xml version="1.0" encoding="UTF-8"?>
-<MMC_ConsoleFile ConsoleVersion="3.0" ProgramMode="UserSDI">
-  <VisualAttributes Root="Archikon" />
-  <StringTables>
-    <StringTable ID="1">
-      <Strings>
-        <String ID="1">Архикон</String>
-      </Strings>
-    </StringTable>
-  </StringTables>
-  <Favorites>
-    <Favorite Name="Архикон" />
-  </Favorites>
-  <ConsoleFileIDs>
-    <Item>1</Item>
-  </ConsoleFileIDs>
-  <SnapinCache>
-    <Snapin ID="{1C4354F7-8B1F-4FF0-912D-50493CBE677D}" Name="Архикон" />
-  </SnapinCache>
-  <ViewState>
-    <Snapin ID="{1C4354F7-8B1F-4FF0-912D-50493CBE677D}" />
-  </ViewState>
-  <FileState>
-    <Snapin ID="{1C4354F7-8B1F-4FF0-912D-50493CBE677D}" />
-  </FileState>
-</MMC_ConsoleFile>
-"@
-      Set-Content -Path $mscPath -Value $msc -Encoding UTF8
-      Ok "Оснастка MMC зарегистрирована: $mscPath"
-      $consoleShortcut = Join-Path ([Environment]::GetFolderPath("Programs")) "Архикон — консоль.lnk"
-      $shell = New-Object -ComObject WScript.Shell
-      $link = $shell.CreateShortcut($consoleShortcut)
-      $link.TargetPath = "mmc.exe"
-      $link.Arguments = "`"$mscPath`""
-      $link.Description = "Архикон — консоль управления"
-      $link.Save()
-      Ok "Ярлык «Архикон — консоль» — в меню Пуск"
-    } else {
-      Warn "Оснастка не зарегистрирована (regsvr32 вернул $LASTEXITCODE): продукт работает и без неё"
-    }
-  }
+  Register-Snapin
 
   Set-Content -Path $ShortcutPath -Value @("[InternetShortcut]", "URL=http://127.0.0.1:$Port/") -Encoding ASCII
   Write-Config ([ordered]@{ port = $Port; access = $access; allow = $Allow; version = $newVersion; installed_at = (Get-Date).ToString("s") })
@@ -676,6 +663,7 @@ function Update-Archikon {
 
   try {
     Copy-Package $pkg
+    Register-Snapin
     Start-Service -Name $ServiceName
     $st = Wait-Api $port $newVersion 90
     if (-not $st) { throw "служба не ответила новой версией за 90 секунд" }
@@ -745,6 +733,7 @@ function Repair-Archikon {
   $newVersion = Get-ExeVersion (Join-Path $pkg "archikond.exe")
   Step "Восстанавливаю файлы Архикона $newVersion"
   Copy-Package $pkg
+  Register-Snapin
   $svc = Get-ArchikonService
   if ($svc.Status -ne "Running") { Start-Service -Name $ServiceName }
   $cfg = Read-Config
