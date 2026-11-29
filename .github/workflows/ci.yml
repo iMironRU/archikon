@@ -186,7 +186,7 @@ jobs:
   setup:
     name: Установщик (Windows)
     runs-on: windows-2022
-    needs: windows
+    needs: [windows, console]
     steps:
       - uses: actions/checkout@v7
       - uses: actions/download-artifact@v6
