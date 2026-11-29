@@ -469,18 +469,25 @@ function Register-Snapin {
   Ok "Оснастка MMC зарегистрирована"
 
   $mscPath = Join-Path $InstallDir "Archikon.msc"
-  if (-not (Test-Path $mscPath)) {
-    Warn "В поставке нет Archikon.msc — оснастку можно добавить вручную в mmc.exe"
-    return
-  }
   $consoleShortcut = Join-Path ([Environment]::GetFolderPath("Programs")) "Архикон — консоль.lnk"
   $shell = New-Object -ComObject WScript.Shell
   $link = $shell.CreateShortcut($consoleShortcut)
   $link.TargetPath = "mmc.exe"
-  $link.Arguments = "`"$mscPath`""
+  if (Test-Path $mscPath) {
+    $link.Arguments = "`"$mscPath`""
+  } else {
+    # Готовый .msc не кладём: файл консоли MMC — XML с бинарными блоками, и
+    # собранный не самой MMC она отвергает («не может открыть файл»). Ярлык
+    # открывает пустую консоль, оснастка добавляется двумя щелчками.
+    $link.Arguments = ""
+  }
   $link.Description = "Архикон — консоль управления"
   $link.Save()
-  Ok "Ярлык «Архикон — консоль» — в меню Пуск"
+  if (Test-Path $mscPath) {
+    Ok "Ярлык «Архикон — консоль» — в меню Пуск"
+  } else {
+    Ok "Ярлык «Архикон — консоль» — в меню Пуск (Файл → Добавить или удалить оснастку → Архикон)"
+  }
 }
 
 function Install-Archikon {
