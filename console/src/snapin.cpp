@@ -460,10 +460,9 @@ public:
         return S_OK;
     }
     STDMETHODIMP CompareObjects(IDataObject* a, IDataObject* b) override {
-        NodeData* na = NodeOf(a);
-        NodeData* nb = NodeOf(b);
-        if (!na || !nb) return E_POINTER;
-        return IsEqualGUID(na->type, nb->type) ? S_OK : S_FALSE;
+        GUID ta{}, tb{};
+        if (!ReadNode(a, &ta) || !ReadNode(b, &tb)) return E_POINTER;
+        return IsEqualGUID(ta, tb) ? S_OK : S_FALSE;
     }
     STDMETHODIMP CreateComponent(LPCOMPONENT* out) override;
     // Внимание к параметрам: у MMCN_EXPAND arg — это флаг «разворачивают ли»
@@ -513,18 +512,22 @@ public:
     }
 
 private:
-    static NodeData* NodeOf(IDataObject* object) {
-        if (!object) return nullptr;
+    // ReadNode копирует тип узла из объекта данных. Возвращать указатель внутрь
+    // STGMEDIUM нельзя: ReleaseStgMedium освобождает память, и чтение после неё
+    // даёт мусор (в оснастке это выглядело как «узел не опознан» и пустой список).
+    static bool ReadNode(IDataObject* object, GUID* type) {
+        if (!object || !type) return false;
         FORMATETC format = {static_cast<CLIPFORMAT>(g_cfNodeType), nullptr, DVASPECT_CONTENT, -1, TYMED_HGLOBAL};
         STGMEDIUM medium{};
-        if (FAILED(object->GetData(&format, &medium))) return nullptr;
-        NodeData* node = nullptr;
-        if (auto* raw = static_cast<NodeData*>(GlobalLock(medium.hGlobal))) {
-            node = raw;
+        if (FAILED(object->GetData(&format, &medium))) return false;
+        bool ok = false;
+        if (auto* raw = static_cast<GUID*>(GlobalLock(medium.hGlobal))) {
+            *type = *raw;
+            ok = true;
             GlobalUnlock(medium.hGlobal);
         }
         ReleaseStgMedium(&medium);
-        return node;
+        return ok;
     }
 
     // InsertChildren наполняет дерево: под корнем — пять разделов.
@@ -594,9 +597,9 @@ public:
         case MMCN_SELECT:
         case MMCN_SHOW:
         case MMCN_REFRESH: {
-            NodeData* node = NodeOf(data);
-            if (!node) return S_FALSE;
-            state_.type = node->type;
+            GUID type{};
+            if (!ReadNode(data, &type)) return S_FALSE;
+            state_.type = type;
             LoadScope(state_);
             FillResult();
             return S_OK;
@@ -643,17 +646,22 @@ public:
     STDMETHODIMP Destroy(MMC_COOKIE) override { return S_OK; }
 
 private:
-    static NodeData* NodeOf(IDataObject* object) {
+    // ReadNode копирует тип узла из объекта данных. Возвращать указатель внутрь
+    // STGMEDIUM нельзя: ReleaseStgMedium освобождает память, и чтение после неё
+    // даёт мусор (в оснастке это выглядело как «узел не опознан» и пустой список).
+    static bool ReadNode(IDataObject* object, GUID* type) {
+        if (!object || !type) return false;
         FORMATETC format = {static_cast<CLIPFORMAT>(g_cfNodeType), nullptr, DVASPECT_CONTENT, -1, TYMED_HGLOBAL};
         STGMEDIUM medium{};
-        if (FAILED(object->GetData(&format, &medium))) return nullptr;
-        NodeData* node = nullptr;
-        if (auto* raw = static_cast<NodeData*>(GlobalLock(medium.hGlobal))) {
-            node = raw;
+        if (FAILED(object->GetData(&format, &medium))) return false;
+        bool ok = false;
+        if (auto* raw = static_cast<GUID*>(GlobalLock(medium.hGlobal))) {
+            *type = *raw;
+            ok = true;
             GlobalUnlock(medium.hGlobal);
         }
         ReleaseStgMedium(&medium);
-        return node;
+        return ok;
     }
 
     // FillResult перерисовывает правую панель: заголовки колонок и строки.
