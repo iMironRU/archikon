@@ -459,6 +459,12 @@ function Register-Snapin {
   # .msc сами не пишем: файл консоли MMC — это XML с бинарными блоками, и
   # собранный руками он открывается пустым. Готовый файл лежит в поставке
   # (Archikon.msc) и сделан самой MMC.
+  # Каталог установки в реестре: по нему оснастка находит archikon.exe, даже
+  # если DLL лежит отдельно от консоли.
+  New-Item -Path "HKLM:\SOFTWARE\Archikon" -Force | Out-Null
+  New-ItemProperty -Path "HKLM:\SOFTWARE\Archikon" -Name "InstallDir" -Value $InstallDir -PropertyType String -Force | Out-Null
+  New-ItemProperty -Path "HKLM:\SOFTWARE\Archikon" -Name "Version" -Value (Get-ExeVersion $ExePath) -PropertyType String -Force | Out-Null
+
   $snapin = Join-Path $InstallDir "console\ArchikonSnapin.dll"
   if (-not (Test-Path $snapin)) { return }
   & regsvr32.exe /s "$snapin"
