@@ -49,7 +49,11 @@ type Task struct {
 }
 
 // Alert — событие.
+//
+// Title заполняется перед выводом (в --json тоже): оснастке MMC и любому другому
+// клиенту нужен текст словами, а не код события — а словарь должен быть один.
 type Alert struct {
+	Title      string         `json:"title"`
 	ID         string         `json:"id"`
 	Class      string         `json:"class"`
 	Type       string         `json:"type"`
@@ -412,6 +416,9 @@ func cmdAlerts(client *Client, out, errOut io.Writer, asJSON bool, limit int, ac
 	var alerts []Alert
 	if err := client.Get("/alerts", &alerts); err != nil {
 		return fail(errOut, err)
+	}
+	for i := range alerts {
+		alerts[i].Title = reasonWords(alerts[i])
 	}
 	if asJSON && !ackAll {
 		return writeJSON(out, alerts)

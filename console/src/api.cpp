@@ -266,7 +266,10 @@ bool LoadAlerts(Api& api, std::vector<AlertRow>& out, std::wstring* error) {
         AlertRow row;
         row.severity = a.Get("severity").Str();
         row.base_name = a.Get("source_name").Str();
-        row.what = a.Get("type").Str();
+        // title — то же словарное описание, что печатает консоль; код события
+        // оставляем запасным вариантом (старый archikon.exe его не отдаёт).
+        row.what = a.Get("title").Str();
+        if (row.what.empty()) row.what = a.Get("type").Str();
         row.when = a.Get("created_at").Str();
         out.push_back(row);
     }

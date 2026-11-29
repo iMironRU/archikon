@@ -43,5 +43,15 @@ target_compile_options(json_test PRIVATE /W4 /permissive- /utf-8)
 set_property(TARGET json_test PROPERTY
   MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
 
+# Дымовая проверка слоя данных: MMC в удалённой сессии не поднять, а данные
+# списков проверить надо. Запускается вручную на стенде.
+add_executable(ArchikonSnapinSmoke tests/smoke.cpp src/api.cpp src/json.cpp)
+target_include_directories(ArchikonSnapinSmoke PRIVATE src)
+target_compile_definitions(ArchikonSnapinSmoke PRIVATE UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX)
+target_compile_options(ArchikonSnapinSmoke PRIVATE /W4 /permissive- /utf-8)
+target_link_libraries(ArchikonSnapinSmoke PRIVATE ole32 oleaut32 uuid shlwapi)
+set_property(TARGET ArchikonSnapinSmoke PROPERTY
+  MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
+
 enable_testing()
 add_test(NAME json_test COMMAND json_test)

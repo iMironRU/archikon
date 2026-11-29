@@ -42,9 +42,16 @@ if (-not $NoTest) {
   if ($LASTEXITCODE -ne 0) { throw "тест разбора JSON провалился" }
 }
 
+Write-Host "» Дымовая проверка (сборка)"
+& cmake --build $build --config Release --target ArchikonSnapinSmoke | Out-Null
+if ($LASTEXITCODE -ne 0) { throw "сборка дымовой проверки не прошла" }
+
 if ($Dist) {
   $target = Join-Path $root $Dist
   New-Item -ItemType Directory -Force -Path (Join-Path $target "console") | Out-Null
   Copy-Item $dll.FullName (Join-Path $target "console\ArchikonSnapin.dll") -Force
   Write-Host "+ DLL в поставке: $target\console\ArchikonSnapin.dll"
+  $smoke = Get-ChildItem -Path $build -Recurse -Filter ArchikonSnapinSmoke.exe |
+    Where-Object { $_.FullName -match "Release" } | Select-Object -First 1
+  if ($smoke) { Copy-Item $smoke.FullName (Join-Path $target "console\ArchikonSnapinSmoke.exe") -Force }
 }

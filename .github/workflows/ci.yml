@@ -179,7 +179,9 @@ jobs:
       - uses: actions/upload-artifact@v5
         with:
           name: archikon-snapin
-          path: dist/console/ArchikonSnapin.dll
+          path: |
+            dist/console/ArchikonSnapin.dll
+            dist/console/ArchikonSnapinSmoke.exe
           retention-days: 14
 
 
