@@ -185,9 +185,9 @@ public:
         static ENUM_FORMATETC_ITEM items[3];
         (void)items;
         if (direction != DATADIR_GET) return E_NOTIMPL;
-        formats[0] = {static_cast<CLIPFORMAT>(g_cfDisplayName), nullptr, DVASPECT_COPY, -1, TYMED_HGLOBAL};
-        formats[1] = {static_cast<CLIPFORMAT>(g_cfNodeType), nullptr, DVASPECT_COPY, -1, TYMED_HGLOBAL};
-        formats[2] = {static_cast<CLIPFORMAT>(g_cfSnapinClsid), nullptr, DVASPECT_COPY, -1, TYMED_HGLOBAL};
+        formats[0] = {static_cast<CLIPFORMAT>(g_cfDisplayName), nullptr, DVASPECT_CONTENT, -1, TYMED_HGLOBAL};
+        formats[1] = {static_cast<CLIPFORMAT>(g_cfNodeType), nullptr, DVASPECT_CONTENT, -1, TYMED_HGLOBAL};
+        formats[2] = {static_cast<CLIPFORMAT>(g_cfSnapinClsid), nullptr, DVASPECT_CONTENT, -1, TYMED_HGLOBAL};
         return CreateFormatEnumerator(formats, 3, out);
     }
     STDMETHODIMP DAdvise(FORMATETC*, DWORD, LPADVISESINK, DWORD*) override { return OLE_E_ADVISENOTSUPPORTED; }
@@ -385,6 +385,8 @@ void LoadScope(ScopeState& state) {
     }
 }
 
+class CComponent;
+
 // ── CComponentData ─────────────────────────────────────────────────────────
 
 class CComponentData : public IComponentData, public IPersistStream {
@@ -430,12 +432,7 @@ public:
         if (!na || !nb) return E_POINTER;
         return IsEqualGUID(na->type, nb->type) ? S_OK : S_FALSE;
     }
-    STDMETHODIMP CreateComponent(LPCOMPONENT* out) override {
-        if (!out) return E_POINTER;
-        auto* component = new CComponent();
-        const HRESULT hr = component->QueryInterface(IID_IComponent, reinterpret_cast<void**>(out));
-        return hr;
-    }
+    STDMETHODIMP CreateComponent(LPCOMPONENT* out) override;
     STDMETHODIMP Notify(LPDATAOBJECT data, MMC_NOTIFY_TYPE event, LPARAM arg, LPARAM) override {
         // Дети корня создаём при разворачивании: до этого MMC их не спрашивает,
         // а грузить данные раньше времени незачем.
@@ -463,7 +460,7 @@ public:
         InitStaticNodes();
         return unknown->QueryInterface(IID_IConsole, reinterpret_cast<void**>(&console_));
     }
-    STDMETHODIMP Destroy(MMC_COOKIE) override { return S_OK; }
+    STDMETHODIMP Destroy() override { return S_OK; }
 
     // IPersistStream: состояние не сохраняем — консоль каждый раз читает свежее.
     STDMETHODIMP GetClassID(CLSID* clsid) override {
@@ -482,7 +479,7 @@ public:
 private:
     static NodeData* NodeOf(IDataObject* object) {
         if (!object) return nullptr;
-        FORMATETC format = {static_cast<CLIPFORMAT>(g_cfNodeType), nullptr, DVASPECT_COPY, -1, TYMED_HGLOBAL};
+        FORMATETC format = {static_cast<CLIPFORMAT>(g_cfNodeType), nullptr, DVASPECT_CONTENT, -1, TYMED_HGLOBAL};
         STGMEDIUM medium{};
         if (FAILED(object->GetData(&format, &medium))) return nullptr;
         NodeData* node = nullptr;
@@ -604,7 +601,7 @@ public:
 
 private:
     static NodeData* NodeOf(IDataObject* object) {
-        FORMATETC format = {static_cast<CLIPFORMAT>(g_cfNodeType), nullptr, DVASPECT_COPY, -1, TYMED_HGLOBAL};
+        FORMATETC format = {static_cast<CLIPFORMAT>(g_cfNodeType), nullptr, DVASPECT_CONTENT, -1, TYMED_HGLOBAL};
         STGMEDIUM medium{};
         if (FAILED(object->GetData(&format, &medium))) return nullptr;
         NodeData* node = nullptr;
@@ -620,12 +617,16 @@ private:
     void FillResult() {
         if (!console_) return;
         IResultData* result = nullptr;
-        if (FAILED(console_->QueryResultData(&result)) || !result) return;
+        if (FAILED(console_->QueryInterface(IID_IResultData, reinterpret_cast<void**>(&result))) || !result) return;
 
         result->DeleteAllRsltItems();
         IHeaderCtrl* header = nullptr;
         if (SUCCEEDED(console_->QueryInterface(IID_IHeaderCtrl, reinterpret_cast<void**>(&header))) && header) {
-            header->DeleteAllColumns();
+            int columns = 0;
+            header->GetColumnCount(&columns);
+            for (int i = columns - 1; i >= 0; --i) {
+                header->DeleteColumn(static_cast<int>(i));
+            }
             for (size_t i = 0; i < state_.headers.size(); ++i) {
                 header->InsertColumn(static_cast<int>(i), state_.headers[i].c_str(), LVCFMT_LEFT, 180);
             }
@@ -660,6 +661,16 @@ private:
     ScopeState state_;
     LONG refs_ = 1;
 };
+
+// Реализация объявлена в CComponentData раньше, чем появился CComponent:
+// компилятору нужен полный тип, чтобы создать объект.
+STDMETHODIMP CComponentData::CreateComponent(LPCOMPONENT* out) {
+    if (!out) return E_POINTER;
+    auto* component = new CComponent();
+    const HRESULT hr = component->QueryInterface(IID_IComponent, reinterpret_cast<void**>(out));
+    if (FAILED(hr)) component->Release();
+    return hr;
+}
 
 } // namespace
 
@@ -723,7 +734,7 @@ HRESULT RegisterServer(BOOL install) {
     }
     RegSetValueExW(hkey, L"NameString", 0, REG_SZ, reinterpret_cast<const BYTE*>(L"Архикон"),
                    static_cast<DWORD>((wcslen(L"Архикон") + 1) * sizeof(wchar_t)));
-    RegSetValueExW(hkey, L"StandAlone", 0, REG_SZ, reinterpret_cast<const BYTE>(L""), sizeof(wchar_t));
+    RegSetValueExW(hkey, L"StandAlone", 0, REG_SZ, reinterpret_cast<const BYTE*>(L""), sizeof(wchar_t));
     RegSetValueExW(hkey, L"Version", 0, REG_SZ, reinterpret_cast<const BYTE*>(L"1.0"),
                    static_cast<DWORD>((wcslen(L"1.0") + 1) * sizeof(wchar_t)));
     RegCloseKey(hkey);
@@ -749,7 +760,7 @@ HRESULT RegisterServer(BOOL install) {
 
 // ── Экспорт DLL ────────────────────────────────────────────────────────────
 
-extern "C" __declspec(dllexport) HRESULT __stdcall DllGetClassObject(REFCLSID clsid, REFIID riid, void** ppv) {
+STDAPI DllGetClassObject(REFCLSID clsid, REFIID riid, void** ppv) {
     if (!ppv) return E_POINTER;
     if (!IsEqualCLSID(clsid, CLSID_ArchikonSnapin)) return CLASS_E_CLASSNOTAVAILABLE;
     auto* factory = new CClassFactory();
@@ -758,14 +769,14 @@ extern "C" __declspec(dllexport) HRESULT __stdcall DllGetClassObject(REFCLSID cl
     return hr;
 }
 
-extern "C" __declspec(dllexport) HRESULT __stdcall DllCanUnloadNow() {
+STDAPI DllCanUnloadNow() {
     return g_serverLocks == 0 ? S_OK : S_FALSE;
 }
 
-extern "C" __declspec(dllexport) HRESULT __stdcall DllRegisterServer() {
+STDAPI DllRegisterServer() {
     return RegisterServer(TRUE);
 }
 
-extern "C" __declspec(dllexport) HRESULT __stdcall DllUnregisterServer() {
+STDAPI DllUnregisterServer() {
     return RegisterServer(FALSE);
 }
