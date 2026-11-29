@@ -540,7 +540,7 @@ public:
         return n;
     }
 
-    STDMETHODIMP Initialize(LPUNKNOWN unknown) override {
+    STDMETHODIMP Initialize(LPUNKNOWN unknown) {
         if (!unknown) return E_INVALIDARG;
         return unknown->QueryInterface(IID_IConsole, reinterpret_cast<void**>(&console_));
     }
@@ -622,10 +622,8 @@ private:
         result->DeleteAllRsltItems();
         IHeaderCtrl* header = nullptr;
         if (SUCCEEDED(console_->QueryInterface(IID_IHeaderCtrl, reinterpret_cast<void**>(&header))) && header) {
-            int columns = 0;
-            header->GetColumnCount(&columns);
-            for (int i = columns - 1; i >= 0; --i) {
-                header->DeleteColumn(static_cast<int>(i));
+            // В IHeaderCtrl нет «удалить все»: удаляем первую, пока она есть.
+            while (SUCCEEDED(header->DeleteColumn(0))) {
             }
             for (size_t i = 0; i < state_.headers.size(); ++i) {
                 header->InsertColumn(static_cast<int>(i), state_.headers[i].c_str(), LVCFMT_LEFT, 180);
