@@ -957,9 +957,12 @@ error(13) при верных кредах — smbclient работает).
 - У `MMCN_EXPAND` узел приходит в `param`, флаг — в `arg`.
 - `GetModuleFileNameW(nullptr)` под `regsvr32` — путь хоста, а не DLL.
 - Без `.def` `STDAPI` не экспортирует ничего: DLL без единой функции.
-- `.msc` руками не собрать: MMC отвергает файл. Готовый .msc должен сделать
-  сама MMC — до тех пор ярлык открывает пустую консоль, оснастка добавляется
-  через «Добавить или удалить оснастку».
+- `.msc` берём из шаблона Эмулкона (`deploy/windows/Archikon.msc`, XML MMC 3.0):
+  собранный из файла, сохранённого MMC, она отвергает.
+- **данные узла MMC забирает через `GetDataHere`**, а `GetData` не вызывает:
+  без `GetDataHere` консоль пишет «не удаётся инициализировать оснастку»;
+- типы узлов обязаны быть в `HKLM\SOFTWARE\Microsoft\MMC\NodeTypes`;
+- `MMCN_SHOW` и `MMCN_SELECT` приходят оба — колонки надо пересоздавать самим.
 
 Оснастка ищет консоль так: рядом с DLL → `HKLM\SOFTWARE\Archikon\InstallDir`
 → `%ProgramFiles%\Archikon` → `PATH`. Установщик пишет `InstallDir` при установке
