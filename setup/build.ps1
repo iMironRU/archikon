@@ -1,4 +1,4 @@
-# build.ps1 — сборка установщика Архикона (Windows x64, MSVC).
+﻿# build.ps1 — сборка установщика Архикона (Windows x64, MSVC).
 #
 #   .\build.ps1 [-Dist <каталог dist>]
 #

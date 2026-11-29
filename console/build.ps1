@@ -1,4 +1,4 @@
-# Сборка оснастки MMC «Архикон» (Windows, MSVC).
+﻿# Сборка оснастки MMC «Архикон» (Windows, MSVC).
 #
 #   .\build.ps1              # DLL + тест разбора JSON
 #   .\build.ps1 -NoTest      # только DLL
