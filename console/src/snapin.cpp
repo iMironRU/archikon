@@ -787,6 +787,29 @@ private:
     LONG refs_ = 1;
 };
 
+// GuidText — GUID в виде {XXXXXXXX-XXXX-XXXX-XXXX-XXXXXXXXXXXX}: под ним MMC
+// ищет типы узлов в реестре.
+std::wstring GuidText(const GUID& guid) {
+    wchar_t buf[40];
+    swprintf_s(buf, L"{%08X-%04X-%04X-%02X%02X-%02X%02X%02X%02X%02X%02X}", guid.Data1, guid.Data2, guid.Data3,
+               guid.Data4[0], guid.Data4[1], guid.Data4[2], guid.Data4[3], guid.Data4[4], guid.Data4[5],
+               guid.Data4[6], guid.Data4[7]);
+    return buf;
+}
+
+// SetValue — строка реестра, создавая ключ при необходимости.
+bool SetValue(const std::wstring& path, const wchar_t* name, const std::wstring& value) {
+    HKEY key = nullptr;
+    if (RegCreateKeyExW(HKEY_LOCAL_MACHINE, path.c_str(), 0, nullptr, 0, KEY_WRITE | KEY_WOW64_64KEY, nullptr, &key,
+                        nullptr) != ERROR_SUCCESS) {
+        return false;
+    }
+    const DWORD bytes = static_cast<DWORD>((value.size() + 1) * sizeof(wchar_t));
+    const LONG rc = RegSetValueExW(key, name, 0, REG_SZ, reinterpret_cast<const BYTE*>(value.c_str()), bytes);
+    RegCloseKey(key);
+    return rc == ERROR_SUCCESS;
+}
+
 // Путь к самой DLL. GetModuleFileNameW(nullptr) здесь не годится: regsvr32
 // загружает нашу DLL внутри себя, и nullptr вернёт путь к regsvr32.exe — так в
 // InprocServer32 попадал regsvr32, а MMC падал с CO_E_ERRORINDLL.
@@ -807,6 +830,10 @@ HRESULT RegisterServer(BOOL install) {
     const wchar_t* key = L"SOFTWARE\\Microsoft\\MMC\\SnapIns\\{1C4354F7-8B1F-4FF0-912D-50493CBE677D}";
 
     if (!install) {
+        for (size_t i = 0; i < sizeof(g_nodeTypes) / sizeof(g_nodeTypes[0]); ++i) {
+            RegDeleteTreeW(HKEY_LOCAL_MACHINE,
+                           (L"SOFTWARE\\Microsoft\\MMC\\NodeTypes\\" + GuidText(*g_nodeTypes[i].guid)).c_str());
+        }
         SHDeleteKeyW(HKEY_LOCAL_MACHINE, key);
         SHDeleteKeyW(HKEY_LOCAL_MACHINE, L"SOFTWARE\\Classes\\CLSID\\{1C4354F7-8B1F-4FF0-912D-50493CBE677D}");
         return S_OK;
@@ -825,7 +852,19 @@ HRESULT RegisterServer(BOOL install) {
     RegSetValueExW(hkey, L"StandAlone", 0, REG_SZ, reinterpret_cast<const BYTE*>(L""), sizeof(wchar_t));
     RegSetValueExW(hkey, L"Version", 0, REG_SZ, reinterpret_cast<const BYTE*>(L"1.0"),
                    static_cast<DWORD>((wcslen(L"1.0") + 1) * sizeof(wchar_t)));
+    RegSetValueExW(hkey, L"Provider", 0, REG_SZ, reinterpret_cast<const BYTE*>(L"Архикон"),
+                   static_cast<DWORD>((wcslen(L"Архикон") + 1) * sizeof(wchar_t)));
     RegCloseKey(hkey);
+
+    // Типы узлов: без них MMC отвечает «не удаётся инициализировать оснастку»,
+    // хотя DLL загружена и Initialize прошла. Каждый GUID из дерева должен быть
+    // зарегистрирован и у оснастки, и в общем списке MMC.
+    const std::wstring snapin_key = key;
+    for (size_t i = 0; i < sizeof(g_nodeTypes) / sizeof(g_nodeTypes[0]); ++i) {
+        const std::wstring type_text = GuidText(*g_nodeTypes[i].guid);
+        SetValue(snapin_key + L"\\NodeTypes\\" + type_text, nullptr, L"");
+        SetValue(L"SOFTWARE\\Microsoft\\MMC\\NodeTypes\\" + type_text, nullptr, g_nodeTypes[i].label);
+    }
 
     // CLSID → InprocServer32 с полным путём к DLL.
     HKEY clsid_key = nullptr;
