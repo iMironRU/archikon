@@ -19,7 +19,7 @@ if (-not (Get-Command cmake -ErrorAction SilentlyContinue)) {
 }
 
 Write-Host "» Конфигурация"
-& cmake -S $here -B $build -A x64 -DCMAKE_BUILD_TYPE=Release | Out-Null
+& cmake -S $here -B $build -A x64 -DCMAKE_BUILD_TYPE=Release
 if ($LASTEXITCODE -ne 0) { throw "cmake configure не прошёл" }
 
 Write-Host "» Сборка ArchikonSnapin.dll"
@@ -33,7 +33,7 @@ Write-Host "+ $($dll.FullName)"
 
 if (-not $NoTest) {
   Write-Host "» Тест разбора JSON"
-  & cmake --build $build --config Release --target json_test | Out-Null
+  & cmake --build $build --config Release --target json_test
   if ($LASTEXITCODE -ne 0) { throw "сборка теста не прошла" }
   $test = Get-ChildItem -Path $build -Recurse -Filter json_test.exe |
     Where-Object { $_.FullName -match "Release" } | Select-Object -First 1

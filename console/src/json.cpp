@@ -21,6 +21,15 @@ std::wstring Utf8ToWide(const std::string& in) {
     return out;
 }
 
+std::string WideToUtf8(const std::wstring& in) {
+    if (in.empty()) return "";
+    int len = WideCharToMultiByte(CP_UTF8, 0, in.data(), static_cast<int>(in.size()), nullptr, 0, nullptr, nullptr);
+    if (len <= 0) return "";
+    std::string out(static_cast<size_t>(len), '\0');
+    WideCharToMultiByte(CP_UTF8, 0, in.data(), static_cast<int>(in.size()), &out[0], len, nullptr, nullptr);
+    return out;
+}
+
 void AppendCodepoint(std::string& out, unsigned int cp) {
     if (cp < 0x80) {
         out.push_back(static_cast<char>(cp));
@@ -206,8 +215,7 @@ private:
         while (true) {
             JsonValue key;
             if (!ParseString(key)) return false;
-            std::string name;
-            name.assign(key.string_.begin(), key.string_.end());
+            const std::string name = WideToUtf8(key.string_);
             SkipWs();
             if (pos_ >= text_.size() || text_[pos_] != ':') return Fail("ожидалось :");
             ++pos_;
