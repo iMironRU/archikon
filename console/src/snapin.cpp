@@ -460,8 +460,10 @@ public:
         HRESULT hr = S_OK;
         if (IsEqualIID(riid, IID_IUnknown) || IsEqualIID(riid, __uuidof(IComponentData))) {
             *ppv = static_cast<IComponentData*>(this);
-        } else if (IsEqualIID(riid, IID_IPersistStream) || IsEqualIID(riid, IID_IPersist)) {
-            *ppv = static_cast<IPersistStream*>(this);
+        } else if (false) {
+            // IPersistStream у IComponentData не отдаём: рабочая оснастка Эмулкона
+            // его не реализует вовсе, а с ним MMC уходит в ветку «сохранённое
+            // состояние» и не строит дерево.
         } else {
             *ppv = nullptr;
             hr = E_NOINTERFACE;
