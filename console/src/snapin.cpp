@@ -657,6 +657,12 @@ public:
 
     STDMETHODIMP QueryDataObject(MMC_COOKIE cookie, DATA_OBJECT_TYPES type, LPDATAOBJECT* out) override {
         if (!out) return E_POINTER;
+        {
+            wchar_t line[128];
+            swprintf_s(line, L"Component::QueryDataObject cookie=%lld type=%d", static_cast<long long>(cookie),
+                       static_cast<int>(type));
+            LogLoad(line);
+        }
         // cookie строки: index + 1; узел берём текущий.
         NodeData node;
         node.type = state_.type;
@@ -666,15 +672,29 @@ public:
         return object->QueryInterface(IID_IDataObject, reinterpret_cast<void**>(out));
     }
 
-    STDMETHODIMP GetResultViewType(MMC_COOKIE, LPOLESTR* view, long* options) override {
+    STDMETHODIMP GetResultViewType(MMC_COOKIE cookie, LPOLESTR* view, long* options) override {
         // Список с колонками: для таблиц данных это то, что нужно.
         if (view) *view = nullptr;
         if (options) *options = 0;
+        {
+            wchar_t line[128];
+            swprintf_s(line, L"GetResultViewType cookie=%lld -> список", static_cast<long long>(cookie));
+            LogLoad(line);
+        }
         return S_FALSE;
     }
 
     STDMETHODIMP GetDisplayInfo(RESULTDATAITEM* item) override {
         if (!item) return E_POINTER;
+        {
+            static int calls = 0;
+            if (calls++ < 12) {
+                wchar_t line[160];
+                swprintf_s(line, L"Component::GetDisplayInfo row=%lld col=%d mask=0x%X",
+                           static_cast<long long>(item->lParam), static_cast<int>(item->nCol), item->mask);
+                LogLoad(line);
+            }
+        }
         const size_t index = static_cast<size_t>(item->lParam ? item->lParam - 1 : 0);
         if (index >= state_.rows.size()) return S_FALSE;
         const auto& row = state_.rows[index];
