@@ -21,7 +21,10 @@ param(
   [string]$ChannelBase = "https://dl.ubitek.ru/archikon",
   # Готовый установщик (ArchikonSetup_<версия>.exe): кладём в канал рядом с архивом,
   # чтобы новый заказчик скачивал мастер, а не zip. Собирается в CI (windows-2022).
-  [string]$SetupExe = ""
+  [string]$SetupExe = "",
+  # Каталог с уже собранной оснасткой MMC (ArchikonSnapin.dll, ArchikonSnapinSmoke.exe):
+  # C++ под Windows собирается только в CI, а в поставку он должен попасть.
+  [string]$ConsoleDir = ""
 )
 
 $ErrorActionPreference = "Stop"
@@ -77,6 +80,15 @@ try {
 if ($built -ne "archikond $Version") { throw "Собранный exe говорит «$built», ожидалось «archikond $Version»" }
 
 Copy-Item (Join-Path $root "deploy\windows\*") $stage
+if ($ConsoleDir) {
+  $snapin = Join-Path $ConsoleDir "ArchikonSnapin.dll"
+  if (-not (Test-Path $snapin)) { throw "в $ConsoleDir нет ArchikonSnapin.dll — оснастка не попадёт в поставку" }
+  New-Item -ItemType Directory -Force -Path (Join-Path $stage "console") | Out-Null
+  Copy-Item $snapin (Join-Path $stage "console\ArchikonSnapin.dll") -Force
+  $smoke = Join-Path $ConsoleDir "ArchikonSnapinSmoke.exe"
+  if (Test-Path $smoke) { Copy-Item $smoke (Join-Path $stage "console\ArchikonSnapinSmoke.exe") -Force }
+  Write-Host "+ оснастка MMC в поставке ($((Get-Item $snapin).Length) байт)"
+}
 Remove-Item $zip -ErrorAction SilentlyContinue
 Compress-Archive -Path (Join-Path $stage "*") -DestinationPath $zip
 $hash = (Get-FileHash $zip -Algorithm SHA256).Hash.ToLower()
