@@ -15,7 +15,7 @@
 #include <windows.h>
 #include <commctrl.h>
 
-// mmc.h объявляет интерфейсы через MIDL_INTERFACE, но символов IID_IComponentData
+// mmc.h объявляет интерфейсы через MIDL_INTERFACE, но символов __uuidof(IComponentData)
 // и компании в uuid.lib нет. initguid.h заставляет объявления стать определениями
 // — иначе линковка падает на шести unresolved external.
 #include <initguid.h>
@@ -402,7 +402,7 @@ public:
     // IUnknown
     STDMETHODIMP QueryInterface(REFIID riid, void** ppv) override {
         if (!ppv) return E_POINTER;
-        if (IsEqualIID(riid, IID_IUnknown) || IsEqualIID(riid, IID_IComponentData)) {
+        if (IsEqualIID(riid, IID_IUnknown) || IsEqualIID(riid, __uuidof(IComponentData))) {
             *ppv = static_cast<IComponentData*>(this);
         } else if (IsEqualIID(riid, IID_IPersistStream) || IsEqualIID(riid, IID_IPersist)) {
             *ppv = static_cast<IPersistStream*>(this);
@@ -463,7 +463,7 @@ public:
     STDMETHODIMP Initialize(LPUNKNOWN unknown) override {
         if (!unknown) return E_INVALIDARG;
         InitStaticNodes();
-        return unknown->QueryInterface(IID_IConsole, reinterpret_cast<void**>(&console_));
+        return unknown->QueryInterface(__uuidof(IConsole), reinterpret_cast<void**>(&console_));
     }
     STDMETHODIMP Destroy() override { return S_OK; }
 
@@ -503,7 +503,7 @@ private:
     // а не new на каждый разворот.
     void InsertChildren(LPARAM parent_handle) {
         IConsoleNameSpace2* names = nullptr;
-        if (FAILED(console_->QueryInterface(IID_IConsoleNameSpace2, reinterpret_cast<void**>(&names))) || !names) return;
+        if (FAILED(console_->QueryInterface(__uuidof(IConsoleNameSpace2), reinterpret_cast<void**>(&names))) || !names) return;
 
         for (size_t i = 1; i < sizeof(g_nodeTypes) / sizeof(g_nodeTypes[0]); ++i) {
             SCOPEDATAITEM item{};
@@ -533,7 +533,7 @@ public:
 
     STDMETHODIMP QueryInterface(REFIID riid, void** ppv) override {
         if (!ppv) return E_POINTER;
-        if (IsEqualIID(riid, IID_IUnknown) || IsEqualIID(riid, IID_IComponent)) {
+        if (IsEqualIID(riid, IID_IUnknown) || IsEqualIID(riid, __uuidof(IComponent))) {
             *ppv = static_cast<IComponent*>(this);
             AddRef();
             return S_OK;
@@ -629,11 +629,11 @@ private:
     void FillResult() {
         if (!console_) return;
         IResultData* result = nullptr;
-        if (FAILED(console_->QueryInterface(IID_IResultData, reinterpret_cast<void**>(&result))) || !result) return;
+        if (FAILED(console_->QueryInterface(__uuidof(IResultData), reinterpret_cast<void**>(&result))) || !result) return;
 
         result->DeleteAllRsltItems();
         IHeaderCtrl* header = nullptr;
-        if (SUCCEEDED(console_->QueryInterface(IID_IHeaderCtrl, reinterpret_cast<void**>(&header))) && header) {
+        if (SUCCEEDED(console_->QueryInterface(__uuidof(IHeaderCtrl), reinterpret_cast<void**>(&header))) && header) {
             // В IHeaderCtrl нет «удалить все»: удаляем первую, пока она есть.
             while (SUCCEEDED(header->DeleteColumn(0))) {
             }
@@ -677,7 +677,7 @@ private:
 STDMETHODIMP CComponentData::CreateComponent(LPCOMPONENT* out) {
     if (!out) return E_POINTER;
     auto* component = new CComponent();
-    const HRESULT hr = component->QueryInterface(IID_IComponent, reinterpret_cast<void**>(out));
+    const HRESULT hr = component->QueryInterface(__uuidof(IComponent), reinterpret_cast<void**>(out));
     if (FAILED(hr)) component->Release();
     return hr;
 }
