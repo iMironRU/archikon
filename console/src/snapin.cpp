@@ -99,6 +99,13 @@ LONG g_serverLocks = 0;
 // LogLoad — след загрузки оснастки. MMC при сбое оснастки не говорит ничего
 // внятного, поэтому пишем строку в %ProgramData%\Archikon\console.log:
 // есть строка — оснастку MMC действительно поднял.
+void LogLoad(const wchar_t* what);
+void LogStep(const wchar_t* what, HRESULT hr) {
+    wchar_t buf[256];
+    swprintf_s(buf, L"%s -> 0x%08X", what, static_cast<unsigned>(hr));
+    LogLoad(buf);
+}
+
 void LogLoad(const wchar_t* what) {
     wchar_t dir[MAX_PATH] = {};
     if (GetEnvironmentVariableW(L"ProgramData", dir, MAX_PATH) == 0) return;
@@ -493,7 +500,11 @@ public:
         if (!unknown) return E_INVALIDARG;
         InitStaticNodes();
         LogLoad(L"оснастка загружена (IComponentData::Initialize)");
-        return unknown->QueryInterface(__uuidof(IConsole), reinterpret_cast<void**>(&console_));
+        // MMC даёт сюда IUnknown консоли. Если QI не удался — MMC скажет
+        // «не удаётся инициализировать оснастку», поэтому результат пишем в журнал.
+        const HRESULT hr = unknown->QueryInterface(__uuidof(IConsole), reinterpret_cast<void**>(&console_));
+        LogStep(L"IComponentData::Initialize: QI IConsole", hr);
+        return hr;
     }
     STDMETHODIMP Destroy() override { return S_OK; }
 
@@ -588,11 +599,17 @@ public:
         if (console_) console_->Release();
         console_ = console;
         if (console_) console_->AddRef();
+        LogLoad(console_ ? L"IComponent::Initialize: IConsole есть" : L"IComponent::Initialize: IConsole пуст");
         return S_OK;
     }
 
     STDMETHODIMP Notify(LPDATAOBJECT data, MMC_NOTIFY_TYPE event, LPARAM, LPARAM) override {
         if (!data) return E_POINTER;
+        {
+            wchar_t buf[128];
+            swprintf_s(buf, L"Notify событие %d", static_cast<int>(event));
+            LogLoad(buf);
+        }
         switch (event) {
         case MMCN_SELECT:
         case MMCN_SHOW:

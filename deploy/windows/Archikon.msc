@@ -1,0 +1,60 @@
+<?xml version="1.0" encoding="utf-8"?>
+<MMC_ConsoleFile ConsoleVersion="3.0" ProgramMode="UserSDI">
+  <ConsoleFileID>{7C1D2E44-9A3B-4C58-8E11-2F6B70D5A913}</ConsoleFileID>
+  <FrameState ShowStatusBar="true" LogicalReadOnly="false">
+    <WindowPlacement ShowCommand="SW_SHOWNORMAL">
+      <Point Name="MinPosition" X="-1" Y="-1"/>
+      <Point Name="MaxPosition" X="-1" Y="-1"/>
+      <Rectangle Name="NormalPosition" Top="60" Bottom="620" Left="80" Right="1080"/>
+    </WindowPlacement>
+  </FrameState>
+  <Views>
+    <View ID="4" ScopePaneWidth="240" ActionsPaneWidth="-1">
+      <BookMark Name="RootNode" NodeID="3"/>
+      <BookMark Name="SelectedNode" NodeID="3"/>
+      <WindowPlacement WPF_RESTORETOMAXIMIZED="true" ShowCommand="SW_SHOWMAXIMIZED">
+        <Point Name="MinPosition" X="-1" Y="-1"/>
+        <Point Name="MaxPosition" X="-4" Y="-23"/>
+        <Rectangle Name="NormalPosition" Top="66" Bottom="331" Left="66" Right="564"/>
+      </WindowPlacement>
+      <ViewOptions ViewMode="Report" ScopePaneVisible="true" DescriptionBarVisible="false" DefaultColumn0Width="240" DefaultColumn1Width="0"/>
+    </View>
+  </Views>
+  <VisualAttributes>
+    <String Name="ApplicationTitle" ID="3"/>
+  </VisualAttributes>
+  <Favorites>
+    <Favorite TYPE="Group">
+      <String Name="Name" ID="4"/>
+      <Favorites/>
+    </Favorite>
+  </Favorites>
+  <ScopeTree>
+    <SnapinCache>
+      <Snapin CLSID="{1C4354F7-8B1F-4FF0-912D-50493CBE677D}" AllExtensionsEnabled="true"/>
+    </SnapinCache>
+    <Nodes>
+      <Node ID="3" ImageIdx="0" CLSID="{1C4354F7-8B1F-4FF0-912D-50493CBE677D}" Preload="true">
+        <Nodes/>
+        <String Name="Name" ID="5"/>
+        <ComponentDatas/>
+        <Components/>
+      </Node>
+    </Nodes>
+  </ScopeTree>
+  <ConsoleTaskpads/>
+  <ViewSettingsCache/>
+  <ColumnSettingsCache/>
+  <StringTables>
+    <IdentifierPool AbsoluteMin="1" AbsoluteMax="65535" NextAvailable="6"/>
+    <StringTable>
+      <GUID>{71E5B33E-1064-11D2-808F-0000F875A9CE}</GUID>
+      <Strings>
+        <String ID="3" Refs="1">Архикон</String>
+        <String ID="4" Refs="1">Избранное</String>
+        <String ID="5" Refs="1">Архикон</String>
+      </Strings>
+    </StringTable>
+  </StringTables>
+  <BinaryStorage/>
+</MMC_ConsoleFile>
