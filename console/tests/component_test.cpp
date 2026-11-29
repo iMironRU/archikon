@@ -40,6 +40,7 @@ struct FakeState {
     int inserted_scope_items = 0;
     int inserted_result_items = 0;
     int inserted_columns = 0;
+    int live_columns = 0;  // сколько колонок «живёт» в подделке
     int deleted_result_items = 0;
     std::vector<std::wstring> scope_names;
     std::vector<std::wstring> column_titles;
@@ -138,10 +139,17 @@ public:
 
     STDMETHODIMP InsertColumn(int index, LPCWSTR title, int, int) override {
         ++g_state.inserted_columns;
+        ++g_state.live_columns;
         if (title) g_state.column_titles.push_back(title);
         return S_OK;
     }
-    STDMETHODIMP DeleteColumn(int) override { return S_FALSE; }
+    // Настоящий IHeaderCtrl отвечает S_FALSE, если индекса нет. Именно на этом
+    // «успехе» оснастка зацикливалась: S_FALSE — тоже SUCCEEDED.
+    STDMETHODIMP DeleteColumn(int) override {
+        if (g_state.live_columns == 0) return S_FALSE;
+        --g_state.live_columns;
+        return S_OK;
+    }
     STDMETHODIMP SetColumnText(int, LPCWSTR) override { return S_OK; }
     STDMETHODIMP GetColumnText(int, LPWSTR*) override { return E_NOTIMPL; }
     STDMETHODIMP SetColumnWidth(int, int) override { return S_OK; }
@@ -283,6 +291,7 @@ void TestTreeAndRows(IComponentData* data) {
     data->QueryDataObject(2, CCT_SCOPE, &bases);  // 2 = «Базы»
     if (bases) {
         g_state.inserted_columns = 0;
+        g_state.live_columns = 3;  // как будто колонки от прошлого показа остались
         g_state.deleted_result_items = 0;
         component->Notify(bases, MMCN_SHOW, 1, 0);
         Check(g_state.deleted_result_items > 0, "правая панель очищается перед заполнением");

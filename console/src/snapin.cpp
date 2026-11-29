@@ -665,11 +665,17 @@ private:
         result->DeleteAllRsltItems();
         IHeaderCtrl* header = nullptr;
         if (SUCCEEDED(console_->QueryInterface(__uuidof(IHeaderCtrl), reinterpret_cast<void**>(&header))) && header) {
-            // В IHeaderCtrl нет «удалить все»: удаляем первую, пока она есть.
-            while (SUCCEEDED(header->DeleteColumn(0))) {
+            // В IHeaderCtrl нет «удалить все». Удаляем ровно столько, сколько
+            // сами добавили: «пока DeleteColumn не вернёт ошибку» — это вечный
+            // цикл, потому что S_FALSE тоже успех (S_FALSE = «индекса нет»).
+            for (size_t i = 0; i < columns_; ++i) {
+                header->DeleteColumn(0);
             }
+            columns_ = 0;
             for (size_t i = 0; i < state_.headers.size(); ++i) {
-                header->InsertColumn(static_cast<int>(i), state_.headers[i].c_str(), LVCFMT_LEFT, 180);
+                if (SUCCEEDED(header->InsertColumn(static_cast<int>(i), state_.headers[i].c_str(), LVCFMT_LEFT, 180))) {
+                    ++columns_;
+                }
             }
             header->Release();
         }
@@ -700,6 +706,7 @@ private:
 
     IConsole* console_ = nullptr;
     ScopeState state_;
+    size_t columns_ = 0;  // сколько колонок мы сами добавили
     LONG refs_ = 1;
 };
 
