@@ -260,10 +260,10 @@ void TestTreeAndRows(IComponentData* data) {
 
     // Уведомление о разворачивании: arg — флаг (1), param — сам узел.
     g_state.inserted_scope_items = 0;
-    // HSCOPEITEM — непрозрачный указатель MMC; в подделке годится адрес объекта.
-    static int root_item_marker = 0;
-    HSCOPEITEM root_handle = reinterpret_cast<HSCOPEITEM>(&root_item_marker);
-    data->Notify(root, MMCN_EXPAND, 1, reinterpret_cast<LPARAM>(root_handle));
+    // HSCOPEITEM — целочисленный handle MMC (static_cast, не reinterpret_cast:
+    // между целыми типами reinterpret_cast не разрешён).
+    const HSCOPEITEM root_handle = static_cast<HSCOPEITEM>(0x1000);
+    data->Notify(root, MMCN_EXPAND, 1, static_cast<LPARAM>(root_handle));
     Check(g_state.inserted_scope_items == 5,
           "под корнем создано пять разделов (и у каждого — настоящий родитель)");
 
