@@ -168,6 +168,21 @@ jobs:
             archikond.exe.sha256
           retention-days: 14
 
+  console:
+    name: Оснастка (Windows)
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@v7
+      - name: Сборка DLL и тест разбора JSON
+        shell: powershell
+        run: ./console/build.ps1 -Dist dist
+      - uses: actions/upload-artifact@v5
+        with:
+          name: archikon-snapin
+          path: dist/console/ArchikonSnapin.dll
+          retention-days: 14
+
+
   setup:
     name: Установщик (Windows)
     runs-on: windows-2022
@@ -178,6 +193,10 @@ jobs:
         with:
           name: archikond-windows-amd64
           path: dist
+      - uses: actions/download-artifact@v6
+        with:
+          name: archikon-snapin
+          path: dist/console
       - name: Сборка установщика
         shell: powershell
         run: |

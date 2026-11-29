@@ -1,0 +1,771 @@
+// Оснастка MMC «Архикон» — оболочка над консолью archikon (#39).
+//
+// Ничего не решает сама: дерево, списки и действия берут данные из archikon.exe
+// (см. api.h). Так панель, консоль и оснастка показывают одно и то же.
+//
+// COM без ATL: MMC требует IComponentData/IComponent, остальное — по вкусу.
+// Грабли, на которые уже наступали в Эмулконе и которые учтены здесь:
+//   • форматы буфера обмена (CCF_DISPLAY_NAME, CCF_NODETYPE) регистрируются при
+//     создании объекта данных — MMC спрашивает имя узла ДО Initialize;
+//   • MMC освобождает объект данных, а список детей у него уже скопирован —
+//     поэтому данные узла держим в структуре, а не в объекте;
+//   • .msc-файл установщик пишет готовым XML: MMC20.Application на Windows 11
+//     падает на любой оснастке.
+
+#include <windows.h>
+#include <commctrl.h>
+#include <mmc.h>
+#include <objbase.h>
+#include <shlwapi.h>
+
+#include <cstdio>
+#include <cstring>
+#include <string>
+#include <vector>
+
+#include "api.h"
+
+#pragma comment(lib, "ole32.lib")
+#pragma comment(lib, "uuid.lib")
+#pragma comment(lib, "shlwapi.lib")
+#pragma comment(lib, "comctl32.lib")
+
+namespace {
+
+// ── Идентификаторы ─────────────────────────────────────────────────────────
+
+// {1C4354F7-8B1F-4FF0-912D-50493CBE677D} — оснастка Архикона.
+const CLSID CLSID_ArchikonSnapin =
+    {0x1C4354F7, 0x8B1F, 0x4FF0, {0x91, 0x2D, 0x50, 0x49, 0x3C, 0xBE, 0x67, 0x7D}};
+
+// {DEADBEEF-0001-...} — типы узлов.
+const GUID GUID_Root    = {0xDEADBEEF, 0x0001, 0x4A11, {0x9B, 0x11, 0x00, 0x11, 0x22, 0x33, 0x44, 0x01}};
+const GUID GUID_Summary = {0xDEADBEEF, 0x0002, 0x4A11, {0x9B, 0x11, 0x00, 0x11, 0x22, 0x33, 0x44, 0x02}};
+const GUID GUID_Bases   = {0xDEADBEEF, 0x0003, 0x4A11, {0x9B, 0x11, 0x00, 0x11, 0x22, 0x33, 0x44, 0x03}};
+const GUID GUID_Points  = {0xDEADBEEF, 0x0004, 0x4A11, {0x9B, 0x11, 0x00, 0x11, 0x22, 0x33, 0x44, 0x04}};
+const GUID GUID_Alerts  = {0xDEADBEEF, 0x0005, 0x4A11, {0x9B, 0x11, 0x00, 0x11, 0x22, 0x33, 0x44, 0x05}};
+const GUID GUID_Tasks   = {0xDEADBEEF, 0x0006, 0x4A11, {0x9B, 0x11, 0x00, 0x11, 0x22, 0x33, 0x44, 0x06}};
+
+// Форматы буфера: MMC требует их регистрации до первого запроса.
+UINT g_cfDisplayName = 0;
+UINT g_cfNodeType = 0;
+UINT g_cfSnapinClsid = 0;
+
+// Статические GUID типов узлов (CCF_NODETYPE отдаётся как GUID).
+struct NodeType {
+    const GUID* guid;
+    const wchar_t* label;
+};
+const NodeType g_nodeTypes[] = {
+    {&GUID_Root, L"Архикон"},
+    {&GUID_Summary, L"Сводка"},
+    {&GUID_Bases, L"Базы"},
+    {&GUID_Points, L"Точки"},
+    {&GUID_Alerts, L"Алерты"},
+    {&GUID_Tasks, L"Задачи"},
+};
+
+const wchar_t* LabelOf(const GUID& guid) {
+    for (const auto& nt : g_nodeTypes) {
+        if (IsEqualGUID(*nt.guid, guid)) return nt.label;
+    }
+    return L"";
+}
+
+// Наше содержимое узла: только тип. Данные для списков грузятся при активации.
+struct NodeData {
+    GUID type;
+};
+
+// Item — строка списка. cookie кодирует «узел + индекс», чтобы GetDisplayInfo
+// мог достать строку без хранения объектов на каждую запись.
+struct ItemRow {
+    std::vector<std::wstring> columns;
+};
+
+struct NodeSnapshot {
+    std::vector<std::vector<std::wstring>> rows;  // [строка][колонка]
+    std::vector<std::wstring> headers;
+    std::wstring error;
+};
+
+LONG g_serverLocks = 0;
+
+// Данные узлов дерева: адреса стабильны, MMC держит их как lParam.
+struct StaticNode { GUID type; };
+StaticNode g_staticNodes[8];
+
+void InitStaticNodes() {
+    for (size_t i = 0; i < sizeof(g_nodeTypes) / sizeof(g_nodeTypes[0]); ++i) {
+        g_staticNodes[i].type = *g_nodeTypes[i].guid;
+    }
+}
+
+void RegisterClipboardFormats() {
+    static bool done = false;
+    if (done) return;
+    g_cfDisplayName = RegisterClipboardFormatW(CCF_DISPLAY_NAME);
+    g_cfNodeType = RegisterClipboardFormatW(CCF_NODETYPE);
+    g_cfSnapinClsid = RegisterClipboardFormatW(CCF_SNAPIN_CLASSID);
+    done = true;
+}
+
+// ── IDataObject (объект узла) ──────────────────────────────────────────────
+
+class CDataObject : public IDataObject {
+public:
+    explicit CDataObject(const NodeData& node) : node_(node) { ++g_serverLocks; RegisterClipboardFormats(); }
+    ~CDataObject() { --g_serverLocks; }
+
+    // IUnknown
+    STDMETHODIMP QueryInterface(REFIID riid, void** ppv) override {
+        if (!ppv) return E_POINTER;
+        if (IsEqualIID(riid, IID_IUnknown) || IsEqualIID(riid, IID_IDataObject)) {
+            *ppv = static_cast<IDataObject*>(this);
+            AddRef();
+            return S_OK;
+        }
+        *ppv = nullptr;
+        return E_NOINTERFACE;
+    }
+    STDMETHODIMP_(ULONG) AddRef() override { return InterlockedIncrement(&refs_); }
+    STDMETHODIMP_(ULONG) Release() override {
+        const ULONG n = InterlockedDecrement(&refs_);
+        if (n == 0) delete this;
+        return n;
+    }
+
+    // IDataObject
+    STDMETHODIMP GetData(LPFORMATETC format, LPSTGMEDIUM medium) override {
+        if (!format || !medium) return E_POINTER;
+        if (format->cfFormat == g_cfDisplayName) {
+            std::wstring name = LabelOf(node_.type);
+            return SaveString(name, medium);
+        }
+        if (format->cfFormat == g_cfNodeType) {
+            medium->tymed = TYMED_HGLOBAL;
+            medium->hGlobal = GlobalAlloc(GMEM_SHARE | GMEM_MOVEABLE, sizeof(GUID));
+            if (!medium->hGlobal) return E_OUTOFMEMORY;
+            if (auto* p = static_cast<GUID*>(GlobalLock(medium->hGlobal))) {
+                *p = node_.type;
+                GlobalUnlock(medium->hGlobal);
+            }
+            medium->pUnkForRelease = nullptr;
+            return S_OK;
+        }
+        if (format->cfFormat == g_cfSnapinClsid) {
+            medium->tymed = TYMED_HGLOBAL;
+            medium->hGlobal = GlobalAlloc(GMEM_SHARE | GMEM_MOVEABLE, sizeof(CLSID));
+            if (!medium->hGlobal) return E_OUTOFMEMORY;
+            if (auto* p = static_cast<CLSID*>(GlobalLock(medium->hGlobal))) {
+                *p = CLSID_ArchikonSnapin;
+                GlobalUnlock(medium->hGlobal);
+            }
+            medium->pUnkForRelease = nullptr;
+            return S_OK;
+        }
+        return DV_E_FORMATETC;
+    }
+    STDMETHODIMP GetDataHere(LPFORMATETC, LPSTGMEDIUM) override { return E_NOTIMPL; }
+    STDMETHODIMP QueryGetData(LPFORMATETC format) override {
+        if (!format) return E_POINTER;
+        return (format->cfFormat == g_cfDisplayName || format->cfFormat == g_cfNodeType ||
+                format->cfFormat == g_cfSnapinClsid)
+                   ? S_OK
+                   : DV_E_FORMATETC;
+    }
+    STDMETHODIMP GetCanonicalFormatEtc(LPFORMATETC, LPFORMATETC out) override {
+        if (out) out->ptd = nullptr;
+        return E_NOTIMPL;
+    }
+    STDMETHODIMP SetData(LPFORMATETC, LPSTGMEDIUM, BOOL) override { return E_NOTIMPL; }
+    STDMETHODIMP EnumFormatEtc(DWORD direction, LPENUMFORMATETC* out) override {
+        if (!out) return E_POINTER;
+        static FORMATETC formats[3] = {};
+        static ENUM_FORMATETC_ITEM items[3];
+        (void)items;
+        if (direction != DATADIR_GET) return E_NOTIMPL;
+        formats[0] = {static_cast<CLIPFORMAT>(g_cfDisplayName), nullptr, DVASPECT_COPY, -1, TYMED_HGLOBAL};
+        formats[1] = {static_cast<CLIPFORMAT>(g_cfNodeType), nullptr, DVASPECT_COPY, -1, TYMED_HGLOBAL};
+        formats[2] = {static_cast<CLIPFORMAT>(g_cfSnapinClsid), nullptr, DVASPECT_COPY, -1, TYMED_HGLOBAL};
+        return CreateFormatEnumerator(formats, 3, out);
+    }
+    STDMETHODIMP DAdvise(FORMATETC*, DWORD, LPADVISESINK, DWORD*) override { return OLE_E_ADVISENOTSUPPORTED; }
+    STDMETHODIMP DUnadvise(DWORD) override { return OLE_E_ADVISENOTSUPPORTED; }
+    STDMETHODIMP EnumDAdvise(LPENUMSTATDATA*) override { return OLE_E_ADVISENOTSUPPORTED; }
+
+private:
+    // Минимальный перечислитель форматов: MMC только читает.
+    struct ENUM_FORMATETC_ITEM {};
+
+    static HRESULT SaveString(const std::wstring& text, STGMEDIUM* medium) {
+        const size_t bytes = (text.size() + 1) * sizeof(wchar_t);
+        medium->tymed = TYMED_HGLOBAL;
+        medium->hGlobal = GlobalAlloc(GMEM_SHARE | GMEM_MOVEABLE, bytes);
+        if (!medium->hGlobal) return E_OUTOFMEMORY;
+        if (auto* p = static_cast<wchar_t*>(GlobalLock(medium->hGlobal))) {
+            memcpy(p, text.c_str(), bytes);
+            GlobalUnlock(medium->hGlobal);
+        }
+        medium->pUnkForRelease = nullptr;
+        return S_OK;
+    }
+
+    static HRESULT CreateFormatEnumerator(FORMATETC* formats, UINT count, LPENUMFORMATETC* out);
+
+    NodeData node_;
+    LONG refs_ = 1;
+};
+
+class CFormatEnum : public IEnumFORMATETC {
+public:
+    CFormatEnum(FORMATETC* formats, UINT count) : formats_(formats, formats + count) {}
+    STDMETHODIMP QueryInterface(REFIID riid, void** ppv) override {
+        if (!ppv) return E_POINTER;
+        if (IsEqualIID(riid, IID_IUnknown) || IsEqualIID(riid, IID_IEnumFORMATETC)) {
+            *ppv = static_cast<IEnumFORMATETC*>(this);
+            AddRef();
+            return S_OK;
+        }
+        *ppv = nullptr;
+        return E_NOINTERFACE;
+    }
+    STDMETHODIMP_(ULONG) AddRef() override { return InterlockedIncrement(&refs_); }
+    STDMETHODIMP_(ULONG) Release() override {
+        const ULONG n = InterlockedDecrement(&refs_);
+        if (n == 0) delete this;
+        return n;
+    }
+    STDMETHODIMP Next(ULONG count, LPFORMATETC out, ULONG* fetched) override {
+        ULONG done = 0;
+        while (done < count && pos_ < formats_.size()) {
+            out[done++] = formats_[pos_++];
+        }
+        if (fetched) *fetched = done;
+        return done == count ? S_OK : S_FALSE;
+    }
+    STDMETHODIMP Skip(ULONG count) override {
+        pos_ += count;
+        return pos_ < formats_.size() ? S_OK : S_FALSE;
+    }
+    STDMETHODIMP Reset() override {
+        pos_ = 0;
+        return S_OK;
+    }
+    STDMETHODIMP Clone(LPENUMFORMATETC* out) override {
+        auto* copy = new CFormatEnum(formats_.data(), static_cast<UINT>(formats_.size()));
+        copy->pos_ = pos_;
+        return copy->QueryInterface(IID_IEnumFORMATETC, reinterpret_cast<void**>(out));
+    }
+
+private:
+    std::vector<FORMATETC> formats_;
+    size_t pos_ = 0;
+    LONG refs_ = 1;
+};
+
+HRESULT CDataObject::CreateFormatEnumerator(FORMATETC* formats, UINT count, LPENUMFORMATETC* out) {
+    auto* item = new CFormatEnum(formats, count);
+    return item->QueryInterface(IID_IEnumFORMATETC, reinterpret_cast<void**>(out));
+}
+
+} // namespace
+
+namespace {
+
+// ── Состояние оснастки ─────────────────────────────────────────────────────
+//
+// Данные узла грузятся один раз на активацию и лежат здесь же: списки в MMC
+// перерисовываются часто, а запускать консоль на каждую отрисовку — дорого.
+
+struct ScopeState {
+    GUID type = GUID_Root;
+    std::vector<std::wstring> headers;
+    std::vector<std::vector<std::wstring>> rows;
+    std::wstring error;
+};
+
+ark::Api& Api() {
+    static ark::Api api;
+    return api;
+}
+
+std::wstring NowStamp() {
+    SYSTEMTIME st{};
+    GetLocalTime(&st);
+    wchar_t buf[32];
+    swprintf_s(buf, L"%02d.%02d.%04d %02d:%02d", st.wDay, st.wMonth, st.wYear, st.wHour, st.wMinute);
+    return buf;
+}
+
+bool IsKnownType(const GUID& g) {
+    for (const auto& nt : g_nodeTypes) {
+        if (IsEqualGUID(*nt.guid, g)) return true;
+    }
+    return false;
+}
+
+// LoadScope заполняет состояние узла данными из консоли.
+void LoadScope(ScopeState& state) {
+    state.headers.clear();
+    state.rows.clear();
+    state.error.clear();
+
+    if (IsEqualGUID(state.type, GUID_Summary)) {
+        ark::Summary s;
+        std::wstring error;
+        if (!ark::LoadSummary(Api(), s, &error)) {
+            state.error = error;
+            return;
+        }
+        state.headers = {L"Показатель", L"Значение"};
+        state.rows = {
+            {L"Версия", s.version},
+            {L"Режим", s.mode},
+            {L"Панель", s.listen},
+            {L"Доступ к панели", s.access},
+            {L"Баз под защитой", std::to_wstring(s.protected_count) + L" из " + std::to_wstring(s.total_count)},
+            {L"Алертов", std::to_wstring(s.alerts)},
+            {L"Хранилища", s.storage},
+            {L"Обновлено", NowStamp()},
+        };
+        return;
+    }
+    if (IsEqualGUID(state.type, GUID_Bases)) {
+        std::vector<ark::BaseRow> bases;
+        std::wstring error;
+        if (!ark::LoadBases(Api(), bases, &error)) {
+            state.error = error;
+            return;
+        }
+        state.headers = {L"База", L"Состояние", L"Конфигурация", L"Где"};
+        for (const auto& b : bases) {
+            state.rows.push_back({b.name, b.status, b.config, b.coordinate});
+        }
+        return;
+    }
+    if (IsEqualGUID(state.type, GUID_Points)) {
+        std::vector<ark::PointRow> points;
+        std::wstring error;
+        if (!ark::LoadPoints(Api(), L"", points, &error)) {
+            state.error = error;
+            return;
+        }
+        state.headers = {L"База", L"Когда", L"Проверка", L"Снимок"};
+        for (const auto& p : points) {
+            state.rows.push_back({p.base_name, p.when, p.verified, p.snapshot});
+        }
+        return;
+    }
+    if (IsEqualGUID(state.type, GUID_Alerts)) {
+        std::vector<ark::AlertRow> alerts;
+        std::wstring error;
+        if (!ark::LoadAlerts(Api(), alerts, &error)) {
+            state.error = error;
+            return;
+        }
+        state.headers = {L"Важность", L"База", L"Что случилось", L"Когда"};
+        for (const auto& a : alerts) {
+            state.rows.push_back({a.severity, a.base_name, a.what, a.when});
+        }
+        return;
+    }
+    if (IsEqualGUID(state.type, GUID_Tasks)) {
+        std::vector<ark::TaskRow> tasks;
+        std::wstring error;
+        if (!ark::LoadTasks(Api(), tasks, &error)) {
+            state.error = error;
+            return;
+        }
+        state.headers = {L"База", L"Итог", L"Когда", L"Подробности"};
+        for (const auto& t : tasks) {
+            state.rows.push_back({t.base_name, t.result, t.when, t.detail});
+        }
+        return;
+    }
+}
+
+// ── CComponentData ─────────────────────────────────────────────────────────
+
+class CComponentData : public IComponentData, public IPersistStream {
+public:
+    CComponentData() { ++g_serverLocks; RegisterClipboardFormats(); }
+    ~CComponentData() { --g_serverLocks; }
+
+    // IUnknown
+    STDMETHODIMP QueryInterface(REFIID riid, void** ppv) override {
+        if (!ppv) return E_POINTER;
+        if (IsEqualIID(riid, IID_IUnknown) || IsEqualIID(riid, IID_IComponentData)) {
+            *ppv = static_cast<IComponentData*>(this);
+        } else if (IsEqualIID(riid, IID_IPersistStream) || IsEqualIID(riid, IID_IPersist)) {
+            *ppv = static_cast<IPersistStream*>(this);
+        } else {
+            *ppv = nullptr;
+            return E_NOINTERFACE;
+        }
+        AddRef();
+        return S_OK;
+    }
+    STDMETHODIMP_(ULONG) AddRef() override { return InterlockedIncrement(&refs_); }
+    STDMETHODIMP_(ULONG) Release() override {
+        const ULONG n = InterlockedDecrement(&refs_);
+        if (n == 0) delete this;
+        return n;
+    }
+
+    // IComponentData
+    STDMETHODIMP GetDisplayInfo(SCOPEDATAITEM* item) override {
+        if (!item || !item->lParam) return E_POINTER;
+        auto* node = reinterpret_cast<NodeData*>(item->lParam);
+        if (item->mask & SDI_STR) {
+            item->displayname = const_cast<LPOLESTR>(LabelOf(node->type));
+        }
+        if (item->mask & SDI_IMAGE) item->nImage = 0;
+        if (item->mask & SDI_OPENIMAGE) item->nOpenImage = 0;
+        return S_OK;
+    }
+    STDMETHODIMP CompareObjects(IDataObject* a, IDataObject* b) override {
+        NodeData* na = NodeOf(a);
+        NodeData* nb = NodeOf(b);
+        if (!na || !nb) return E_POINTER;
+        return IsEqualGUID(na->type, nb->type) ? S_OK : S_FALSE;
+    }
+    STDMETHODIMP CreateComponent(LPCOMPONENT* out) override {
+        if (!out) return E_POINTER;
+        auto* component = new CComponent();
+        const HRESULT hr = component->QueryInterface(IID_IComponent, reinterpret_cast<void**>(out));
+        return hr;
+    }
+    STDMETHODIMP Notify(LPDATAOBJECT data, MMC_NOTIFY_TYPE event, LPARAM arg, LPARAM) override {
+        // Дети корня создаём при разворачивании: до этого MMC их не спрашивает,
+        // а грузить данные раньше времени незачем.
+        if (event == MMCN_EXPAND && arg != 0 && console_) {
+            InsertChildren(arg);
+        }
+        return S_OK;
+    }
+    STDMETHODIMP QueryDataObject(MMC_COOKIE cookie, DATA_OBJECT_TYPES type, LPDATAOBJECT* out) override {
+        if (!out) return E_POINTER;
+        NodeData node;
+        if (cookie == 0) {
+            node.type = GUID_Root;
+        } else if (cookie >= 1 && cookie <= static_cast<MMC_COOKIE>(sizeof(g_nodeTypes) / sizeof(g_nodeTypes[0]) - 1)) {
+            node.type = *g_nodeTypes[cookie].guid;
+        } else {
+            return E_INVALIDARG;
+        }
+        (void)type;
+        auto* object = new CDataObject(node);
+        return object->QueryInterface(IID_IDataObject, reinterpret_cast<void**>(out));
+    }
+    STDMETHODIMP Initialize(LPUNKNOWN unknown) override {
+        if (!unknown) return E_INVALIDARG;
+        InitStaticNodes();
+        return unknown->QueryInterface(IID_IConsole, reinterpret_cast<void**>(&console_));
+    }
+    STDMETHODIMP Destroy(MMC_COOKIE) override { return S_OK; }
+
+    // IPersistStream: состояние не сохраняем — консоль каждый раз читает свежее.
+    STDMETHODIMP GetClassID(CLSID* clsid) override {
+        if (!clsid) return E_POINTER;
+        *clsid = CLSID_ArchikonSnapin;
+        return S_OK;
+    }
+    STDMETHODIMP IsDirty() override { return S_FALSE; }
+    STDMETHODIMP Load(IStream*) override { return S_OK; }
+    STDMETHODIMP Save(IStream*, BOOL) override { return S_OK; }
+    STDMETHODIMP GetSizeMax(ULARGE_INTEGER* size) override {
+        if (size) size->QuadPart = 0;
+        return S_OK;
+    }
+
+private:
+    static NodeData* NodeOf(IDataObject* object) {
+        if (!object) return nullptr;
+        FORMATETC format = {static_cast<CLIPFORMAT>(g_cfNodeType), nullptr, DVASPECT_COPY, -1, TYMED_HGLOBAL};
+        STGMEDIUM medium{};
+        if (FAILED(object->GetData(&format, &medium))) return nullptr;
+        NodeData* node = nullptr;
+        if (auto* raw = static_cast<NodeData*>(GlobalLock(medium.hGlobal))) {
+            node = raw;
+            GlobalUnlock(medium.hGlobal);
+        }
+        ReleaseStgMedium(&medium);
+        return node;
+    }
+
+    // InsertChildren наполняет дерево: под корнем — пять разделов.
+    //
+    // Память под SDI_PARAM живёт всё время работы оснастки: MMC не освобождает
+    // lParam, а спрашивает его при каждой отрисовке. Поэтому массив статический,
+    // а не new на каждый разворот.
+    void InsertChildren(LPARAM parent_handle) {
+        IConsoleNameSpace2* names = nullptr;
+        if (FAILED(console_->QueryInterface(IID_IConsoleNameSpace2, reinterpret_cast<void**>(&names))) || !names) return;
+
+        for (size_t i = 1; i < sizeof(g_nodeTypes) / sizeof(g_nodeTypes[0]); ++i) {
+            SCOPEDATAITEM item{};
+            item.mask = SDI_STR | SDI_PARAM | SDI_IMAGE | SDI_OPENIMAGE;
+            item.relativeID = static_cast<HSCOPEITEM>(parent_handle);
+            item.nImage = 0;
+            item.nOpenImage = 0;
+            item.lParam = reinterpret_cast<LPARAM>(&g_staticNodes[i]);
+            names->InsertItem(&item);
+        }
+        names->Release();
+    }
+
+    IConsole* console_ = nullptr;
+    LONG refs_ = 1;
+};
+
+// ── CComponent ─────────────────────────────────────────────────────────────
+
+class CComponent : public IComponent {
+public:
+    CComponent() { ++g_serverLocks; RegisterClipboardFormats(); }
+    ~CComponent() { --g_serverLocks; }
+
+    STDMETHODIMP QueryInterface(REFIID riid, void** ppv) override {
+        if (!ppv) return E_POINTER;
+        if (IsEqualIID(riid, IID_IUnknown) || IsEqualIID(riid, IID_IComponent)) {
+            *ppv = static_cast<IComponent*>(this);
+            AddRef();
+            return S_OK;
+        }
+        *ppv = nullptr;
+        return E_NOINTERFACE;
+    }
+    STDMETHODIMP_(ULONG) AddRef() override { return InterlockedIncrement(&refs_); }
+    STDMETHODIMP_(ULONG) Release() override {
+        const ULONG n = InterlockedDecrement(&refs_);
+        if (n == 0) delete this;
+        return n;
+    }
+
+    STDMETHODIMP Initialize(LPUNKNOWN unknown) override {
+        if (!unknown) return E_INVALIDARG;
+        return unknown->QueryInterface(IID_IConsole, reinterpret_cast<void**>(&console_));
+    }
+
+    STDMETHODIMP Notify(LPDATAOBJECT data, MMC_NOTIFY_TYPE event, LPARAM, LPARAM) override {
+        if (!data) return E_POINTER;
+        switch (event) {
+        case MMCN_SELECT:
+        case MMCN_SHOW:
+        case MMCN_REFRESH: {
+            NodeData* node = NodeOf(data);
+            if (!node) return S_FALSE;
+            state_.type = node->type;
+            LoadScope(state_);
+            FillResult();
+            return S_OK;
+        }
+        default:
+            return S_FALSE;
+        }
+    }
+
+    STDMETHODIMP QueryDataObject(MMC_COOKIE cookie, DATA_OBJECT_TYPES type, LPDATAOBJECT* out) override {
+        if (!out) return E_POINTER;
+        // cookie строки: index + 1; узел берём текущий.
+        NodeData node;
+        node.type = state_.type;
+        (void)cookie;
+        (void)type;
+        auto* object = new CDataObject(node);
+        return object->QueryInterface(IID_IDataObject, reinterpret_cast<void**>(out));
+    }
+
+    STDMETHODIMP GetResultViewType(MMC_COOKIE, LPOLESTR* view, long* options) override {
+        // Список с колонками: для таблиц данных это то, что нужно.
+        if (view) *view = nullptr;
+        if (options) *options = 0;
+        return S_FALSE;
+    }
+
+    STDMETHODIMP GetDisplayInfo(RESULTDATAITEM* item) override {
+        if (!item) return E_POINTER;
+        const size_t index = static_cast<size_t>(item->lParam ? item->lParam - 1 : 0);
+        if (index >= state_.rows.size()) return S_FALSE;
+        const auto& row = state_.rows[index];
+        if ((item->mask & RDI_STR) && item->nCol < row.size()) {
+            item->str = const_cast<LPOLESTR>(row[item->nCol].c_str());
+        }
+        if (item->mask & RDI_IMAGE) item->nImage = 0;
+        return S_OK;
+    }
+
+    STDMETHODIMP CompareObjects(IDataObject* a, IDataObject* b) override {
+        return (a == b) ? S_OK : S_FALSE;
+    }
+
+    STDMETHODIMP Destroy(MMC_COOKIE) override { return S_OK; }
+
+private:
+    static NodeData* NodeOf(IDataObject* object) {
+        FORMATETC format = {static_cast<CLIPFORMAT>(g_cfNodeType), nullptr, DVASPECT_COPY, -1, TYMED_HGLOBAL};
+        STGMEDIUM medium{};
+        if (FAILED(object->GetData(&format, &medium))) return nullptr;
+        NodeData* node = nullptr;
+        if (auto* raw = static_cast<NodeData*>(GlobalLock(medium.hGlobal))) {
+            node = raw;
+            GlobalUnlock(medium.hGlobal);
+        }
+        ReleaseStgMedium(&medium);
+        return node;
+    }
+
+    // FillResult перерисовывает правую панель: заголовки колонок и строки.
+    void FillResult() {
+        if (!console_) return;
+        IResultData* result = nullptr;
+        if (FAILED(console_->QueryResultData(&result)) || !result) return;
+
+        result->DeleteAllRsltItems();
+        IHeaderCtrl* header = nullptr;
+        if (SUCCEEDED(console_->QueryInterface(IID_IHeaderCtrl, reinterpret_cast<void**>(&header))) && header) {
+            header->DeleteAllColumns();
+            for (size_t i = 0; i < state_.headers.size(); ++i) {
+                header->InsertColumn(static_cast<int>(i), state_.headers[i].c_str(), LVCFMT_LEFT, 180);
+            }
+            header->Release();
+        }
+
+        if (!state_.error.empty()) {
+            RESULTDATAITEM item{};
+            item.mask = RDI_STR | RDI_PARAM;
+            item.nCol = 0;
+            item.str = const_cast<LPOLESTR>(state_.error.c_str());
+            item.lParam = 1;
+            state_.rows.clear();
+            state_.rows.push_back({state_.error});
+            result->InsertItem(&item);
+            result->Release();
+            return;
+        }
+
+        for (size_t i = 0; i < state_.rows.size(); ++i) {
+            RESULTDATAITEM item{};
+            item.mask = RDI_STR | RDI_PARAM;
+            item.nCol = 0;
+            item.str = const_cast<LPOLESTR>(state_.rows[i][0].c_str());
+            item.lParam = static_cast<LPARAM>(i + 1);
+            result->InsertItem(&item);
+        }
+        result->Release();
+    }
+
+    IConsole* console_ = nullptr;
+    ScopeState state_;
+    LONG refs_ = 1;
+};
+
+} // namespace
+
+namespace {
+
+// ── Фабрика класса и экспорт ───────────────────────────────────────────────
+
+class CClassFactory : public IClassFactory {
+public:
+    STDMETHODIMP QueryInterface(REFIID riid, void** ppv) override {
+        if (!ppv) return E_POINTER;
+        if (IsEqualIID(riid, IID_IUnknown) || IsEqualIID(riid, IID_IClassFactory)) {
+            *ppv = static_cast<IClassFactory*>(this);
+            AddRef();
+            return S_OK;
+        }
+        *ppv = nullptr;
+        return E_NOINTERFACE;
+    }
+    STDMETHODIMP_(ULONG) AddRef() override { return InterlockedIncrement(&refs_); }
+    STDMETHODIMP_(ULONG) Release() override {
+        const ULONG n = InterlockedDecrement(&refs_);
+        if (n == 0) delete this;
+        return n;
+    }
+    STDMETHODIMP CreateInstance(LPUNKNOWN outer, REFIID riid, void** ppv) override {
+        if (!ppv) return E_POINTER;
+        *ppv = nullptr;
+        if (outer) return CLASS_E_NOAGGREGATION;
+        auto* data = new CComponentData();
+        const HRESULT hr = data->QueryInterface(riid, ppv);
+        if (FAILED(hr)) data->Release();
+        return hr;
+    }
+    STDMETHODIMP LockServer(BOOL lock) override {
+        lock ? InterlockedIncrement(&g_serverLocks) : InterlockedDecrement(&g_serverLocks);
+        return S_OK;
+    }
+
+private:
+    LONG refs_ = 1;
+};
+
+// Запись ключей регистрации оснастки: без них MMC не найдёт CLSID.
+HRESULT RegisterServer(BOOL install) {
+    const wchar_t* clsid_text = L"{1C4354F7-8B1F-4FF0-912D-50493CBE677D}";
+    const wchar_t* key = L"SOFTWARE\\Microsoft\\MMC\\SnapIns\\{1C4354F7-8B1F-4FF0-912D-50493CBE677D}";
+
+    if (!install) {
+        SHDeleteKeyW(HKEY_LOCAL_MACHINE, key);
+        SHDeleteKeyW(HKEY_LOCAL_MACHINE, L"SOFTWARE\\Classes\\CLSID\\{1C4354F7-8B1F-4FF0-912D-50493CBE677D}");
+        return S_OK;
+    }
+
+    wchar_t module[MAX_PATH] = {};
+    if (GetModuleFileNameW(nullptr, module, MAX_PATH) == 0) return E_FAIL;
+
+    HKEY hkey = nullptr;
+    if (RegCreateKeyExW(HKEY_LOCAL_MACHINE, key, 0, nullptr, 0, KEY_WRITE, nullptr, &hkey, nullptr) != ERROR_SUCCESS) {
+        return E_FAIL;
+    }
+    RegSetValueExW(hkey, L"NameString", 0, REG_SZ, reinterpret_cast<const BYTE*>(L"Архикон"),
+                   static_cast<DWORD>((wcslen(L"Архикон") + 1) * sizeof(wchar_t)));
+    RegSetValueExW(hkey, L"StandAlone", 0, REG_SZ, reinterpret_cast<const BYTE>(L""), sizeof(wchar_t));
+    RegSetValueExW(hkey, L"Version", 0, REG_SZ, reinterpret_cast<const BYTE*>(L"1.0"),
+                   static_cast<DWORD>((wcslen(L"1.0") + 1) * sizeof(wchar_t)));
+    RegCloseKey(hkey);
+
+    // CLSID → InprocServer32 с полным путём к DLL.
+    HKEY clsid_key = nullptr;
+    if (RegCreateKeyExW(HKEY_LOCAL_MACHINE,
+                        L"SOFTWARE\\Classes\\CLSID\\{1C4354F7-8B1F-4FF0-912D-50493CBE677D}\\InprocServer32",
+                        0, nullptr, 0, KEY_WRITE, nullptr, &clsid_key, nullptr) != ERROR_SUCCESS) {
+        return E_FAIL;
+    }
+    RegSetValueExW(clsid_key, nullptr, 0, REG_SZ, reinterpret_cast<const BYTE*>(module),
+                   static_cast<DWORD>((wcslen(module) + 1) * sizeof(wchar_t)));
+    RegSetValueExW(clsid_key, L"ThreadingModel", 0, REG_SZ, reinterpret_cast<const BYTE*>(L"Apartment"),
+                   static_cast<DWORD>((wcslen(L"Apartment") + 1) * sizeof(wchar_t)));
+    RegCloseKey(clsid_key);
+
+    (void)clsid_text;
+    return S_OK;
+}
+
+} // namespace
+
+// ── Экспорт DLL ────────────────────────────────────────────────────────────
+
+extern "C" __declspec(dllexport) HRESULT __stdcall DllGetClassObject(REFCLSID clsid, REFIID riid, void** ppv) {
+    if (!ppv) return E_POINTER;
+    if (!IsEqualCLSID(clsid, CLSID_ArchikonSnapin)) return CLASS_E_CLASSNOTAVAILABLE;
+    auto* factory = new CClassFactory();
+    const HRESULT hr = factory->QueryInterface(riid, ppv);
+    if (FAILED(hr)) factory->Release();
+    return hr;
+}
+
+extern "C" __declspec(dllexport) HRESULT __stdcall DllCanUnloadNow() {
+    return g_serverLocks == 0 ? S_OK : S_FALSE;
+}
+
+extern "C" __declspec(dllexport) HRESULT __stdcall DllRegisterServer() {
+    return RegisterServer(TRUE);
+}
+
+extern "C" __declspec(dllexport) HRESULT __stdcall DllUnregisterServer() {
+    return RegisterServer(FALSE);
+}

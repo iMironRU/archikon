@@ -554,6 +554,57 @@ function Install-Archikon {
     Ok "Панель только с этой машины: правило брандмауэра не создано"
   }
 
+  # Оснастка MMC «Архикон — консоль» (issue #39): регистрируем DLL и пишем .msc.
+  # Если DLL в поставке нет (сборка без консоли) — просто пропускаем: продукт
+  # работает и без оснастки.
+  $snapin = Join-Path $InstallDir "console\ArchikonSnapin.dll"
+  if (Test-Path $snapin) {
+    & regsvr32.exe /s "$snapin"
+    if ($LASTEXITCODE -eq 0) {
+      $mscPath = Join-Path $InstallDir "Archikon.msc"
+      $msc = @"
+<?xml version="1.0" encoding="UTF-8"?>
+<MMC_ConsoleFile ConsoleVersion="3.0" ProgramMode="UserSDI">
+  <VisualAttributes Root="Archikon" />
+  <StringTables>
+    <StringTable ID="1">
+      <Strings>
+        <String ID="1">Архикон</String>
+      </Strings>
+    </StringTable>
+  </StringTables>
+  <Favorites>
+    <Favorite Name="Архикон" />
+  </Favorites>
+  <ConsoleFileIDs>
+    <Item>1</Item>
+  </ConsoleFileIDs>
+  <SnapinCache>
+    <Snapin ID="{1C4354F7-8B1F-4FF0-912D-50493CBE677D}" Name="Архикон" />
+  </SnapinCache>
+  <ViewState>
+    <Snapin ID="{1C4354F7-8B1F-4FF0-912D-50493CBE677D}" />
+  </ViewState>
+  <FileState>
+    <Snapin ID="{1C4354F7-8B1F-4FF0-912D-50493CBE677D}" />
+  </FileState>
+</MMC_ConsoleFile>
+"@
+      Set-Content -Path $mscPath -Value $msc -Encoding UTF8
+      Ok "Оснастка MMC зарегистрирована: $mscPath"
+      $consoleShortcut = Join-Path ([Environment]::GetFolderPath("Programs")) "Архикон — консоль.lnk"
+      $shell = New-Object -ComObject WScript.Shell
+      $link = $shell.CreateShortcut($consoleShortcut)
+      $link.TargetPath = "mmc.exe"
+      $link.Arguments = "`"$mscPath`""
+      $link.Description = "Архикон — консоль управления"
+      $link.Save()
+      Ok "Ярлык «Архикон — консоль» — в меню Пуск"
+    } else {
+      Warn "Оснастка не зарегистрирована (regsvr32 вернул $LASTEXITCODE): продукт работает и без неё"
+    }
+  }
+
   Set-Content -Path $ShortcutPath -Value @("[InternetShortcut]", "URL=http://127.0.0.1:$Port/") -Encoding ASCII
   Write-Config ([ordered]@{ port = $Port; access = $access; allow = $Allow; version = $newVersion; installed_at = (Get-Date).ToString("s") })
 
