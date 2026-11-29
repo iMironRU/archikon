@@ -19,6 +19,7 @@
 #include <commctrl.h>
 #include <mmc.h>
 #include <objbase.h>
+#include <olectl.h>  // SELFREG_E_CLASS
 #include <shlwapi.h>
 
 #include <cstdio>
