@@ -44,6 +44,7 @@ struct FakeState {
     int deleted_result_items = 0;
     std::vector<std::wstring> scope_names;
     std::vector<std::wstring> column_titles;
+    std::vector<std::wstring> first_cells;
 };
 
 FakeState g_state;
@@ -101,7 +102,7 @@ public:
 
     STDMETHODIMP InsertItem(LPRESULTDATAITEM item) override {
         ++g_state.inserted_result_items;
-        (void)item;
+        if (item && item->str) g_state.first_cells.push_back(item->str);
         return S_OK;
     }
     STDMETHODIMP DeleteItem(HRESULTITEM, int) override { return E_NOTIMPL; }
@@ -295,7 +296,12 @@ void TestTreeAndRows(IComponentData* data) {
         g_state.deleted_result_items = 0;
         component->Notify(bases, MMCN_SHOW, 1, 0);
         Check(g_state.deleted_result_items > 0, "правая панель очищается перед заполнением");
-        Check(g_state.inserted_columns >= 4, "колонки заголовков создаются");
+        // На сборочной машине archikon.exe нет, поэтому данных не будет — но
+        // пустоты быть не должно: оснастка обязана показать причину словами.
+        const bool has_data = g_state.inserted_columns >= 4;
+        const bool has_reason = !g_state.first_cells.empty() && !g_state.first_cells.front().empty();
+        Check(has_data, "колонки заголовков создаются (когда данные есть)");
+        Check(has_data || has_reason, "без данных оснастка показывает причину, а не пустой список");
         bases->Release();
     }
     component->Release();
