@@ -574,10 +574,14 @@ private:
 
         for (size_t i = 1; i < sizeof(g_nodeTypes) / sizeof(g_nodeTypes[0]); ++i) {
             SCOPEDATAITEM item{};
-            item.mask = SDI_STR | SDI_PARAM | SDI_IMAGE | SDI_OPENIMAGE;
+            // displayname нужен в самом элементе: MMC не спрашивает GetDisplayInfo
+            // при вставке и отвечает E_INVALIDARG (0x80070057), если имени нет.
+            item.mask = SDI_STR | SDI_PARAM | SDI_IMAGE | SDI_OPENIMAGE | SDI_CHILDREN;
             item.relativeID = static_cast<HSCOPEITEM>(parent_handle);
+            item.displayname = const_cast<LPOLESTR>(g_nodeTypes[i].label);
             item.nImage = 0;
             item.nOpenImage = 0;
+            item.cChildren = 0;  // у разделов нет своих детей
             item.lParam = reinterpret_cast<LPARAM>(&g_staticNodes[i]);
             const HRESULT hr = names->InsertItem(&item);
             LogStep(L"InsertChildren: InsertItem", hr);
