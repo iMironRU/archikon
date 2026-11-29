@@ -143,8 +143,7 @@ void LogQuery(const char* who, REFIID riid, HRESULT hr) {
 }
 
 // Данные узлов дерева: адреса стабильны, MMC держит их как lParam.
-struct StaticNode { GUID type; };
-StaticNode g_staticNodes[8];
+NodeData g_staticNodes[8];
 
 void InitStaticNodes() {
     for (size_t i = 0; i < sizeof(g_nodeTypes) / sizeof(g_nodeTypes[0]); ++i) {
