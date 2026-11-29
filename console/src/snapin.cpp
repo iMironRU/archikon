@@ -471,8 +471,20 @@ public:
 
     // IComponentData
     STDMETHODIMP GetDisplayInfo(SCOPEDATAITEM* item) override {
-        if (!item || !item->lParam) return E_POINTER;
-        auto* node = reinterpret_cast<NodeData*>(item->lParam);
+        if (!item) return E_POINTER;
+        {
+            static int calls = 0;
+            if (calls++ < 8) {
+                wchar_t line[160];
+                swprintf_s(line, L"ComponentData::GetDisplayInfo lParam=%lld mask=0x%X",
+                           static_cast<long long>(item->lParam), item->mask);
+                LogLoad(line);
+            }
+        }
+        // lParam = 0 — это КОРЕНЬ консоли: MMC вставил его сам по .msc, наш
+        // параметр туда не попал. Раньше здесь возвращался E_POINTER, и MMC
+        // отвечал «не удаётся инициализировать оснастку».
+        const NodeData* node = item->lParam ? reinterpret_cast<const NodeData*>(item->lParam) : &g_staticNodes[0];
         if (item->mask & SDI_STR) {
             item->displayname = const_cast<LPOLESTR>(LabelOf(node->type));
         }
