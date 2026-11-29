@@ -724,6 +724,20 @@ private:
     LONG refs_ = 1;
 };
 
+// Путь к самой DLL. GetModuleFileNameW(nullptr) здесь не годится: regsvr32
+// загружает нашу DLL внутри себя, и nullptr вернёт путь к regsvr32.exe — так в
+// InprocServer32 попадал regsvr32, а MMC падал с CO_E_ERRORINDLL.
+std::wstring OwnModulePath() {
+    HMODULE self = nullptr;
+    if (!GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                            reinterpret_cast<LPCWSTR>(&OwnModulePath), &self)) {
+        return L"";
+    }
+    wchar_t module[MAX_PATH] = {};
+    if (GetModuleFileNameW(self, module, MAX_PATH) == 0) return L"";
+    return module;
+}
+
 // Запись ключей регистрации оснастки: без них MMC не найдёт CLSID.
 HRESULT RegisterServer(BOOL install) {
     const wchar_t* clsid_text = L"{1C4354F7-8B1F-4FF0-912D-50493CBE677D}";
@@ -735,8 +749,9 @@ HRESULT RegisterServer(BOOL install) {
         return S_OK;
     }
 
-    wchar_t module[MAX_PATH] = {};
-    if (GetModuleFileNameW(nullptr, module, MAX_PATH) == 0) return E_FAIL;
+    const std::wstring module_path = OwnModulePath();
+    if (module_path.empty()) return E_FAIL;
+    const wchar_t* module = module_path.c_str();
 
     HKEY hkey = nullptr;
     if (RegCreateKeyExW(HKEY_LOCAL_MACHINE, key, 0, nullptr, 0, KEY_WRITE, nullptr, &hkey, nullptr) != ERROR_SUCCESS) {
