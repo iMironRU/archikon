@@ -316,8 +316,15 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, LPWSTR, int) {
     g_icon.uCallbackMessage = kTrayMessage;
     g_icon.hIcon = iconFor(false, false);
     wcsncpy_s(g_icon.szTip, L"Архикон: проверяю…", _TRUNCATE);
-    if (!Shell_NotifyIconW(NIM_ADD, &g_icon)) {
-        logLine(L"не добавить значок в область уведомлений");
+    // При первом входе проводник может подниматься позже нас: несколько попыток,
+    // иначе значок просто не появится до следующего входа.
+    bool added = false;
+    for (int attempt = 0; attempt < 10 && !added; ++attempt) {
+        added = Shell_NotifyIconW(NIM_ADD, &g_icon) != FALSE;
+        if (!added) Sleep(500);
+    }
+    if (!added) {
+        logLine(L"не добавить значок в область уведомлений (нет панели задач)");
         return 1;
     }
 

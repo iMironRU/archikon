@@ -524,7 +524,14 @@ function Register-Tray {
   # Запускаем сразу, чтобы значок был виден без перезагрузки.
   if (-not (Get-Process archikon-tray -ErrorAction SilentlyContinue)) {
     Start-Process -FilePath $tray -WindowStyle Hidden
-    Ok "Трей запущен: значок в области уведомлений"
+    Start-Sleep -Milliseconds 800
+    # В сеансе без панели задач (тихая установка по SSH) трей сразу выйдет — это
+    # нормально: ярлык в автозапуске поднимет его при входе пользователя.
+    if (Get-Process archikon-tray -ErrorAction SilentlyContinue) {
+      Ok "Трей запущен: значок в области уведомлений"
+    } else {
+      Warn "Трей запустится при следующем входе: ярлык в автозапуске уже на месте"
+    }
   }
 }
 
