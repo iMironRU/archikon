@@ -22,6 +22,7 @@
 #include <olectl.h>  // SELFREG_E_CLASS
 #include <shlwapi.h>
 #include <shellapi.h>  // ShellExecuteW
+#include <shlobj.h>    // SHGetStockIconInfo
 
 #include <cstdio>
 #include <cstring>
@@ -34,6 +35,7 @@
 #pragma comment(lib, "uuid.lib")
 #pragma comment(lib, "shlwapi.lib")
 #pragma comment(lib, "comctl32.lib")
+#pragma comment(lib, "shell32.lib")
 
 namespace {
 
@@ -147,7 +149,148 @@ struct CookieData {
     DATA_OBJECT_TYPES type;
 };
 
+
+// ── Значки ────────────────────────────────────────────────────────────────
+//
+// Картинки берём из системы (SHGetStockIconInfo) и своего значка: оснастка не
+// тащит за собой графику, а выглядит как родная. MMC просит полосу картинок
+// через MMCN_ADD_IMAGES; цвет-маска — чтобы сглаженные края не давали кайму.
+
+const COLORREF kMask = RGB(255, 0, 255);
+
+enum Image { kImgRoot = 0, kImgSummary, kImgBases, kImgPoints, kImgAlerts, kImgTasks, kImgCount };
+
+Image sectionImage(LPARAM cookie) {
+    switch (cookie) {
+    case 1: return kImgSummary;
+    case 2: return kImgBases;
+    case 3: return kImgPoints;
+    case 4: return kImgAlerts;
+    case 5: return kImgTasks;
+    default: return kImgRoot;
+    }
+}
+
+// stockIcon — системный значок Windows нужного размера.
+HICON stockIcon(SHSTOCKICONID id, bool large) {
+    SHSTOCKICONINFO info{};
+    info.cbSize = sizeof(info);
+    const UINT flags = large ? SHGSI_ICON | SHGSI_LARGEICON : SHGSI_ICON | SHGSI_SMALLICON;
+    if (FAILED(SHGetStockIconInfo(id, flags, &info))) return nullptr;
+    return info.hIcon;
+}
+
+HICON imageIcon(Image image, int size) {
+    switch (image) {
+    case kImgRoot: return static_cast<HICON>(LoadImageW(g_module, MAKEINTRESOURCEW(1), IMAGE_ICON, size, size, 0));
+    case kImgSummary: return stockIcon(SIID_INFO, size > 16);
+    case kImgBases: return stockIcon(SIID_SERVER, size > 16);
+    case kImgPoints: return stockIcon(SIID_DOCASSOC, size > 16);
+    case kImgAlerts: return stockIcon(SIID_WARNING, size > 16);
+    case kImgTasks: return stockIcon(SIID_SOFTWARE, size > 16);
+    default: return nullptr;
+    }
+}
+
+// drawMasked рисует значок с полупрозрачными краями в полосу: альфа
+// восстанавливается по двум подложкам (чёрной и белой), иначе вокруг
+// сглаженных краёв остаётся кайма цвета маски.
+void drawMasked(HDC dc, HICON icon, int x, int size) {
+    BITMAPINFO bi{};
+    bi.bmiHeader = {sizeof(BITMAPINFOHEADER), size, -size, 1, 32, BI_RGB};
+    void* bitsBlack = nullptr;
+    void* bitsWhite = nullptr;
+    HBITMAP black = CreateDIBSection(dc, &bi, DIB_RGB_COLORS, &bitsBlack, nullptr, 0);
+    HBITMAP white = CreateDIBSection(dc, &bi, DIB_RGB_COLORS, &bitsWhite, nullptr, 0);
+    if (!black || !white) {
+        if (black) DeleteObject(black);
+        if (white) DeleteObject(white);
+        return;
+    }
+    HDC mem = CreateCompatibleDC(dc);
+    HGDIOBJ old = SelectObject(mem, black);
+    RECT r{0, 0, size, size};
+    FillRect(mem, &r, static_cast<HBRUSH>(GetStockObject(BLACK_BRUSH)));
+    DrawIconEx(mem, 0, 0, icon, size, size, 0, nullptr, DI_NORMAL);
+    SelectObject(mem, white);
+    FillRect(mem, &r, static_cast<HBRUSH>(GetStockObject(WHITE_BRUSH)));
+    DrawIconEx(mem, 0, 0, icon, size, size, 0, nullptr, DI_NORMAL);
+    SelectObject(mem, old);
+    GdiFlush();
+    const auto* pb = static_cast<const BYTE*>(bitsBlack);
+    const auto* pw = static_cast<const BYTE*>(bitsWhite);
+    for (int y = 0; y < size; ++y) {
+        for (int i = 0; i < size; ++i) {
+            const BYTE* b = pb + (y * size + i) * 4;
+            const BYTE* w = pw + (y * size + i) * 4;
+            const int alpha = 255 - (w[1] - b[1]);
+            COLORREF c = kMask;
+            if (alpha >= 128) {
+                const auto un = [alpha](BYTE v) { return static_cast<BYTE>(v * 255 / alpha > 255 ? 255 : v * 255 / alpha); };
+                c = RGB(un(b[2]), un(b[1]), un(b[0]));
+                if (c == kMask) c = RGB(254, 0, 254);
+            }
+            SetPixel(dc, x + i, y, c);
+        }
+    }
+    DeleteDC(mem);
+    DeleteObject(black);
+    DeleteObject(white);
+}
+
+// strip — полоса из всех картинок: её ждёт IImageList::ImageListSetStrip.
+HBITMAP strip(int size) {
+    HDC screen = GetDC(nullptr);
+    HDC dc = CreateCompatibleDC(screen);
+    HBITMAP bmp = CreateCompatibleBitmap(screen, size * kImgCount, size);
+    HGDIOBJ old = SelectObject(dc, bmp);
+    for (int i = 0; i < kImgCount; ++i) {
+        HICON icon = imageIcon(static_cast<Image>(i), size);
+        RECT r{i * size, 0, (i + 1) * size, size};
+        HBRUSH brush = CreateSolidBrush(kMask);
+        FillRect(dc, &r, brush);
+        DeleteObject(brush);
+        if (icon) {
+            drawMasked(dc, icon, i * size, size);
+            DestroyIcon(icon);
+        }
+    }
+    SelectObject(dc, old);
+    DeleteDC(dc);
+    ReleaseDC(nullptr, screen);
+    return bmp;
+}
+
+void setImages(IImageList* list) {
+    if (!list) return;
+    HBITMAP sm = strip(16), lg = strip(32);
+    list->ImageListSetStrip(reinterpret_cast<LONG_PTR*>(sm), reinterpret_cast<LONG_PTR*>(lg), 0, kMask);
+    DeleteObject(sm);
+    DeleteObject(lg);
+}
+
+// single — одна картинка для «О программе» (значок папки оснастки).
+HBITMAP singleImage(Image image, int size) {
+    HDC screen = GetDC(nullptr);
+    HDC dc = CreateCompatibleDC(screen);
+    HBITMAP bmp = CreateCompatibleBitmap(screen, size, size);
+    HGDIOBJ old = SelectObject(dc, bmp);
+    RECT r{0, 0, size, size};
+    HBRUSH brush = CreateSolidBrush(kMask);
+    FillRect(dc, &r, brush);
+    DeleteObject(brush);
+    if (HICON icon = imageIcon(image, size)) {
+        drawMasked(dc, icon, 0, size);
+        DestroyIcon(icon);
+    }
+    SelectObject(dc, old);
+    DeleteDC(dc);
+    ReleaseDC(nullptr, screen);
+    return bmp;
+}
+
 // ── Объект данных ─────────────────────────────────────────────────────────
+
 
 class DataObject final : public IDataObject {
 public:
@@ -475,6 +618,10 @@ public:
         case MMCN_REFRESH:
             refreshViews();
             return S_OK;
+        case MMCN_ADD_IMAGES:
+            // MMC отдаёт список картинок: заполняем его — иначе дерево без значков.
+            setImages(reinterpret_cast<IImageList*>(param));
+            return S_OK;
         default:
             return S_FALSE;
         }
@@ -493,8 +640,9 @@ public:
     STDMETHODIMP GetDisplayInfo(SCOPEDATAITEM* item) override {
         if (!item) return E_POINTER;
         if (item->mask & SDI_STR) item->displayname = const_cast<LPOLESTR>(nodeName(item->lParam));
-        if (item->mask & SDI_IMAGE) item->nImage = 0;
-        if (item->mask & SDI_OPENIMAGE) item->nOpenImage = 0;
+        const int image = static_cast<int>(sectionImage(item->lParam));
+        if (item->mask & SDI_IMAGE) item->nImage = image;
+        if (item->mask & SDI_OPENIMAGE) item->nOpenImage = image;
         return S_OK;
     }
 
@@ -837,14 +985,19 @@ public:
     STDMETHODIMP GetSnapinVersion(LPOLESTR* p) override { return set(p, kVersion); }
     STDMETHODIMP GetSnapinImage(HICON* icon) override {
         if (!icon) return E_POINTER;
-        *icon = nullptr;
-        return S_FALSE;
+        // Значок живёт, пока загружена DLL: MMC пользуется им и после освобождения About.
+        static HICON big = static_cast<HICON>(LoadImageW(g_module, MAKEINTRESOURCEW(1), IMAGE_ICON, 32, 32, 0));
+        *icon = big;
+        return big ? S_OK : E_FAIL;
     }
     STDMETHODIMP GetStaticFolderImage(HBITMAP* sm, HBITMAP* smOpen, HBITMAP* lg, COLORREF* mask) override {
         if (!sm || !smOpen || !lg || !mask) return E_POINTER;
-        *sm = *smOpen = *lg = nullptr;
-        *mask = RGB(255, 255, 255);
-        return S_FALSE;
+        static HBITMAP small = singleImage(kImgRoot, 16);
+        static HBITMAP large = singleImage(kImgRoot, 32);
+        *sm = *smOpen = small;
+        *lg = large;
+        *mask = kMask;
+        return S_OK;
     }
 
 private:
