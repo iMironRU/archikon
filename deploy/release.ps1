@@ -85,6 +85,11 @@ if ($ConsoleDir) {
   if (-not (Test-Path $snapin)) { throw "в $ConsoleDir нет ArchikonSnapin.dll — оснастка не попадёт в поставку" }
   New-Item -ItemType Directory -Force -Path (Join-Path $stage "console") | Out-Null
   Copy-Item $snapin (Join-Path $stage "console\ArchikonSnapin.dll") -Force
+  $tray = Join-Path $ConsoleDir "archikon-tray.exe"
+  if (Test-Path $tray) {
+    Copy-Item $tray (Join-Path $stage "archikon-tray.exe") -Force
+    Write-Host "+ трей в поставке ($((Get-Item $tray).Length) байт)"
+  }
   $smoke = Join-Path $ConsoleDir "ArchikonSnapinSmoke.exe"
   if (Test-Path $smoke) { Copy-Item $smoke (Join-Path $stage "console\ArchikonSnapinSmoke.exe") -Force }
   Write-Host "+ оснастка MMC в поставке ($((Get-Item $snapin).Length) байт)"

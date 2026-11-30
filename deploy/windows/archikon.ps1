@@ -506,6 +506,32 @@ function Register-Snapin {
   }
 }
 
+function Register-Tray {
+  # Трей «Архикон» — значок состояния рядом с часами (issue #39). Ставим ярлык в
+  # автозапуск пользователя, который ставит продукт: значок нужен в его сеансе.
+  $tray = Join-Path $InstallDir "archikon-tray.exe"
+  if (-not (Test-Path $tray)) { return }
+
+  $startup = [Environment]::GetFolderPath("Startup")
+  $link = Join-Path $startup "Архикон — значок состояния.lnk"
+  $shell = New-Object -ComObject WScript.Shell
+  $shortcut = $shell.CreateShortcut($link)
+  $shortcut.TargetPath = $tray
+  $shortcut.Description = "Архикон: состояние копий в области уведомлений"
+  $shortcut.Save()
+  Ok "Трей «Архикон» — в автозапуске"
+
+  # Запускаем сразу, чтобы значок был виден без перезагрузки.
+  if (-not (Get-Process archikon-tray -ErrorAction SilentlyContinue)) {
+    Start-Process -FilePath $tray -WindowStyle Hidden
+    Ok "Трей запущен: значок в области уведомлений"
+  }
+}
+
+function Stop-Tray {
+  Get-Process archikon-tray -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+}
+
 function Install-Archikon {
   if (Get-ArchikonService -and -not $Reconfigure) {
     Warn "Архикон уже установлен — обновляю"
@@ -628,6 +654,7 @@ function Install-Archikon {
   New-ItemProperty -Path $appKey -Name "Version" -Value $Version -PropertyType String -Force | Out-Null
 
   Register-Snapin
+  Register-Tray
 
   Set-Content -Path $ShortcutPath -Value @("[InternetShortcut]", "URL=http://127.0.0.1:$Port/") -Encoding ASCII
   Write-Config ([ordered]@{ port = $Port; access = $access; allow = $Allow; version = $newVersion; installed_at = (Get-Date).ToString("s") })
@@ -675,6 +702,7 @@ function Update-Archikon {
   }
   Step "Обновляю Архикон: $oldVersion → $newVersion"
 
+  Stop-Tray
   Stop-ArchikonService
   $stamp = (Get-Date).ToString("yyyyMMdd-HHmmss")
   $backup = Join-Path $BackupDir ("{0}-{1}" -f $stamp, $oldVersion)
@@ -687,6 +715,7 @@ function Update-Archikon {
   try {
     Copy-Package $pkg
     Register-Snapin
+    Register-Tray
     Start-Service -Name $ServiceName
     $st = Wait-Api $port $newVersion 90
     if (-not $st) { throw "служба не ответила новой версией за 90 секунд" }
@@ -736,6 +765,9 @@ function Uninstall-Archikon {
   }
   Remove-Item "HKLM:\SOFTWARE\Archikon" -Recurse -Force -ErrorAction SilentlyContinue
   Remove-Item (Join-Path ([Environment]::GetFolderPath("Programs")) "Архикон — консоль.lnk") -Force -ErrorAction SilentlyContinue
+  Stop-Tray
+  Remove-Item (Join-Path ([Environment]::GetFolderPath("Startup")) "Архикон — значок состояния.lnk") -Force -ErrorAction SilentlyContinue
+  Remove-ItemProperty -Path "HKCU:\Software\Microsoft\Windows\CurrentVersion\Run" -Name "ArchikonTray" -ErrorAction SilentlyContinue
 
   if (-not $RemoveData) {
     Say "Данные оставлены: $StateRoot (ключи, состояние, журналы). Стереть: .\archikon.ps1 uninstall -RemoveData"
@@ -757,6 +789,7 @@ function Repair-Archikon {
   Step "Восстанавливаю файлы Архикона $newVersion"
   Copy-Package $pkg
   Register-Snapin
+  Register-Tray
   $svc = Get-ArchikonService
   if ($svc.Status -ne "Running") { Start-Service -Name $ServiceName }
   $cfg = Read-Config

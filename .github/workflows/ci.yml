@@ -182,6 +182,7 @@ jobs:
           path: |
             dist/console/ArchikonSnapin.dll
             dist/console/ArchikonSnapinSmoke.exe
+            dist/archikon-tray.exe
           retention-days: 14
 
 

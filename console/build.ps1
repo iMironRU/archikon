@@ -42,6 +42,17 @@ if (-not $NoTest) {
   if ($LASTEXITCODE -ne 0) { throw "тест разбора JSON провалился" }
 }
 
+Write-Host "» Трей (archikon-tray.exe)"
+$trayBuild = Join-Path $root "tray\build"
+& cmake -S (Join-Path $root "tray") -B $trayBuild -A x64 -DCMAKE_BUILD_TYPE=Release | Out-Null
+if ($LASTEXITCODE -ne 0) { throw "cmake configure трея не прошёл" }
+& cmake --build $trayBuild --config Release --target ArchikonTray
+if ($LASTEXITCODE -ne 0) { throw "сборка трея не прошла" }
+$tray = Get-ChildItem -Path $trayBuild -Recurse -Filter archikon-tray.exe |
+  Where-Object { $_.FullName -match "Release" } | Select-Object -First 1
+if (-not $tray) { throw "archikon-tray.exe не найден" }
+Write-Host "+ $($tray.FullName)"
+
 Write-Host "» Харнесс оснастки"
 & cmake --build $build --config Release --target component_test
 if ($LASTEXITCODE -ne 0) { throw "сборка харнесса не прошла" }
@@ -62,4 +73,5 @@ if ($Dist) {
   $smoke = Get-ChildItem -Path $build -Recurse -Filter ArchikonSnapinSmoke.exe |
     Where-Object { $_.FullName -match "Release" } | Select-Object -First 1
   if ($smoke) { Copy-Item $smoke.FullName (Join-Path $target "console\ArchikonSnapinSmoke.exe") -Force }
+  if ($tray) { Copy-Item $tray.FullName (Join-Path $target "archikon-tray.exe") -Force; Write-Host "+ трей в поставке: $target\archikon-tray.exe" }
 }
