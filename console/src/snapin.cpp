@@ -63,6 +63,14 @@ const MMC_COOKIE kCookieAlerts = 4;
 const MMC_COOKIE kCookieTasks = 5;
 const MMC_COOKIE kSectionCount = 5;
 
+// Команды меню «Действие» (они же — панель действий MMC).
+enum Command : long {
+    kCmdRefresh = 1,
+    kCmdOpenPanel,
+    kCmdAckAll,
+    kCmdBackupNow,
+};
+
 HINSTANCE g_module = nullptr;
 LONG g_objects = 0;
 
@@ -352,6 +360,24 @@ Table tasksTable() {
     return t;
 }
 
+// panelUrl — адрес панели из сводки; нет данных — адрес по умолчанию.
+std::wstring panelUrl() {
+    ark::Summary s;
+    std::wstring error;
+    if (!ark::LoadSummary(api(), s, &error) || s.listen.empty()) return L"http://127.0.0.1:8787/";
+    std::wstring url = L"http://" + s.listen + L"/";
+    // 0.0.0.0 — «на всех адресах»: в браузере это localhost.
+    const std::wstring any = L"http://0.0.0.0:";
+    if (url.rfind(any, 0) == 0) url = L"http://127.0.0.1:" + url.substr(any.size());
+    return url;
+}
+
+void showError(IConsole* console, const std::wstring& error) {
+    if (!console) return;
+    int answer = 0;
+    console->MessageBoxW(error.c_str(), L"Архикон", MB_OK | MB_ICONERROR, &answer);
+}
+
 Table tableFor(MMC_COOKIE cookie) {
     switch (cookie) {
     case kCookieBases: return basesTable();
@@ -362,11 +388,43 @@ Table tableFor(MMC_COOKIE cookie) {
     }
 }
 
+
+// ── Пункты меню ───────────────────────────────────────────────────────────
+
+void menuItem(LPCONTEXTMENUCALLBACK menu, long id, const wchar_t* name, const wchar_t* hint, bool enabled) {
+    if (!menu) return;
+    CONTEXTMENUITEM item{};
+    item.strName = const_cast<LPWSTR>(name);
+    item.strStatusBarText = const_cast<LPWSTR>(hint);
+    item.lCommandID = id;
+    item.lInsertionPointID = CCM_INSERTIONPOINTID_PRIMARY_TOP;
+    item.fFlags = enabled ? 0 : MF_GRAYED;
+    menu->AddItem(&item);
+}
+
+void menuSeparator(LPCONTEXTMENUCALLBACK menu) {
+    if (!menu) return;
+    CONTEXTMENUITEM item{};
+    item.lInsertionPointID = CCM_INSERTIONPOINTID_PRIMARY_TOP;
+    item.fFlags = MF_SEPARATOR;
+    menu->AddItem(&item);
+}
+
+// askYesNo — вопрос оператору через окно MMC: действия меняют базу, без
+// подтверждения их нельзя.
+bool askYesNo(IConsole* console, const wchar_t* text, const wchar_t* caption) {
+    if (!console) return false;
+    int answer = 0;
+    console->MessageBoxW(text, caption, MB_YESNO | MB_ICONQUESTION | MB_DEFBUTTON2, &answer);
+    return answer == IDYES;
+}
+
 // ── IComponentData ────────────────────────────────────────────────────────
+
 
 class Component;
 
-class ComponentData final : public IComponentData {
+class ComponentData final : public IComponentData, public IExtendContextMenu {
 public:
     ComponentData() {
         ++g_objects;
@@ -377,11 +435,14 @@ public:
         if (!ppv) return E_POINTER;
         if (riid == IID_IUnknown || riid == __uuidof(IComponentData)) {
             *ppv = static_cast<IComponentData*>(this);
-            AddRef();
-            return S_OK;
+        } else if (riid == __uuidof(IExtendContextMenu)) {
+            *ppv = static_cast<IExtendContextMenu*>(this);
+        } else {
+            *ppv = nullptr;
+            return E_NOINTERFACE;
         }
-        *ppv = nullptr;
-        return E_NOINTERFACE;
+        AddRef();
+        return S_OK;
     }
     STDMETHODIMP_(ULONG) AddRef() override { return ++refs_; }
     STDMETHODIMP_(ULONG) Release() override {
@@ -442,6 +503,58 @@ public:
         return x.cookie == y.cookie && x.type == y.type ? S_OK : S_FALSE;
     }
 
+    // --- IExtendContextMenu ---
+
+    STDMETHODIMP AddMenuItems(LPDATAOBJECT obj, LPCONTEXTMENUCALLBACK menu, long* allowed) override {
+        CookieData d{};
+        if (!menu || !allowed || !(*allowed & CCM_INSERTIONALLOWED_TOP)) return S_OK;
+        if (!cookieOf(obj, d) || d.type == CCT_RESULT) return S_OK;
+
+        if (d.cookie == kCookieRoot) {
+            menuItem(menu, kCmdRefresh, L"Обновить", L"Перечитать данные из службы Архикона", true);
+            menuItem(menu, kCmdOpenPanel, L"Открыть панель в браузере",
+                     L"Панель управления Архикона в браузере по умолчанию", true);
+            return S_OK;
+        }
+        if (d.cookie == kCookieAlerts) {
+            menuItem(menu, kCmdRefresh, L"Обновить", L"Перечитать алерты", true);
+            menuItem(menu, kCmdAckAll, L"Подтвердить все алерты…",
+                     L"Отметить все алерты как увиденные: из списка они не исчезнут", true);
+            return S_OK;
+        }
+        menuItem(menu, kCmdRefresh, L"Обновить", L"Перечитать данные из службы Архикона", true);
+        return S_OK;
+    }
+
+    STDMETHODIMP Command(long id, LPDATAOBJECT obj) override {
+        CookieData d{};
+        if (!cookieOf(obj, d)) return S_FALSE;
+        switch (id) {
+        case kCmdRefresh:
+            refreshViews();
+            return S_OK;
+        case kCmdOpenPanel:
+            ShellExecuteW(nullptr, L"open", panelUrl().c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+            return S_OK;
+        case kCmdAckAll: {
+            if (!askYesNo(console_, L"Подтвердить все алерты?\n\nОни останутся в списке, но будут отмечены как увиденные.",
+                          L"Архикон")) {
+                return S_FALSE;
+            }
+            std::wstring error;
+            const bool ok = ark::AckAllAlerts(api(), &error);
+            if (!ok) {
+                showError(console_, error);
+                return S_FALSE;
+            }
+            refreshViews();
+            return S_OK;
+        }
+        default:
+            return S_FALSE;
+        }
+    }
+
 private:
     ~ComponentData() {
         release(ns_);
@@ -496,7 +609,7 @@ private:
 
 // ── IComponent (правая панель) ────────────────────────────────────────────
 
-class Component final : public IComponent {
+class Component final : public IComponent, public IExtendContextMenu {
 public:
     Component() { ++g_objects; }
 
@@ -504,11 +617,14 @@ public:
         if (!ppv) return E_POINTER;
         if (riid == IID_IUnknown || riid == __uuidof(IComponent)) {
             *ppv = static_cast<IComponent*>(this);
-            AddRef();
-            return S_OK;
+        } else if (riid == __uuidof(IExtendContextMenu)) {
+            *ppv = static_cast<IExtendContextMenu*>(this);
+        } else {
+            *ppv = nullptr;
+            return E_NOINTERFACE;
         }
-        *ppv = nullptr;
-        return E_NOINTERFACE;
+        AddRef();
+        return S_OK;
     }
     STDMETHODIMP_(ULONG) AddRef() override { return ++refs_; }
     STDMETHODIMP_(ULONG) Release() override {
@@ -582,6 +698,41 @@ public:
 
     STDMETHODIMP Destroy(MMC_COOKIE) override { return S_OK; }
 
+    // --- IExtendContextMenu (строки списка) ---
+
+    STDMETHODIMP AddMenuItems(LPDATAOBJECT obj, LPCONTEXTMENUCALLBACK menu, long* allowed) override {
+        CookieData d{};
+        if (!menu || !allowed || !(*allowed & CCM_INSERTIONALLOWED_ITEM)) return S_OK;
+        if (!cookieOf(obj, d) || d.type != CCT_RESULT) return S_OK;
+        // Снять копию можно только у базы — в остальных разделах строки не базы.
+        if (cookie_ != kCookieBases) return S_OK;
+        if (d.cookie < 0 || static_cast<size_t>(d.cookie) >= table_.cells.size()) return S_OK;
+        menuItem(menu, kCmdBackupNow, L"Снять копию сейчас",
+                 L"Запустить копию этой базы вне расписания", true);
+        return S_OK;
+    }
+
+    STDMETHODIMP Command(long id, LPDATAOBJECT obj) override {
+        CookieData d{};
+        if (!cookieOf(obj, d) || d.type != CCT_RESULT) return S_FALSE;
+        if (id != kCmdBackupNow) return S_FALSE;
+        if (d.cookie < 0 || static_cast<size_t>(d.cookie) >= table_.cells.size() || table_.cells[d.cookie].empty()) {
+            return S_FALSE;
+        }
+        const std::wstring base = table_.cells[d.cookie][0];
+        const std::wstring question = L"Снять копию базы «" + base + L"» сейчас?";
+        if (!askYesNo(console_, question.c_str(), L"Архикон")) return S_FALSE;
+
+        std::wstring error;
+        if (!ark::BackupNow(api(), base, &error)) {
+            showError(console_, error);
+            return S_FALSE;
+        }
+        // Копия идёт в службе: список покажет результат после обновления.
+        showList();
+        return S_OK;
+    }
+
 private:
     ~Component() {
         release(console_);
@@ -620,6 +771,11 @@ private:
             if (SUCCEEDED(header_->InsertColumn(static_cast<int>(i), table_.columns[i].c_str(), LVCFMT_LEFT, 200))) {
                 ++columns_;
             }
+        }
+        if (console_) {
+            wchar_t text[160];
+            swprintf_s(text, L"%s: строк %zu", nodeName(cookie_), table_.cells.size());
+            console_->SetStatusText(text);
         }
         for (size_t i = 0; i < table_.cells.size(); ++i) {
             RESULTDATAITEM item{};
