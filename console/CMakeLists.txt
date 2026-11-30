@@ -28,7 +28,7 @@ set_property(TARGET ArchikonSnapin PROPERTY
 
 target_compile_definitions(ArchikonSnapin PRIVATE UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX)
 target_compile_options(ArchikonSnapin PRIVATE /W4 /permissive- /utf-8)
-target_link_libraries(ArchikonSnapin PRIVATE ole32 oleaut32 uuid shlwapi comctl32 shell32)
+target_link_libraries(ArchikonSnapin PRIVATE ole32 oleaut32 uuid shlwapi comctl32 shell32 comdlg32 mmc)
 
 set_target_properties(ArchikonSnapin PROPERTIES
   OUTPUT_NAME "ArchikonSnapin"

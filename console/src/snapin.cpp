@@ -48,6 +48,7 @@
 
 #pragma comment(lib, "shell32.lib")
 #pragma comment(lib, "comdlg32.lib")
+#pragma comment(lib, "mmc.lib")  // MMCFreeNotifyHandle/MMCPropertyChangeNotify
 
 namespace {
 
