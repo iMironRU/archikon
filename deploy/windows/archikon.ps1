@@ -484,27 +484,63 @@ function Register-Snapin {
   }
   Ok "Оснастка MMC зарегистрирована"
 
-  $mscPath = Join-Path $InstallDir "Archikon.msc"
-  $consoleShortcut = Join-Path ([Environment]::GetFolderPath("Programs")) "Архикон — консоль.lnk"
-  $shell = New-Object -ComObject WScript.Shell
-  $link = $shell.CreateShortcut($consoleShortcut)
-  $link.TargetPath = "mmc.exe"
-  if (Test-Path $mscPath) {
-    $link.Arguments = "`"$mscPath`""
-  } else {
-    # Готовый .msc не кладём: файл консоли MMC — XML с бинарными блоками, и
-    # собранный не самой MMC она отвергает («не может открыть файл»). Ярлык
-    # открывает пустую консоль, оснастка добавляется двумя щелчками.
-    $link.Arguments = ""
-  }
-  $link.Description = "Архикон — консоль управления"
-  $link.Save()
-  if (Test-Path $mscPath) {
-    Ok "Ярлык «Архикон — консоль» — в меню Пуск"
-  } else {
-    Ok "Ярлык «Архикон — консоль» — в меню Пуск (Файл → Добавить или удалить оснастку → Архикон)"
-  }
+  # Ярлыки — одной папкой «Архикон» в меню «Пуск» (как у Эмулкона). Готового
+  # .msc может не оказаться: файл консоли MMC — XML с бинарными блоками, и
+  # собранный не самой MMC она отвергает («не может открыть файл»). Тогда пункт
+  # консоли не создаётся, оснастка добавляется вручную.
   Register-ControlPanel
+  Register-StartMenu
+}
+
+function Register-StartMenu {
+  # Папка «Архикон» в меню «Пуск» — как «Эмулкон»: консоль, значок состояния,
+  # панель управления, проверка работы, обновление, README.
+  #
+  # Корень меню «Пуск» общий (CommonPrograms), а не пользовательский: продукт
+  # ставят для всех, и «Пуск» должен выглядеть одинаково у любого, кто войдёт.
+  $menu = Join-Path ([Environment]::GetFolderPath("CommonPrograms")) "Архикон"
+  New-Item -ItemType Directory -Path $menu -Force | Out-Null
+  $shell = New-Object -ComObject WScript.Shell
+  $tray = Join-Path $InstallDir "archikon-tray.exe"
+  $msc = Join-Path $InstallDir "Archikon.msc"
+  $make = {
+    param($path, $target, $args, $desc)
+    $link = $shell.CreateShortcut($path)
+    $link.TargetPath = $target
+    if ($args) { $link.Arguments = $args }
+    $link.Description = $desc
+    if (Test-Path $tray) { $link.IconLocation = "$tray,0" }
+    $link.Save()
+  }
+  try {
+    if (Test-Path $msc) {
+      & $make (Join-Path $menu "Архикон — консоль.lnk") "$env:SystemRoot\System32\mmc.exe" ("`"$msc`"") "Консоль управления: базы, точки, алерты, задачи (MMC)"
+    }
+    if (Test-Path $tray) {
+      & $make (Join-Path $menu "Архикон — значок состояния.lnk") $tray "" "Значок Архикона в области уведомлений: состояние копий"
+    }
+    # Веб-панель — .url: адрес разрешает браузер, а не наш exe (иначе ярлык
+    # открывает бинарь с аргументом-адресом и падает).
+    $panelPort = if ($Port) { $Port } else { 8787 }
+    $url = '[InternetShortcut]' + "`r`n" + "URL=http://127.0.0.1:$panelPort/"
+    [IO.File]::WriteAllText((Join-Path $menu "Архикон — панель управления.url"), $url)
+    # Проверка работы: doctor в своём окне, чтобы человек прочитал вывод.
+    $exe = Join-Path $InstallDir "archikon.exe"
+    if (Test-Path $exe) {
+      & $make (Join-Path $menu "Архикон — проверка работы.lnk") "$env:SystemRoot\System32\cmd.exe" ("/k `"`"$exe`" doctor`"") "Проверить службу, хранилища и алерты (нужен вход: archikon login)"
+      & $make (Join-Path $menu "Архикон — обновить.lnk") "$env:SystemRoot\System32\cmd.exe" ("/k `"`"$InstallDir\update.cmd`"`"") "Обновить Архикон с канала обновлений"
+    }
+    $readme = Join-Path $InstallDir "README.txt"
+    if (Test-Path $readme) {
+      & $make (Join-Path $menu "Архикон — README.lnk") $readme "" "Что делает Архикон и как его настроить"
+    }
+    Ok "Меню «Пуск»: папка «Архикон» — консоль, значок, панель, проверка работы, обновление"
+  } catch {
+    Warn "Папка «Архикон» в меню «Пуск» создана не полностью: $($_.Exception.Message)"
+  }
+  # Ярлык прежних версий лежал прямо в корне меню — убираем, чтобы не было двух.
+  $legacy = Join-Path ([Environment]::GetFolderPath("Programs")) "Архикон — консоль.lnk"
+  if (Test-Path $legacy) { Remove-Item $legacy -Force -ErrorAction SilentlyContinue }
 }
 
 function Register-ControlPanel {
@@ -809,6 +845,8 @@ function Uninstall-Archikon {
     Remove-Item "HKLM:\SOFTWARE\Microsoft\MMC\SnapIns\$clsid" -Recurse -Force -ErrorAction SilentlyContinue
     Remove-Item "HKLM:\SOFTWARE\Classes\CLSID\$clsid" -Recurse -Force -ErrorAction SilentlyContinue
   }
+  $menuDir = Join-Path ([Environment]::GetFolderPath("CommonPrograms")) "Архикон"
+  if (Test-Path $menuDir) { Remove-Item $menuDir -Recurse -Force -ErrorAction SilentlyContinue }
   $cpl = "{6F1C7A3E-2B4D-4E8A-9C51-8A2F4B0D7E31}"
   Remove-Item "HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Explorer\ControlPanel\NameSpace\$cpl" -Recurse -Force -ErrorAction SilentlyContinue
   Remove-Item "HKLM:\SOFTWARE\Classes\CLSID\$cpl" -Recurse -Force -ErrorAction SilentlyContinue
