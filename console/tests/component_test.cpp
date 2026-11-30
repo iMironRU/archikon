@@ -68,6 +68,28 @@ public:
     STDMETHODIMP NewWindow(HSCOPEITEM, unsigned long) override { return E_NOTIMPL; }
 };
 
+// ── Приёмник меню ─────────────────────────────────────────────────────────
+//
+// MMC отдаёт оснастке колбэк, в который та добавляет пункты. Считаем их.
+
+class FakeMenu : public IContextMenuCallback {
+public:
+    STDMETHODIMP QueryInterface(REFIID, void** ppv) override {
+        if (!ppv) return E_POINTER;
+        *ppv = nullptr;
+        return E_NOINTERFACE;
+    }
+    STDMETHODIMP_(ULONG) AddRef() override { return 2; }
+    STDMETHODIMP_(ULONG) Release() override { return 1; }
+
+    STDMETHODIMP AddItem(LPCONTEXTMENUITEM item) override {
+        if (item && item->strName) names.push_back(item->strName);
+        return S_OK;
+    }
+
+    std::vector<std::wstring> names;
+};
+
 // ── Чтение объекта данных ─────────────────────────────────────────────────
 
 // readName — то же, что делает MMC: выделяет HGLOBAL и просит GetDataHere.
@@ -179,6 +201,42 @@ void testDisplayInfo(IComponentData* data) {
     Check(all_ok, "GetDisplayInfo отдаёт имена всех шести узлов");
 }
 
+void testMenus(IComponentData* data) {
+    IExtendContextMenu* menu = nullptr;
+    if (FAILED(data->QueryInterface(__uuidof(IExtendContextMenu), reinterpret_cast<void**>(&menu))) || !menu) {
+        Check(false, "IExtendContextMenu есть");
+        return;
+    }
+    Check(true, "IExtendContextMenu есть");
+
+    bool has_refresh = false, has_panel = false;
+    if (IDataObject* root = nullptr; SUCCEEDED(data->QueryDataObject(0, CCT_SCOPE, &root)) && root) {
+        FakeMenu sink;
+        long allowed = CCM_INSERTIONALLOWED_TOP;
+        menu->AddMenuItems(root, &sink, &allowed);
+        for (const auto& name : sink.names) {
+            if (name == L"Обновить") has_refresh = true;
+            if (name.rfind(L"Открыть панель", 0) == 0) has_panel = true;
+        }
+        root->Release();
+    }
+    Check(has_refresh && has_panel, "меню корня: «Обновить» и «Открыть панель в браузере»");
+
+    bool has_ack = false;
+    if (IDataObject* alerts = nullptr; SUCCEEDED(data->QueryDataObject(4, CCT_SCOPE, &alerts)) && alerts) {
+        FakeMenu sink;
+        long allowed = CCM_INSERTIONALLOWED_TOP;
+        menu->AddMenuItems(alerts, &sink, &allowed);
+        for (const auto& name : sink.names) {
+            if (name.rfind(L"Подтвердить все", 0) == 0) has_ack = true;
+        }
+        alerts->Release();
+    }
+    Check(has_ack, "меню «Алерты»: «Подтвердить все алерты…»");
+
+    menu->Release();
+}
+
 void testComponent(IComponentData* data) {
     IComponent* component = nullptr;
     if (FAILED(data->CreateComponent(&component)) || !component) {
@@ -210,6 +268,7 @@ int wmain(int argc, wchar_t** argv) {
         if (IComponentData* data = createComponentData()) {
             testDataObjects(data);
             testDisplayInfo(data);
+            testMenus(data);
             testComponent(data);
             data->Release();
         }
