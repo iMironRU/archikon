@@ -21,6 +21,7 @@
 #include <objbase.h>
 #include <olectl.h>  // SELFREG_E_CLASS
 #include <shlwapi.h>
+#include <shellapi.h>  // ShellExecuteW
 
 #include <cstdio>
 #include <cstring>
@@ -702,7 +703,7 @@ public:
 
     STDMETHODIMP AddMenuItems(LPDATAOBJECT obj, LPCONTEXTMENUCALLBACK menu, long* allowed) override {
         CookieData d{};
-        if (!menu || !allowed || !(*allowed & CCM_INSERTIONALLOWED_ITEM)) return S_OK;
+        if (!menu || !allowed || !(*allowed & CCM_INSERTIONALLOWED_VIEW)) return S_OK;
         if (!cookieOf(obj, d) || d.type != CCT_RESULT) return S_OK;
         // Снять копию можно только у базы — в остальных разделах строки не базы.
         if (cookie_ != kCookieBases) return S_OK;
