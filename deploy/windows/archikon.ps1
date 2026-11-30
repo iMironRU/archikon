@@ -504,6 +504,43 @@ function Register-Snapin {
   } else {
     Ok "Ярлык «Архикон — консоль» — в меню Пуск (Файл → Добавить или удалить оснастку → Архикон)"
   }
+  Register-ControlPanel
+}
+
+function Register-ControlPanel {
+  # Элемент «Панель управления» → консоль управления (как у Эмулкона).
+  #
+  # Windows показывает в «Оборудование и звук» и «Программы» не файл .cpl, а
+  # элемент пространства имён: CLSID в Classes\CLSID с командой открытия плюс
+  # ссылка на тот же CLSID в Explorer\ControlPanel\NameSpace. CLSID постоянный:
+  # по нему Windows узнаёт элемент при обновлении — новый CLSID даёт второй
+  # значок в панели вместо замены прежнего.
+  $cpl = "{6F1C7A3E-2B4D-4E8A-9C51-8A2F4B0D7E31}"
+  $msc = Join-Path $InstallDir "Archikon.msc"
+  if (-not (Test-Path $msc)) { return }
+  $icon = Join-Path $InstallDir "archikon-tray.exe"
+  if (-not (Test-Path $icon)) { $icon = $ExePath }
+  $command = "`"%SystemRoot%\System32\mmc.exe`" `"$msc`""
+  $cls = "HKLM:\SOFTWARE\Classes\CLSID\$cpl"
+  $ns = "HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Explorer\ControlPanel\NameSpace\$cpl"
+  try {
+    New-Item -Path $cls -Force | Out-Null
+    Set-Item -Path $cls -Value "Архикон"
+    New-ItemProperty -Path $cls -Name "LocalizedString" -Value "Архикон" -PropertyType ExpandString -Force | Out-Null
+    New-ItemProperty -Path $cls -Name "InfoTip" -Value "Резервное копирование баз 1С: состояние, копии, восстановление" -PropertyType ExpandString -Force | Out-Null
+    New-ItemProperty -Path $cls -Name "System.ApplicationName" -Value "Imiron.Archikon" -PropertyType String -Force | Out-Null
+    # 2 — «Оборудование и звук», 8 — «Программы» (те же категории, что у Эмулкона).
+    New-ItemProperty -Path $cls -Name "System.ControlPanel.Category" -Value "2,8" -PropertyType String -Force | Out-Null
+    New-Item -Path "$cls\DefaultIcon" -Force | Out-Null
+    Set-Item -Path "$cls\DefaultIcon" -Value "$icon,0"
+    New-Item -Path "$cls\Shell\Open\Command" -Force | Out-Null
+    Set-Item -Path "$cls\Shell\Open\Command" -Value $command
+    New-Item -Path $ns -Force | Out-Null
+    Set-Item -Path $ns -Value "Архикон"
+    Ok "Панель управления: элемент «Архикон» — открывает консоль"
+  } catch {
+    Warn "Элемент Панели управления не создан: $($_.Exception.Message)"
+  }
 }
 
 function Register-Tray {
@@ -772,6 +809,9 @@ function Uninstall-Archikon {
     Remove-Item "HKLM:\SOFTWARE\Microsoft\MMC\SnapIns\$clsid" -Recurse -Force -ErrorAction SilentlyContinue
     Remove-Item "HKLM:\SOFTWARE\Classes\CLSID\$clsid" -Recurse -Force -ErrorAction SilentlyContinue
   }
+  $cpl = "{6F1C7A3E-2B4D-4E8A-9C51-8A2F4B0D7E31}"
+  Remove-Item "HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Explorer\ControlPanel\NameSpace\$cpl" -Recurse -Force -ErrorAction SilentlyContinue
+  Remove-Item "HKLM:\SOFTWARE\Classes\CLSID\$cpl" -Recurse -Force -ErrorAction SilentlyContinue
   Remove-Item "HKLM:\SOFTWARE\Archikon" -Recurse -Force -ErrorAction SilentlyContinue
   Remove-Item (Join-Path ([Environment]::GetFolderPath("Programs")) "Архикон — консоль.lnk") -Force -ErrorAction SilentlyContinue
   Stop-Tray
