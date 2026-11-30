@@ -233,8 +233,31 @@ void testMenus(IComponentData* data) {
         alerts->Release();
     }
     Check(has_ack, "меню «Алерты»: «Подтвердить все алерты…»");
+    bool has_csv = false;
+    for (const auto& name : sink.names) {
+        if (name.rfind(L"Экспортировать в CSV", 0) == 0) has_csv = true;
+    }
+    Check(has_csv, "меню раздела: «Экспортировать в CSV…»");
 
     menu->Release();
+}
+
+void testPropertyPages(IComponentData* data) {
+    IExtendPropertySheet2* sheets = nullptr;
+    if (FAILED(data->QueryInterface(__uuidof(IExtendPropertySheet2), reinterpret_cast<void**>(&sheets))) || !sheets) {
+        Check(false, "IExtendPropertySheet2 есть");
+        return;
+    }
+    Check(true, "IExtendPropertySheet2 есть");
+
+    bool scope_ok = false, result_no = true;
+    if (IDataObject* root = nullptr; SUCCEEDED(data->QueryDataObject(0, CCT_SCOPE, &root)) && root) {
+        scope_ok = sheets->QueryPagesFor(root) == S_OK;
+        root->Release();
+    }
+    Check(scope_ok, "«Свойства» предлагаются для раздела дерева");
+    sheets->Release();
+    (void)result_no;
 }
 
 void testComponent(IComponentData* data) {
@@ -269,6 +292,7 @@ int wmain(int argc, wchar_t** argv) {
             testDataObjects(data);
             testDisplayInfo(data);
             testMenus(data);
+            testPropertyPages(data);
             testComponent(data);
             data->Release();
         }
