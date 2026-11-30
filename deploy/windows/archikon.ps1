@@ -524,7 +524,9 @@ function Register-Tray {
   # Запускаем сразу, чтобы значок был виден без перезагрузки.
   if (-not (Get-Process archikon-tray -ErrorAction SilentlyContinue)) {
     Start-Process -FilePath $tray -WindowStyle Hidden
-    Start-Sleep -Milliseconds 800
+    # Ждём дольше, чем трей пытается добавить значок (10 попыток по 0,5 с): в
+    # сеансе без панели задач он выйдет, и обещать «запущен» нельзя.
+    Start-Sleep -Seconds 7
     # В сеансе без панели задач (тихая установка по SSH) трей сразу выйдет — это
     # нормально: ярлык в автозапуске поднимет его при входе пользователя.
     if (Get-Process archikon-tray -ErrorAction SilentlyContinue) {
