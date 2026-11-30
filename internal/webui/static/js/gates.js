@@ -98,6 +98,10 @@ function renderUnlock() {
   const pass = el("input", { type: "password", autocomplete: "current-password", autofocus: true });
   const token = el("input", { type: "password", value: App.token, autocomplete: "off", placeholder: "выдаёт оператор Архикона" });
   const err = el("div", { className: "gate-error", hidden: true });
+  // Без этого флажка перезагрузка сервера = ночь без копий: служба встаёт в
+  // LOCKED и планировщик не работает, пока человек не введёт фразу. Поэтому
+  // флажок включён по умолчанию, а рядом сказано, что именно происходит.
+  const autoUnlock = el("input", { type: "checkbox", checked: true, id: "gate-auto-unlock" });
   const submit = button("Разблокировать", { kind: "primary", size: "big" });
   const go_ = async (e) => {
     e?.preventDefault();
@@ -111,6 +115,14 @@ function renderUnlock() {
     localStorage.setItem("archikon_token", App.token);
     try {
       await api("/auth/unlock", { method: "POST", body: { passphrase: pass.value } });
+      // Авторазблокировка — отдельным запросом: если она не удалась, разблокировка
+      // всё равно состоялась, и молча терять это нельзя, но и мешать входу незачем.
+      try {
+        await api("/settings/auto-unlock", { method: "PUT", body: { enabled: autoUnlock.checked, passphrase: pass.value } });
+      } catch (e) {
+        console.warn("авторазблокировка не настроена:", e.message);
+      }
+      pass.value = "";
       boot();
     } catch (ex) {
       submit.disabled = false;
@@ -131,6 +143,10 @@ function renderUnlock() {
     el("form", { className: "gate-form", onsubmit: go_ },
       gateField("Passphrase", passwordField(pass, "фразу"), "Фраза, которой открываются ключи шифрования копий."),
       gateField("Токен оператора", passwordField(token, "токен"), App.token ? "запомнен в этом браузере" : "разблокирует только оператор; токен запомнится в этом браузере"),
+      el("label", { className: "gate-check", for: "gate-auto-unlock" },
+        autoUnlock,
+        el("span", {}, "Разблокировать автоматически при следующих перезапусках")),
+      el("div", { className: "gate-hint" }, "Фраза запечатывается средствами Windows для учётной записи службы: после перезагрузки копии продолжатся сами. Без этого они стоят, пока кто-нибудь не введёт фразу вручную."),
       err, submit),
     el("div", { className: "gate-foot" }, el("span", {}, "Забыли фразу? Её нельзя восстановить — можно только сменить, если вы вошли раньше.")),
     lostServerNote()));
@@ -163,6 +179,7 @@ function renderNewInstance() {
   const pass = el("input", { type: "password", autocomplete: "new-password", placeholder: "не короче 12 символов", autofocus: true });
   const repeat = el("input", { type: "password", autocomplete: "new-password", placeholder: "повторите" });
   const tokenName = el("input", { type: "text", value: "первый вход", maxLength: 64 });
+  const autoUnlock = el("input", { type: "checkbox", checked: true, id: "wizard-auto-unlock" });
   const err = el("div", { className: "gate-error", hidden: true });
   const create = button("Создать экземпляр", { kind: "primary" });
   const fail = (text) => { err.hidden = false; err.textContent = text; };
@@ -174,6 +191,16 @@ function renderNewInstance() {
     create.disabled = true;
     try {
       const res = await api("/recovery/initialize", { method: "POST", body: { passphrase: pass.value, token_name: tokenName.value.trim() } });
+      // Новый экземпляр — единственный момент, когда фраза есть на руках: если
+      // не запечатать её сейчас, первый же перезапуск остановит копии.
+      if (autoUnlock.checked) {
+        try {
+          App.token = res.token;
+          await api("/settings/auto-unlock", { method: "PUT", body: { enabled: true, passphrase: pass.value } });
+        } catch (e) {
+          console.warn("авторазблокировка не настроена:", e.message);
+        }
+      }
       pass.value = repeat.value = "";
       showFirstToken(res);
     } catch (e) {
@@ -191,9 +218,12 @@ function renderNewInstance() {
       el("div", { className: "two" }, gateField("Passphrase", passwordField(pass, "фразу")), gateField("Ещё раз", passwordField(repeat, "фразу"))),
       el("ol", { className: "numbered" },
         el("li", {}, "Фразу ", el("b", {}, "нельзя восстановить"), ": потеряете её — копии не расшифровать. Запишите в менеджер паролей."),
-        el("li", {}, "Фраза нигде не хранится. После перезапуска сервера Архикон встанет в режим «заблокирован» и попросит её снова — до этого копии не снимаются."),
+        el("li", {}, "После перезапуска сервера Архикон закрывает ключи и просит фразу заново — до этого копии не снимаются. Галочка ниже убирает этот простой: фраза запечатывается средствами Windows для службы."),
         el("li", {}, "Вместе с экземпляром выпускается токен оператора: им входят в интерфейс и разблокируют Архикон.")),
       gateField("Имя токена", tokenName, "по нему токен узнают в списке, например «ноутбук админа»"),
+      el("label", { className: "gate-check", for: "wizard-auto-unlock" },
+        autoUnlock,
+        el("span", {}, "Разблокировать автоматически после перезапуска сервера")),
       err,
       el("div", { className: "side-actions" }, create))));
 }

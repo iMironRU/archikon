@@ -691,6 +691,12 @@ func cmdAccess(client *Client, out, errOut io.Writer, enable, disable bool, allo
 }
 
 // cmdDoctor — быстрая проверка здоровья: то, с чего начинают разбор.
+// autoUnlockState — ответ GET /settings/auto-unlock (нужен doctor-у).
+type autoUnlockState struct {
+	Enabled   bool `json:"enabled"`
+	Supported bool `json:"supported"`
+}
+
 func cmdDoctor(client *Client, out, errOut io.Writer) int {
 	var st State
 	if err := client.Get("/state", &st); err != nil {
@@ -702,6 +708,14 @@ func cmdDoctor(client *Client, out, errOut io.Writer) int {
 	if st.Mode == "LOCKED" {
 		fmt.Fprintln(out, "✗ инстанс заблокирован: копии не снимаются, пока не введена фраза")
 		fmt.Fprintln(out, "  включите авторазблокировку: панель → Настройки → Passphrase → Запуск службы")
+	} else {
+		// «Работает сейчас» и «продолжит работать после перезагрузки» — разные
+		// вещи: без авторазблокировки ребут останавливает копии до ручного входа.
+		var au autoUnlockState
+		if err := client.Get("/settings/auto-unlock", &au); err == nil && au.Supported && !au.Enabled {
+			fmt.Fprintln(out, "! авторазблокировка выключена: после перезагрузки сервера копии встанут, пока не введут фразу")
+			fmt.Fprintln(out, "  включить: на экране входа панели — галочка «Разблокировать автоматически»")
+		}
 	}
 
 	var sources []Source

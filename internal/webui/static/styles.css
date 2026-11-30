@@ -870,3 +870,9 @@ textarea { min-height: 84px; resize: vertical; }
 .channel-row { align-items: flex-start; }
 .channel-row .row-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 8px; }
 .channel-row .check-result { margin-top: 6px; }
+
+/* Флажок авторазблокировки на экране входа и в мастере (0.1.49): без него
+   перезагрузка сервера останавливает копии до ручного ввода фразы. */
+.gate-check { display: flex; align-items: flex-start; gap: 10px; margin: 2px 0 0; font-size: 14px; line-height: 20px; color: var(--text); cursor: pointer; }
+.gate-check input { margin: 3px 0 0; width: 16px; height: 16px; accent-color: var(--accent, #2b7fff); flex: 0 0 auto; }
+.gate-hint { margin: -2px 0 4px; font-size: 12px; line-height: 17px; color: var(--text-muted); }
