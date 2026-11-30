@@ -40,7 +40,12 @@ type Info struct {
 	ConfigName       string `json:"config_name,omitempty"`
 	ConfigVersion    string `json:"config_version,omitempty"`
 	Modified         bool   `json:"modified"`
-	UpdateIncomplete bool   `json:"update_incomplete"`
+	// UpdateIncomplete — «обновление конфигурации не завершено».
+	// В разобранном формате 8.3.8 этот признак пока не найден ни у info1cd, ни у
+	// tool1cd: поле остаётся false, а из JSON оно исчезает (omitempty). Молчать
+	// честнее, чем всегда отвечать «нет» — значение появится, когда будет
+	// образец базы с прерванным обновлением (issue #34).
+	UpdateIncomplete bool `json:"update_incomplete,omitempty"`
 	// Err — мягкая причина: база прочиталась, но конфигурацию достать не вышло
 	// (например, база ещё ни разу не открывалась платформой).
 	Err string `json:"error,omitempty"`

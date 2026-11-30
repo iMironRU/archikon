@@ -126,13 +126,13 @@ func insertSource(ctx context.Context, db *sql.DB, candidate Candidate, lineage 
 		`INSERT INTO R_Sources
 		 (native_id, name, source_type, engine, normalized_coordinate, coordinate_form,
 		  lineage_fingerprint, connection_1c, connection_db, status,
-		  config_name, config_version, config_checked_at, config_format, config_tables)
-		 VALUES (?,?,?,?,?,?,?,?,?, 'DISCOVERED', ?,?,?,?,?)`,
+		  config_name, config_version, config_checked_at, config_format, config_tables, config_incomplete)
+		 VALUES (?,?,?,?,?,?,?,?,?, 'DISCOVERED', ?,?,?,?,?,?)`,
 		newID, candidate.Name, candidate.Kind, candidate.Engine,
 		candidate.Coordinate, candidate.CoordinateForm, fingerprint,
 		connection1C(candidate), connectionDB(candidate),
 		configName(candidate), configVersion(candidate), configCheckedAt(candidate),
-		configFormat(candidate), configTables(candidate)); err != nil {
+		configFormat(candidate), configTables(candidate), configIncomplete(candidate)); err != nil {
 		return "", fmt.Errorf("завести источник %s: %w", candidate.Name, err)
 	}
 	if err := recordCoordinateTx(ctx, tx, newID, candidate); err != nil {
@@ -168,6 +168,16 @@ func configTables(c Candidate) any {
 		return nil
 	}
 	return c.ConfigTables
+}
+
+// configIncomplete — пишем только «да». Признак «обновление не завершено» пока
+// не определяется (см. third_party/1cdinfo/oned/reader.go): записывать «0»
+// значило бы утверждать «проверили, всё завершено», чего мы не знаем.
+func configIncomplete(c Candidate) any {
+	if c.ConfigIncomplete {
+		return 1
+	}
+	return nil
 }
 
 func configVersion(c Candidate) any {
@@ -278,11 +288,12 @@ func touchSource(ctx context.Context, db *sql.DB, sourceID string, candidate Can
 		        config_version = COALESCE(?, config_version),
 		        config_checked_at = COALESCE(?, config_checked_at),
 		        config_format = COALESCE(?, config_format),
-		        config_tables = COALESCE(?, config_tables)
+		        config_tables = COALESCE(?, config_tables),
+		        config_incomplete = COALESCE(?, config_incomplete)
 		  WHERE native_id = ?`,
 		connection1C(candidate), connectionDB(candidate),
 		configName(candidate), configVersion(candidate), configCheckedAt(candidate),
-		configFormat(candidate), configTables(candidate), sourceID); err != nil {
+		configFormat(candidate), configTables(candidate), configIncomplete(candidate), sourceID); err != nil {
 		return fmt.Errorf("отметить источник %s как видимый: %w", sourceID, err)
 	}
 	return nil

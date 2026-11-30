@@ -123,3 +123,29 @@ func TestManifest(t *testing.T) {
 		t.Fatal("verify — потоком, restore — из файла (хеш до записи в СУБД)")
 	}
 }
+
+// Заголовок архива: версия сервера-источника и версия pg_restore.
+//
+// Проверка восстановлением читает архив, поэтому шла и при старом pg_restore;
+// настоящее восстановление отказывало на середине, уже создав временную базу.
+func TestParseDumpedMajor(t *testing.T) {
+	cases := []struct {
+		name string
+		in   string
+		want int
+		ok   bool
+	}{
+		{"обычный заголовок", ";     Dumped from database version 16.3\n;     Dumped by pg_dump version 16.3", 16, true},
+		{"десятая версия", "Dumped from database version 10.23", 10, true},
+		{"нет строки", ";     Dumped by pg_dump version 16.3", 0, false},
+		{"мусор", "", 0, false},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			got, ok := parseDumpedMajor([]byte(c.in))
+			if ok != c.ok || got != c.want {
+				t.Fatalf("parseDumpedMajor(%q) = %d,%v; ожидалось %d,%v", c.in, got, ok, c.want, c.ok)
+			}
+		})
+	}
+}

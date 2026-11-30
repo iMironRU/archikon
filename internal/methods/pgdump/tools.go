@@ -68,6 +68,57 @@ func toolMajor(ctx context.Context, path string) (int, error) {
 	return strconv.Atoi(string(match[1]))
 }
 
+var rxDumpedFrom = regexp.MustCompile(`Dumped from database version (\d+)`)
+
+// parseDumpedMajor — старшая версия сервера из заголовка архива.
+// pg_restore --list печатает её так: «;     Dumped from database version 16.3».
+func parseDumpedMajor(out []byte) (int, bool) {
+	match := rxDumpedFrom.FindSubmatch(out)
+	if match == nil {
+		return 0, false
+	}
+	major, err := strconv.Atoi(string(match[1]))
+	if err != nil || major <= 0 {
+		return 0, false
+	}
+	return major, true
+}
+
+// archiveMajor — версия сервера, из которого снята копия, из её заголовка.
+func archiveMajor(ctx context.Context, restore, path string) (int, bool, error) {
+	out, err := exec.CommandContext(ctx, restore, "--list", path).Output()
+	if err != nil {
+		return 0, false, fmt.Errorf("прочитать заголовок копии %s: %w", filepath.Base(path), err)
+	}
+	major, ok := parseDumpedMajor(out)
+	return major, ok, nil
+}
+
+// ensureRestoreTool — pg_restore обязан быть не младше сервера, из которого снята
+// копия. Иначе проверка восстановления проходит (она читает архив), а настоящее
+// восстановление отказывает на середине — уже после создания временной базы.
+func ensureRestoreTool(ctx context.Context, restore, path string) error {
+	tool, err := toolMajor(ctx, restore)
+	if err != nil {
+		return err
+	}
+	server, ok, err := archiveMajor(ctx, restore, path)
+	if err != nil {
+		return err
+	}
+	if !ok {
+		// Заголовка нет (очень старый формат) — не выдумываем отказ: пусть решает
+		// сама утилита.
+		return nil
+	}
+	if server > tool {
+		return fmt.Errorf(
+			"pg_restore %d младше сервера, из которого снята копия (%d): поставьте утилиты PostgreSQL %d или новее",
+			tool, server, server)
+	}
+	return nil
+}
+
 // serverMajor — старший номер версии сервера из server_version_num:
 // 180006 → 18, 90624 → 9 (до 10-й версии старшим считалось «9.6», но pg_dump
 // сравнивает по первой цифре, и этого достаточно).

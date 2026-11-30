@@ -74,7 +74,7 @@ func (s *Server) handleSources(w http.ResponseWriter, r *http.Request) {
 	                 rd.status, COALESCE(rd.method, ''), COALESCE(rd.reasons_json, '[]'), rd.checked_at,
 	                 COALESCE(s.connection_db, ''),
 	                 COALESCE(s.config_name, ''), COALESCE(s.config_version, ''),
-	                 COALESCE(s.config_checked_at, '')
+	                 COALESCE(s.config_checked_at, ''), COALESCE(s.config_incomplete, 0)
 	            FROM R_Sources s
 	            LEFT JOIN S_SourceReadiness rd ON rd.source_ref = s.native_id`
 	var args []any
@@ -149,12 +149,13 @@ func (s *Server) handleSources(w http.ResponseWriter, r *http.Request) {
 			// Конфигурация файловой базы (v1.37): читается помощником при скане.
 			cfgName, cfgVersion string
 			cfgChecked          string
+			cfgIncomplete       int
 		)
 		if err := rows.Scan(&item.NativeID, &item.Name, &item.Type, &item.Engine,
 			&item.Role, &item.Status, &item.Coordinate, &item.DataCategory,
 			&item.PolicyID, &item.PolicyVersion, &settings, &item.HasCredentials,
 			&rdStatus, &rdMethod, &rdWhy, &rdAt, &connDB,
-			&cfgName, &cfgVersion, &cfgChecked); err != nil {
+			&cfgName, &cfgVersion, &cfgChecked, &cfgIncomplete); err != nil {
 			writeError(w, http.StatusInternalServerError, err.Error())
 			return
 		}
@@ -168,7 +169,7 @@ func (s *Server) handleSources(w http.ResponseWriter, r *http.Request) {
 		// «проверяли, в базе нет» тоже имеет смысл — тогда остаётся время.
 		if cfgName != "" || cfgChecked != "" {
 			item.Configuration = &configurationView{
-				Name: cfgName, Version: cfgVersion, CheckedAt: cfgChecked,
+				Name: cfgName, Version: cfgVersion, CheckedAt: cfgChecked, Incomplete: cfgIncomplete != 0,
 			}
 		}
 		if at, ok := act.LastSuccessAt[item.NativeID]; ok {
@@ -662,6 +663,10 @@ type configurationView struct {
 	Name      string `json:"name,omitempty"`
 	Version   string `json:"version,omitempty"`
 	CheckedAt string `json:"checked_at,omitempty"`
+	// Incomplete — в базе незавершённое обновление конфигурации: копию снять
+	// можно, но оператор должен знать, что восстанавливает промежуточное
+	// состояние.
+	Incomplete bool `json:"update_incomplete,omitempty"`
 }
 
 // Label — «Имя версия» для подписи в интерфейсе.

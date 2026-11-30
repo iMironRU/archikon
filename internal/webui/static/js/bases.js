@@ -187,10 +187,15 @@ function basesTable(rows, ctx) {
       const cfg = s.configuration?.name
         ? s.configuration.name + (s.configuration.version ? " " + s.configuration.version : "")
         : "";
+      // Незавершённое обновление конфигурации (#34): копия снимется, но
+      // восстановится промежуточное состояние — оператор должен знать это до,
+      // а не после восстановления.
+      const cfgNote = s.configuration?.update_incomplete ? " (обновление не завершено)" : "";
       return rowLink(el("tr", { className: st.tone === "danger" ? "row-danger" : "" },
         el("td", { className: "cell-wrap" }, el("a", { className: "cell-name", href: routeHash("base", s.native_id) }, s.name),
           s.data_category === "PDN" ? el("span", { className: "tag-pdn" }, "ПДн") : "",
-          cfg ? el("span", { className: "muted", title: "Конфигурация в базе" }, " · ", cfg) : ""),
+          cfg ? el("span", { className: "muted", title: "Конфигурация в базе" }, " · ", cfg) : "",
+          cfgNote ? el("span", { className: "tag-pdn", title: "В базе незавершённое обновление конфигурации" }, cfgNote) : ""),
         el("td", {}, st.running
           ? statusText(`Идёт копия${pr?.percent != null ? ` · ${pr.percent}%` : ""}`, "warn")
           : statusText(st.word, st.tone)),

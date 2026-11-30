@@ -306,6 +306,11 @@ func (s *Strategy) Restore(
 	if err != nil {
 		return sdk.RestoreEvidence{}, err
 	}
+	// Версию утилиты сверяем до первой записи в СУБД: иначе отказ придёт, когда
+	// временная база уже создана и восстановление наполовину прошло.
+	if err := ensureRestoreTool(ctx, t.restore, artifact.LocalPath); err != nil {
+		return sdk.RestoreEvidence{}, err
+	}
 
 	admin, err := connect(ctx, params, cfg.maintenanceDB())
 	if err != nil {
