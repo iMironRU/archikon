@@ -962,7 +962,11 @@ error(13) при верных кредах — smbclient работает).
 - **данные узла MMC забирает через `GetDataHere`**, а `GetData` не вызывает:
   без `GetDataHere` консоль пишет «не удаётся инициализировать оснастку»;
 - типы узлов обязаны быть в `HKLM\SOFTWARE\Microsoft\MMC\NodeTypes`;
-- `MMCN_SHOW` и `MMCN_SELECT` приходят оба — колонки надо пересоздавать самим.
+- `MMCN_SHOW` и `MMCN_SELECT` приходят оба — колонки надо пересоздавать самим;
+- `MMCN_ADD_IMAGES` приходит **компоненту**, список картинок — в **arg**;
+- `small`/`large` — макросы rpcndr.h, переменные так называть нельзя;
+- `MMCFreeNotifyHandle` живёт в `mmc.lib`;
+- `commdlg.h` не тянется через `WIN32_LEAN_AND_MEAN` — включать явно.
 
 Оснастка ищет консоль так: рядом с DLL → `HKLM\SOFTWARE\Archikon\InstallDir`
 → `%ProgramFiles%\Archikon` → `PATH`. Установщик пишет `InstallDir` при установке
