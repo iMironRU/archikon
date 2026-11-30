@@ -85,7 +85,9 @@ if ($ConsoleDir) {
   if (-not (Test-Path $snapin)) { throw "в $ConsoleDir нет ArchikonSnapin.dll — оснастка не попадёт в поставку" }
   New-Item -ItemType Directory -Force -Path (Join-Path $stage "console") | Out-Null
   Copy-Item $snapin (Join-Path $stage "console\ArchikonSnapin.dll") -Force
+  # Трей лежит либо рядом с DLL, либо уровнем выше (так его кладёт артефакт CI).
   $tray = Join-Path $ConsoleDir "archikon-tray.exe"
+  if (-not (Test-Path $tray)) { $tray = Join-Path (Split-Path $ConsoleDir -Parent) "archikon-tray.exe" }
   if (Test-Path $tray) {
     Copy-Item $tray (Join-Path $stage "archikon-tray.exe") -Force
     Write-Host "+ трей в поставке ($((Get-Item $tray).Length) байт)"
