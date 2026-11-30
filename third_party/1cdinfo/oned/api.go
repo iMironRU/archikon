@@ -45,11 +45,15 @@ func Read(path string) (Info, error) {
 		info.Err = err.Error()
 		return info, nil
 	}
-	info.TableCount = len(tables)
-	// «Обновление не завершено» — это не про конфигурацию, а про её запись:
-	// проверяем отдельно от чтения CONFIG, чтобы признак был и тогда, когда имя
-	// конфигурации прочитать не удалось.
-	info.UpdateIncomplete = r.configSavePending(tables)
+	// Считаем уникальные имена, как info1cd: в списке описаний одна и та же
+	// таблица встречается дважды (разные версии описания), и «1314» вместо
+	// «1312» — это не число таблиц, а число записей списка.
+	info.TableCount = uniqueTableCount(tables)
+	// «Обновление не завершено» сообщаем только для базы, конфигурацию которой
+	// удалось прочитать: на базе, где разбор не сложился, запись про CONFIGSAVE
+	// тоже может быть прочитана неверно, а пугать оператора догадкой нельзя.
+	// Эталон (info1cd) на таких базах печатает Error parsing и про признак молчит.
+	pendingUpdate := r.configSavePending(tables)
 
 	for _, text := range tables {
 		if tableName(text) != "CONFIG" {
@@ -66,7 +70,10 @@ func Read(path string) (Info, error) {
 			continue
 		}
 		info.ConfigName, info.ConfigVersion = name, version
-		info.Modified, info.UpdateIncomplete = modified, incomplete
+		info.Modified = modified
+		// Признак из CONFIGSAVE — поверх того, что сказала запись CONFIG: имя
+		// прочитано, значит и о записи конфигурации можно судить.
+		info.UpdateIncomplete = pendingUpdate || incomplete
 		info.Err = ""
 		return info, nil
 	}
@@ -74,4 +81,17 @@ func Read(path string) (Info, error) {
 		info.Err = fmt.Sprintf("%v: таблица CONFIG не найдена среди %d таблиц", ErrStructure, len(tables))
 	}
 	return info, nil
+}
+
+// uniqueTableCount — сколько в базе разных таблиц.
+//
+// В списке описаний одна и та же таблица встречается дважды (разные версии
+// описания), поэтому длина списка — не число таблиц. info1cd считает уникальные
+// имена, и мы считаем так же, иначе наши «1314» расходятся с эталонными «1312».
+func uniqueTableCount(tables []string) int {
+	seen := make(map[string]struct{}, len(tables))
+	for _, text := range tables {
+		seen[tableName(text)] = struct{}{}
+	}
+	return len(seen)
 }
