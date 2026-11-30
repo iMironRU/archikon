@@ -93,6 +93,14 @@ Remove-Item $zip -ErrorAction SilentlyContinue
 Compress-Archive -Path (Join-Path $stage "*") -DestinationPath $zip
 $hash = (Get-FileHash $zip -Algorithm SHA256).Hash.ToLower()
 Set-Content -Path (Join-Path $dist "SHA256SUMS") -Value "$hash  archikon-windows-amd64.zip" -Encoding ASCII
+# Скриншоты для страницы продукта лежат в deploy\site\screens и публикуются рядом с архивом.
+$screensSrc = Join-Path $root "deploy\site\screens"
+if (Test-Path $screensSrc) {
+  $screensDst = Join-Path $dist "screens"
+  New-Item -ItemType Directory -Force -Path $screensDst | Out-Null
+  Copy-Item (Join-Path $screensSrc "*") $screensDst -Force
+  Write-Host "+ скриншоты: $screensDst"
+}
 Write-Host "+ $zip"
 Write-Host "+ SHA256 $hash"
 
@@ -155,7 +163,11 @@ $html = @"
 <!DOCTYPE html>
 <html lang="ru"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Архикон $Version — загрузка</title>
+<title>Архикон — резервное копирование баз 1С для Windows</title>
+<meta name="description" content="Архикон сам находит базы 1С, снимает копии, проверяет их восстановлением и хранит неизменяемые копии. Устанавливается на Windows заказчика, без облака и внешних сервисов.">
+<meta property="og:title" content="Архикон — резервное копирование баз 1С">
+<meta property="og:description" content="Копии 1С с проверкой восстановлением, неизменяемые копии (WORM), топология заказчика. Панель, консоль и оснастка MMC.">
+<meta property="og:image" content="screens/console.png">
 <style>
 :root{--fg:#12161c;--muted:#5b6675;--line:#e3e7ee;--bg:#fff;--card:#f7f9fc;--accent:#0b6b3a}
 *{box-sizing:border-box}
@@ -170,6 +182,7 @@ p{margin:.4rem 0}
 .btn{display:block;flex:1 1 16rem;padding:.9rem 1.1rem;border:1px solid var(--line);border-radius:.7rem;text-decoration:none;color:inherit;background:var(--card)}
 .btn.primary{background:var(--accent);color:#fff;border-color:var(--accent)}
 .btn small{display:block;font-size:.8rem;opacity:.8;margin-top:.15rem}
+.btn.primary::before{content:"↓ "}
 table{width:100%;border-collapse:collapse;font-size:.9rem}
 th,td{text-align:left;padding:.5rem .4rem;border-bottom:1px solid var(--line);vertical-align:top}
 th{color:var(--muted);font-weight:600}
@@ -179,6 +192,10 @@ ol{padding-left:1.3rem}
 li{margin:.35rem 0}
 .note{background:var(--card);border:1px solid var(--line);border-left:3px solid var(--accent);border-radius:.5rem;padding:.8rem 1rem;margin:1rem 0}
 footer{margin-top:3rem;color:var(--muted);font-size:.85rem}
+figure.shot{margin:1rem 0 0}
+figure.shot img{width:100%;height:auto;border:1px solid var(--line);border-radius:.6rem;display:block}
+figcaption{color:var(--muted);font-size:.85rem;margin-top:.5rem}
+pre.code{background:var(--card);border:1px solid var(--line);border-radius:.6rem;padding:.9rem 1rem;overflow:auto;font-size:.82rem;line-height:1.5}
 a{color:var(--accent)}
 @media (prefers-color-scheme:dark){
   :root{--fg:#e9edf3;--muted:#98a3b3;--line:#2a3240;--bg:#12161c;--card:#1a2130;--accent:#3fb27f}
@@ -191,7 +208,41 @@ a{color:var(--accent)}
 Ставится у заказчика без внешних сервисов — нужны только Windows и права администратора.</p>
 
 <div class="dl">$mainButton$zipButton</div>
-<p style="font-size:.85rem;color:var(--muted)">Контрольные суммы ниже: сверьте их после скачивания (<code>certutil -hashfile &lt;файл&gt; SHA256</code>).</p>
+<p style="font-size:.85rem;color:var(--muted)">Контрольные суммы ниже: сверьте их после скачивания (<code>certutil -hashfile archikon-windows-amd64.zip SHA256</code>).</p>
+
+<h2>Что делает</h2>
+<ul>
+<li><b>Находит базы сам.</b> Локальные каталоги, шары кластера 1С, RAS — база появляется в списке
+без ручного заведения. Координата базы — её идентичность, вручную не меняется.</li>
+<li><b>Снимает согласованные копии.</b> Файловые базы — через VSS, базы SQL — штатным средством СУБД.
+Расписание, окна, цепочки GFS: сколько держать дней, недель, месяцев.</li>
+<li><b>Проверяет восстановлением.</b> Копия не считается сделанной, пока из неё не развернули базу
+и не убедились, что она открывается.</li>
+<li><b>Неизменяемые копии.</b> S3 с Object Lock (WORM): даже администратор Архикона не удалит копию
+до истечения срока — защита от шифровальщиков.</li>
+<li><b>Замечает тишину.</b> Нет копии дольше срока, копия не снялась, проверка ухудшилась — событие
+и уведомление, а не надежда, что кто-то посмотрит.</li>
+<li><b>Работает в топологии заказчика.</b> Машина Архикона, сервер приложений и СУБД могут быть
+разными хостами. Облако, Vault и наш мониторинг не нужны.</li>
+<li><b>Три лица — одна правда.</b> Панель в браузере, консоль <code>archikon</code> и оснастка MMC
+читают один API: что видно в одном месте, то и в другом.</li>
+</ul>
+
+<h2>Как это выглядит</h2>
+<figure class="shot"><img src="screens/console.png" alt="Оснастка MMC «Архикон»: дерево разделов и список баз">
+<figcaption>Оснастка MMC: сводка, базы, точки, алерты и задачи — те же данные, что в панели и консоли.</figcaption></figure>
+
+<pre class="code">C:\&gt; archikon status
+Архикон 0.1.42, режим: работает
+API: http://127.0.0.1:8787
+Панель: 127.0.0.1:8787 (только с этой машины)
+Баз под защитой: 27 из 27 найденных
+Алертов, требующих внимания: 0
+
+C:\&gt; archikon alerts -n 3
+Важность  База            Что случилось            Когда
+────────  ──────────────  ───────────────────────  ─────────
+важно     buh_stimul      давно нет копии (206 ч)  8 дн назад</pre>
 
 <h2>Что в этом выпуске</h2>
 $notesHtml
@@ -200,6 +251,14 @@ $notesHtml
 <table><thead><tr><th>Файл</th><th>Размер</th><th>SHA256</th></tr></thead><tbody>
 $assetsRows
 </tbody></table>
+
+<h2>Документация</h2>
+<ul>
+<li><a href="https://github.com/iMironRU/archikon#readme">README</a> — что это и как устроено.</li>
+<li><a href="https://github.com/iMironRU/archikon/blob/master/docs/install.md">Установка</a> — сценарии, учётная запись службы, тихая установка.</li>
+<li><a href="https://github.com/iMironRU/archikon/blob/master/docs/cli.md">Консоль archikon</a> — команды, вывод, токен оператора.</li>
+<li><a href="https://github.com/iMironRU/archikon/releases">Все выпуски</a> и <a href="https://github.com/iMironRU/archikon/issues">замечания</a>.</li>
+</ul>
 
 <h2>Что нужно на машине</h2>
 <ul>
@@ -223,7 +282,7 @@ $assetsRows
 В закрытом контуре интернета нет: положите архив рядом и запустите
 <code>update.cmd -ZipPath D:\archikon-windows-amd64.zip</code>.</div>
 
-<footer>Манифест канала: <a href="latest.json">latest.json</a> · суммы: <a href="SHA256SUMS">SHA256SUMS</a></footer>
+<footer>Манифест канала: <a href="latest.json">latest.json</a> · суммы: <a href="SHA256SUMS">SHA256SUMS</a> · <a href="https://github.com/iMironRU/archikon">исходный код</a> · imiron.ru</footer>
 </main></body></html>
 "@
 $pagePath = Join-Path $dist "index.html"
