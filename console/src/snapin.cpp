@@ -1225,10 +1225,12 @@ public:
     }
     STDMETHODIMP GetStaticFolderImage(HBITMAP* sm, HBITMAP* smOpen, HBITMAP* lg, COLORREF* mask) override {
         if (!sm || !smOpen || !lg || !mask) return E_POINTER;
-        static HBITMAP small = singleImage(kImgRoot, 16);
-        static HBITMAP large = singleImage(kImgRoot, 32);
-        *sm = *smOpen = small;
-        *lg = large;
+        // Внимание: small/large — макросы rpcndr.h (char/long): такие имена
+        // переменных MSVC не примет.
+        static HBITMAP smallBmp = singleImage(kImgRoot, 16);
+        static HBITMAP largeBmp = singleImage(kImgRoot, 32);
+        *sm = *smOpen = smallBmp;
+        *lg = largeBmp;
         *mask = kMask;
         return S_OK;
     }
