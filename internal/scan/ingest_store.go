@@ -170,14 +170,16 @@ func configTables(c Candidate) any {
 	return c.ConfigTables
 }
 
-// configIncomplete — пишем только «да». Признак «обновление не завершено» пока
-// не определяется (см. third_party/1cdinfo/oned/reader.go): записывать «0»
-// значило бы утверждать «проверили, всё завершено», чего мы не знаем.
+// configIncomplete — «обновление не завершено». NULL, когда конфигурацию не
+// читали: тогда 0 означал бы «проверили, всё завершено», а мы не проверяли.
 func configIncomplete(c Candidate) any {
+	if c.Kind != KindFile || c.ConfigFormat == "" {
+		return nil
+	}
 	if c.ConfigIncomplete {
 		return 1
 	}
-	return nil
+	return 0
 }
 
 func configVersion(c Candidate) any {

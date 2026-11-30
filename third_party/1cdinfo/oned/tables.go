@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"compress/flate"
 	"encoding/binary"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -17,7 +18,16 @@ import (
 // streamIndexes — блоки данных объекта в порядке адресации (по 256 байт).
 // Для таблицы это то же самое: записи идут подряд по «плоскому» смещению.
 func (r *reader) streamIndexes(block int) (*object, error) {
-	return r.objectAt(block)
+	obj, err := r.objectAt(block)
+	if err != nil {
+		if errors.Is(err, errEmptyObject) {
+			// Поток ещё не заполнен: записей нет. Это не повод объявлять базу
+			// неразобранной — так 1С выглядит у только что созданной базы.
+			return &object{}, nil
+		}
+		return nil, err
+	}
+	return obj, nil
 }
 
 // tableDescriptions возвращает тексты описаний всех таблиц базы.
@@ -169,6 +179,9 @@ func parseTableSchema(text string) (tableSchema, error) {
 			rvSeen = true
 		}
 		size := fieldSize(fieldType, fieldLength)
+		if size < 0 {
+			return s, fmt.Errorf("%w: неизвестный тип поля %q", ErrStructure, fieldType)
+		}
 		switch fieldName {
 		case "FILENAME":
 			s.filenameField = size
@@ -191,27 +204,40 @@ func parseTableSchema(text string) (tableSchema, error) {
 }
 
 // fieldSize — сколько байт в записи занимает поле данного типа.
+//
+// Размеры взяты ровно такие, как в info1cd (calculateFieldSize): от них зависит
+// длина записи и, значит, попадание в границы записей при чтении таблиц.
+// Прежняя таблица размеров была приблизительной («N» — 4 или 8 байт, «DT» — 8):
+// на CONFIGSAVE это давало сдвиг на 4 байта и мусор вместо имён файлов.
 func fieldSize(fieldType string, length int) int {
 	switch fieldType {
-	case "N", "NC":
-		if length >= 5 {
-			return 8
-		}
-		return 4
-	case "I", "B", "BOOL", "RV":
+	case "B":
+		return length
+	case "L":
+		return 1
+	case "N":
+		return (length + 2) >> 1
+	case "NC":
+		return length << 1
+	case "NVC":
+		return (length << 1) + 2
+	case "RV":
+		return 16
+	case "NT":
 		return 8
+	case "I":
+		return 8
+	case "DT":
+		return 7
 	case "T":
 		return 8
-	case "NT", "NVC", "V", "VB":
-		return length * 2
 	case "S", "VS":
 		return length + 1
-	case "DT":
-		return 8
-	case "L":
-		return 8
 	}
-	return length
+	// Неизвестный тип: длину записи посчитать нельзя, и «на глаз» она даст
+	// сдвиг. Возвращаем -1 — описание таблицы будет считаться неразобранным,
+	// а не прочитанным неправильно.
+	return -1
 }
 
 // record — запись таблицы: имя и ссылка на блоб.
@@ -231,6 +257,9 @@ func (r *reader) tableData(s tableSchema) ([]byte, error) {
 	for i := range obj.indexes {
 		b, err := r.readDataBlock(obj, i)
 		if err != nil {
+			if errors.Is(err, errEmptyObject) {
+				continue
+			}
 			return nil, err
 		}
 		buf.Write(b)
@@ -466,6 +495,59 @@ var (
 	// Требуем минимум «мажор.минор», иначе под шаблон попал бы год или счётчик.
 	reConfigVersion = regexp.MustCompile(`"(\d+\.\d+(?:\.\d+){0,2})","`)
 )
+
+// configSavePending — «обновление конфигурации не завершено».
+//
+// 1С пишет в таблицу CONFIGSAVE промежуточный файл конфигурации и убирает его,
+// когда обновление завершилось. Осталась запись с именем — значит база стоит
+// посреди обновления: копию снять можно, но восстановление вернёт базу в это же
+// промежуточное состояние. Так это определяет info1cd
+// (testUpdateNotCompleted_8_3_8) — наш порт этот шаг пропускал.
+func (r *reader) configSavePending(tables []string) bool {
+	for _, text := range tables {
+		if tableName(text) != "CONFIGSAVE" {
+			continue
+		}
+		schema, err := parseTableSchema(text)
+		if err != nil || schema.recordLength <= 0 {
+			return false
+		}
+		data, err := r.tableData(schema)
+		if err != nil || len(data) == 0 {
+			return false
+		}
+		return configSaveHasPending(data, schema.recordLength, schema.binaryDataStart)
+	}
+	return false
+}
+
+// configSaveHasPending — есть ли в потоке CONFIGSAVE непустая запись.
+//
+// Пустая запись — это флаг 1 (место в потоке есть, данных нет) или запись без
+// имени: так выглядит нормальная база, где всё обновление завершилось.
+// Незавершённое обновление — запись с именем файла и непустыми данными.
+func configSaveHasPending(data []byte, recordLength, binaryDataOffset int) bool {
+	if recordLength <= 0 {
+		return false
+	}
+	for off := 0; off+recordLength <= len(data); off += recordLength {
+		if data[off] == 1 {
+			continue
+		}
+		name, ok := recordName(data, off)
+		if !ok || strings.TrimSpace(name) == "" || name[0] == 0 {
+			continue
+		}
+		if binaryDataOffset > 0 && off+binaryDataOffset+8 <= len(data) {
+			length := binary.LittleEndian.Uint32(data[off+binaryDataOffset+4 : off+binaryDataOffset+8])
+			if length == 0 {
+				continue
+			}
+		}
+		return true
+	}
+	return false
+}
 
 // parseConfigInfo вытаскивает имя и версию конфигурации из распакованного описания.
 func parseConfigInfo(info string) (name, version string, incomplete bool) {

@@ -46,6 +46,10 @@ func Read(path string) (Info, error) {
 		return info, nil
 	}
 	info.TableCount = len(tables)
+	// «Обновление не завершено» — это не про конфигурацию, а про её запись:
+	// проверяем отдельно от чтения CONFIG, чтобы признак был и тогда, когда имя
+	// конфигурации прочитать не удалось.
+	info.UpdateIncomplete = r.configSavePending(tables)
 
 	for _, text := range tables {
 		if tableName(text) != "CONFIG" {

@@ -33,18 +33,17 @@ var (
 
 // Info — то, что нужно знать о базе.
 type Info struct {
-	FormatVersion    string `json:"format_version"`
-	BlockSize        int    `json:"block_size"`
-	Locale           string `json:"locale,omitempty"`
-	TableCount       int    `json:"table_count,omitempty"`
-	ConfigName       string `json:"config_name,omitempty"`
-	ConfigVersion    string `json:"config_version,omitempty"`
-	Modified         bool   `json:"modified"`
-	// UpdateIncomplete — «обновление конфигурации не завершено».
-	// В разобранном формате 8.3.8 этот признак пока не найден ни у info1cd, ни у
-	// tool1cd: поле остаётся false, а из JSON оно исчезает (omitempty). Молчать
-	// честнее, чем всегда отвечать «нет» — значение появится, когда будет
-	// образец базы с прерванным обновлением (issue #34).
+	FormatVersion string `json:"format_version"`
+	BlockSize     int    `json:"block_size"`
+	Locale        string `json:"locale,omitempty"`
+	TableCount    int    `json:"table_count,omitempty"`
+	ConfigName    string `json:"config_name,omitempty"`
+	ConfigVersion string `json:"config_version,omitempty"`
+	Modified      bool   `json:"modified"`
+	// UpdateIncomplete — «обновление конфигурации не завершено»: в таблице
+	// CONFIGSAVE осталась запись (1С не убрала промежуточный файл). Значение
+	// берётся из формата так же, как это делает info1cd
+	// (testUpdateNotCompleted_8_3_8); из JSON пропадает, когда false.
 	UpdateIncomplete bool `json:"update_incomplete,omitempty"`
 	// Err — мягкая причина: база прочиталась, но конфигурацию достать не вышло
 	// (например, база ещё ни разу не открывалась платформой).
@@ -190,6 +189,11 @@ type object struct {
 //
 // Тип 0xFD1C — блоки перечислены прямо в заголовке; 0x01FD1C — там лежат блоки
 // размещения, в которых уже лежит список блоков данных (двухуровневая схема).
+// errEmptyObject — объект в потоке пуст (неиспользованный блок). Его пропускают,
+// а не считают повреждением: иначе база, где 1С ещё не заполнила часть блоков,
+// объявляется неразобранной.
+var errEmptyObject = errors.New("объект пуст")
+
 func (r *reader) objectAt(idx int) (*object, error) {
 	head, err := r.block(idx)
 	if err != nil {
@@ -228,7 +232,9 @@ func (r *reader) objectAt(idx int) (*object, error) {
 		return nil, fmt.Errorf("%w: тип объекта %#x в блоке %d", ErrStructure, kind, idx)
 	}
 	if len(obj.indexes) == 0 {
-		return nil, fmt.Errorf("%w: объект в блоке %d пуст", ErrStructure, idx)
+		// Пустой объект — не порча файла, а «здесь ещё нет данных»: 1С так
+		// оставляет неиспользованные блоки. info1cd такие записи пропускает.
+		return nil, fmt.Errorf("%w: %w: объект в блоке %d пуст", ErrStructure, errEmptyObject, idx)
 	}
 	return obj, nil
 }
