@@ -72,6 +72,7 @@ enum Command : long {
     kCmdOpenPanel,
     kCmdAckAll,
     kCmdBackupNow,
+    kCmdExportCsv,
 };
 
 HINSTANCE g_module = nullptr;
@@ -522,6 +523,70 @@ void showError(IConsole* console, const std::wstring& error) {
     console->MessageBoxW(error.c_str(), L"Архикон", MB_OK | MB_ICONERROR, &answer);
 }
 
+// writeCsv — выгрузка списка в файл. Разделитель «;» и BOM: так Excel открывает
+// файл двойным щелчком и не превращает кириллицу в ромбики.
+bool writeCsv(const std::wstring& path, const Table& table, const std::wstring& title) {
+    FILE* file = nullptr;
+    if (_wfopen_s(&file, path.c_str(), L"wb") != 0 || !file) return false;
+
+    const unsigned char bom[3] = {0xEF, 0xBB, 0xBF};
+    fwrite(bom, 1, sizeof(bom), file);
+
+    const auto write_w = [file](const std::wstring& text) {
+        const int len = WideCharToMultiByte(CP_UTF8, 0, text.data(), static_cast<int>(text.size()), nullptr, 0, nullptr,
+                                            nullptr);
+        if (len <= 0) return;
+        std::string utf8(static_cast<size_t>(len), '\0');
+        WideCharToMultiByte(CP_UTF8, 0, text.data(), static_cast<int>(text.size()), &utf8[0], len, nullptr, nullptr);
+        fwrite(utf8.data(), 1, utf8.size(), file);
+    };
+
+    // quote — поле в кавычках, если в нём есть разделитель, кавычка или перевод строки.
+    const auto quote = [](const std::wstring& field) {
+        if (field.find_first_of(L";\"\r\n") == std::wstring::npos) return field;
+        std::wstring out = L"\"";
+        for (wchar_t c : field) {
+            if (c == L'"') out += L"\"\"";
+            else out += c;
+        }
+        out += L"\"";
+        return out;
+    };
+
+    for (size_t i = 0; i < table.columns.size(); ++i) {
+        if (i) write_w(L";");
+        write_w(quote(table.columns[i]));
+    }
+    write_w(L"\r\n");
+    for (const auto& row : table.cells) {
+        for (size_t i = 0; i < row.size(); ++i) {
+            if (i) write_w(L";");
+            write_w(quote(row[i]));
+        }
+        write_w(L"\r\n");
+    }
+    fclose(file);
+    logLine((L"список выгружен в CSV: " + title).c_str());
+    return true;
+}
+
+// askSavePath — куда сохранять: обычный диалог Windows с именем по умолчанию.
+bool askSavePath(HWND owner, const std::wstring& suggested, std::wstring* path) {
+    wchar_t file[MAX_PATH] = {};
+    wcsncpy_s(file, suggested.c_str(), _TRUNCATE);
+    OPENFILENAMEW ofn{};
+    ofn.lStructSize = sizeof(ofn);
+    ofn.hwndOwner = owner;
+    ofn.lpstrFilter = L"CSV (разделитель «;»)\0*.csv\0Все файлы\0*.*\0\0";
+    ofn.lpstrFile = file;
+    ofn.nMaxFile = MAX_PATH;
+    ofn.lpstrDefExt = L"csv";
+    ofn.Flags = OFN_OVERWRITEPROMPT | OFN_PATHMUSTEXIST;
+    if (!GetSaveFileNameW(&ofn)) return false;
+    *path = file;
+    return true;
+}
+
 Table tableFor(MMC_COOKIE cookie) {
     switch (cookie) {
     case kCookieBases: return basesTable();
@@ -665,13 +730,13 @@ public:
                      L"Панель управления Архикона в браузере по умолчанию", true);
             return S_OK;
         }
+        menuItem(menu, kCmdRefresh, L"Обновить", L"Перечитать данные из службы Архикона", true);
+        menuItem(menu, kCmdExportCsv, L"Экспортировать в CSV…",
+                 L"Сохранить этот список в файл (Excel открывает без настроек)", true);
         if (d.cookie == kCookieAlerts) {
-            menuItem(menu, kCmdRefresh, L"Обновить", L"Перечитать алерты", true);
             menuItem(menu, kCmdAckAll, L"Подтвердить все алерты…",
                      L"Отметить все алерты как увиденные: из списка они не исчезнут", true);
-            return S_OK;
         }
-        menuItem(menu, kCmdRefresh, L"Обновить", L"Перечитать данные из службы Архикона", true);
         return S_OK;
     }
 
@@ -685,6 +750,24 @@ public:
         case kCmdOpenPanel:
             ShellExecuteW(nullptr, L"open", panelUrl().c_str(), nullptr, nullptr, SW_SHOWNORMAL);
             return S_OK;
+        case kCmdExportCsv: {
+            const Table table = tableFor(d.cookie);
+            if (table.cells.empty()) {
+                showError(console_, table.problem.empty() ? L"Список пуст — нечего выгружать"
+                                                          : L"Список не получен: " + table.problem);
+                return S_FALSE;
+            }
+            HWND owner = nullptr;
+            if (console_) console_->GetMainWindow(&owner);
+            std::wstring path;
+            const std::wstring suggested = std::wstring(L"Архикон-") + nodeName(d.cookie) + L".csv";
+            if (!askSavePath(owner, suggested, &path)) return S_FALSE;
+            if (!writeCsv(path, table, nodeName(d.cookie))) {
+                showError(console_, L"Не удалось записать файл: " + path);
+                return S_FALSE;
+            }
+            return S_OK;
+        }
         case kCmdAckAll: {
             if (!askYesNo(console_, L"Подтвердить все алерты?\n\nОни останутся в списке, но будут отмечены как увиденные.",
                           L"Архикон")) {
