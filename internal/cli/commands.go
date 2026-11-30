@@ -434,8 +434,14 @@ func cmdAlerts(client *Client, out, errOut io.Writer, asJSON bool, limit int, ac
 		if i >= limit {
 			break
 		}
+		// В таблицу — тот же текст, что уходит в каналы (его отдаёт API).
+		// reasonWords — запасной путь для старых демонов.
+		text := a.Title
+		if text == "" {
+			text = reasonWords(a)
+		}
 		rows = append(rows, []string{
-			severityWord(a.Severity), a.SourceName, truncate(reasonWords(a), 60),
+			severityWord(a.Severity), a.SourceName, truncate(text, 60),
 			humanAge(parseTime(a.CreatedAt), now),
 		})
 		shown = append(shown, a.ID)
