@@ -23,9 +23,12 @@
 #include <shlwapi.h>
 #include <shellapi.h>  // ShellExecuteW
 #include <shlobj.h>    // SHGetStockIconInfo
+#include <commdlg.h>  // GetSaveFileNameW (WIN32_LEAN_AND_MEAN его не тянет)
 
 #include <cstdio>
 #include <cstring>
+#include <mutex>
+#include <vector>
 #include <string>
 #include <vector>
 
@@ -35,7 +38,16 @@
 #pragma comment(lib, "uuid.lib")
 #pragma comment(lib, "shlwapi.lib")
 #pragma comment(lib, "comctl32.lib")
+// __uuidof для интерфейсов MMC понимает MSVC; в mingw (сборка для локальной
+// проверки) их IID объявлены как обычные символы — отсюда макрос.
+#ifdef __MINGW32__
+#define ARK_UUIDOF(T) IID_##T
+#else
+#define ARK_UUIDOF(T) __uuidof(T)
+#endif
+
 #pragma comment(lib, "shell32.lib")
+#pragma comment(lib, "comdlg32.lib")
 
 namespace {
 
@@ -120,6 +132,10 @@ const GUID& nodeType(MMC_COOKIE cookie) {
     default: return kNodeRoot;
     }
 }
+
+// mmcCallback — «имя спроси у оснастки»: MMC зовёт GetDisplayInfo. Меняется тип
+// макроса между SDK (LPOLESTR в MSVC, OLECHAR* в mingw) — приводим явно.
+LPOLESTR mmcCallback() { return reinterpret_cast<LPOLESTR>(MMC_CALLBACK); }
 
 const wchar_t* nodeName(MMC_COOKIE cookie) {
     switch (cookie) {
@@ -391,7 +407,91 @@ HRESULT newDataObject(MMC_COOKIE cookie, DATA_OBJECT_TYPES type, IDataObject** p
     return *pp ? S_OK : E_OUTOFMEMORY;
 }
 
+
+// ── Страница свойств ──────────────────────────────────────────────────────
+//
+// Шаблон диалога строим в памяти: .rc с диалогами не нужен, а страница одна —
+// «Сведения» с тем же содержимым, что и список раздела.
+
+struct PageContext {
+    std::wstring head;
+    std::wstring text;
+};
+
+std::vector<WORD> dialogTemplate(const wchar_t* title, short cx, short cy) {
+    std::vector<WORD> t;
+    const auto dword = [&t](DWORD v) {
+        t.push_back(LOWORD(v));
+        t.push_back(HIWORD(v));
+    };
+    const auto text = [&t](const wchar_t* s) {
+        for (; *s; ++s) t.push_back(*s);
+        t.push_back(0);
+    };
+    dword(WS_CHILD | WS_DISABLED | WS_CAPTION | DS_SETFONT);
+    dword(0);        // exStyle
+    t.push_back(0);  // элементов нет: всё создаём на WM_INITDIALOG
+    t.push_back(0);  // x
+    t.push_back(0);  // y
+    t.push_back(cx);
+    t.push_back(cy);
+    t.push_back(0);  // меню
+    t.push_back(0);  // класс
+    text(title);
+    t.push_back(8);  // кегль
+    text(L"MS Shell Dlg 2");
+    return t;
+}
+
+HWND control(HWND dlg, const wchar_t* cls, const wchar_t* text, DWORD style, int x, int y, int w, int h, int id) {
+    RECT r{x, y, x + w, y + h};
+    MapDialogRect(dlg, &r);
+    const DWORD ex = wcscmp(cls, L"EDIT") == 0 ? WS_EX_CLIENTEDGE : 0;
+    HWND c = CreateWindowExW(ex, cls, text, WS_CHILD | WS_VISIBLE | style, r.left, r.top, r.right - r.left,
+                             r.bottom - r.top, dlg, reinterpret_cast<HMENU>(static_cast<INT_PTR>(id)), g_module,
+                             nullptr);
+    SendMessageW(c, WM_SETFONT, SendMessageW(dlg, WM_GETFONT, 0, 0), FALSE);
+    return c;
+}
+
+INT_PTR CALLBACK textPageProc(HWND dlg, UINT msg, WPARAM, LPARAM lp) {
+    if (msg != WM_INITDIALOG) return FALSE;
+    auto* page = reinterpret_cast<PageContext*>(reinterpret_cast<LPPROPSHEETPAGEW>(lp)->lParam);
+    if (!page) return TRUE;
+    control(dlg, L"STATIC", page->head.c_str(), SS_LEFT | SS_NOPREFIX, 7, 7, 238, 18, 100);
+    control(dlg, L"EDIT", page->text.c_str(),
+            ES_MULTILINE | ES_READONLY | ES_AUTOVSCROLL | WS_VSCROLL | WS_BORDER, 7, 27, 238, 184, 101);
+    return TRUE;
+}
+
+UINT CALLBACK pageCallback(HWND, UINT msg, LPPROPSHEETPAGEW page) {
+    if (msg == PSPCB_RELEASE && page) delete reinterpret_cast<PageContext*>(page->lParam);
+    return 1;
+}
+
+HPROPSHEETPAGE makeTextPage(const wchar_t* title, const std::wstring& head, const std::wstring& text) {
+    // Шаблон живёт, пока загружена DLL: страница создаётся при первом показе.
+    static std::vector<WORD> tmpl;
+    static std::once_flag once;
+    std::call_once(once, [] { tmpl = dialogTemplate(L"Сведения", 252, 218); });
+
+    auto* context = new (std::nothrow) PageContext{head, text};
+    if (!context) return nullptr;
+    PROPSHEETPAGEW psp{};
+    psp.dwSize = sizeof(psp);
+    psp.dwFlags = PSP_DLGINDIRECT | PSP_USECALLBACK;
+    psp.hInstance = g_module;
+    psp.pResource = reinterpret_cast<LPCDLGTEMPLATEW>(tmpl.data());
+    psp.pfnDlgProc = textPageProc;
+    psp.pfnCallback = pageCallback;
+    psp.lParam = reinterpret_cast<LPARAM>(context);
+    HPROPSHEETPAGE page = CreatePropertySheetPageW(&psp);
+    if (!page) delete context;
+    return page;
+}
+
 // ── Таблица узла ──────────────────────────────────────────────────────────
+
 //
 // Компонент заполняет список по данным из консоли: строки и заголовки.
 
@@ -597,6 +697,23 @@ Table tableFor(MMC_COOKIE cookie) {
     }
 }
 
+// nodeText — содержимое страницы свойств: то же, что в списке, но текстом.
+std::wstring nodeText(MMC_COOKIE cookie) {
+    const Table table = tableFor(cookie);
+    if (table.cells.empty()) {
+        return table.problem.empty() ? L"Данных нет." : L"Данные не получены: " + table.problem;
+    }
+    std::wstring text;
+    for (const auto& row : table.cells) {
+        if (!row.empty()) text += row[0];
+        if (row.size() > 1) text += L": " + row[1];
+        for (size_t i = 2; i < row.size(); ++i) text += L" · " + row[i];
+        text += L"\r\n";
+    }
+    return text;
+}
+
+
 
 // ── Пункты меню ───────────────────────────────────────────────────────────
 
@@ -633,7 +750,7 @@ bool askYesNo(IConsole* console, const wchar_t* text, const wchar_t* caption) {
 
 class Component;
 
-class ComponentData final : public IComponentData, public IExtendContextMenu {
+class ComponentData final : public IComponentData, public IExtendContextMenu, public IExtendPropertySheet2 {
 public:
     ComponentData() {
         ++g_objects;
@@ -642,10 +759,12 @@ public:
 
     STDMETHODIMP QueryInterface(REFIID riid, void** ppv) override {
         if (!ppv) return E_POINTER;
-        if (riid == IID_IUnknown || riid == __uuidof(IComponentData)) {
+        if (riid == IID_IUnknown || riid == ARK_UUIDOF(IComponentData)) {
             *ppv = static_cast<IComponentData*>(this);
-        } else if (riid == __uuidof(IExtendContextMenu)) {
+        } else if (riid == ARK_UUIDOF(IExtendContextMenu)) {
             *ppv = static_cast<IExtendContextMenu*>(this);
+        } else if (riid == ARK_UUIDOF(IExtendPropertySheet2) || riid == ARK_UUIDOF(IExtendPropertySheet)) {
+            *ppv = static_cast<IExtendPropertySheet2*>(this);
         } else {
             *ppv = nullptr;
             return E_NOINTERFACE;
@@ -663,8 +782,8 @@ public:
     STDMETHODIMP Initialize(LPUNKNOWN unk) override {
         if (!unk) return E_POINTER;
         registerFormats();
-        unk->QueryInterface(__uuidof(IConsole2), reinterpret_cast<void**>(&console_));
-        unk->QueryInterface(__uuidof(IConsoleNameSpace), reinterpret_cast<void**>(&ns_));
+        unk->QueryInterface(ARK_UUIDOF(IConsole2), reinterpret_cast<void**>(&console_));
+        unk->QueryInterface(ARK_UUIDOF(IConsoleNameSpace), reinterpret_cast<void**>(&ns_));
         logLine(console_ && ns_ ? L"ComponentData::Initialize — дерево готово"
                                 : L"ComponentData::Initialize — нет IConsole2/IConsoleNameSpace");
         if (!console_ || !ns_) return E_NOINTERFACE;
@@ -737,6 +856,37 @@ public:
             menuItem(menu, kCmdAckAll, L"Подтвердить все алерты…",
                      L"Отметить все алерты как увиденные: из списка они не исчезнут", true);
         }
+        return S_OK;
+    }
+
+    // --- IExtendPropertySheet2 ---
+
+    STDMETHODIMP QueryPagesFor(LPDATAOBJECT obj) override {
+        CookieData d{};
+        return cookieOf(obj, d) && d.type == CCT_SCOPE ? S_OK : S_FALSE;
+    }
+
+    STDMETHODIMP CreatePropertyPages(LPPROPERTYSHEETCALLBACK provider, LONG_PTR handle, LPDATAOBJECT obj) override {
+        CookieData d{};
+        if (!provider || !cookieOf(obj, d) || d.type != CCT_SCOPE) {
+            if (handle) MMCFreeNotifyHandle(handle);
+            return S_FALSE;
+        }
+        const std::wstring head = L"Раздел «" + std::wstring(nodeName(d.cookie)) + L"»";
+        HPROPSHEETPAGE page = makeTextPage(L"Сведения", head, nodeText(d.cookie));
+        if (!page) {
+            if (handle) MMCFreeNotifyHandle(handle);
+            return E_FAIL;
+        }
+        return provider->AddPage(page);
+    }
+
+    STDMETHODIMP GetWatermarks(LPDATAOBJECT, HBITMAP* watermark, HBITMAP* header, HPALETTE* palette,
+                               BOOL* stretch) override {
+        if (watermark) *watermark = nullptr;
+        if (header) *header = nullptr;
+        if (palette) *palette = nullptr;
+        if (stretch) *stretch = FALSE;
         return S_OK;
     }
 
@@ -815,7 +965,7 @@ private:
         for (MMC_COOKIE i = 1; i <= kSectionCount; ++i) {
             SCOPEDATAITEM item{};
             item.mask = SDI_STR | SDI_PARAM | SDI_IMAGE | SDI_OPENIMAGE | SDI_PARENT | SDI_CHILDREN;
-            item.displayname = MMC_CALLBACK;
+            item.displayname = mmcCallback();
             item.nImage = 0;
             item.nOpenImage = 0;
             item.cChildren = 0;
@@ -847,9 +997,9 @@ public:
 
     STDMETHODIMP QueryInterface(REFIID riid, void** ppv) override {
         if (!ppv) return E_POINTER;
-        if (riid == IID_IUnknown || riid == __uuidof(IComponent)) {
+        if (riid == IID_IUnknown || riid == ARK_UUIDOF(IComponent)) {
             *ppv = static_cast<IComponent*>(this);
-        } else if (riid == __uuidof(IExtendContextMenu)) {
+        } else if (riid == ARK_UUIDOF(IExtendContextMenu)) {
             *ppv = static_cast<IExtendContextMenu*>(this);
         } else {
             *ppv = nullptr;
@@ -867,9 +1017,9 @@ public:
 
     STDMETHODIMP Initialize(LPCONSOLE con) override {
         if (!con) return E_POINTER;
-        con->QueryInterface(__uuidof(IConsole2), reinterpret_cast<void**>(&console_));
-        con->QueryInterface(__uuidof(IResultData), reinterpret_cast<void**>(&result_));
-        con->QueryInterface(__uuidof(IHeaderCtrl), reinterpret_cast<void**>(&header_));
+        con->QueryInterface(ARK_UUIDOF(IConsole2), reinterpret_cast<void**>(&console_));
+        con->QueryInterface(ARK_UUIDOF(IResultData), reinterpret_cast<void**>(&result_));
+        con->QueryInterface(ARK_UUIDOF(IHeaderCtrl), reinterpret_cast<void**>(&header_));
         logLine(console_ && result_ && header_ ? L"Component::Initialize — список готов"
                                                : L"Component::Initialize — нет IConsole2/IResultData/IHeaderCtrl");
         if (!console_ || !result_ || !header_) return E_NOINTERFACE;
@@ -1012,7 +1162,7 @@ private:
         for (size_t i = 0; i < table_.cells.size(); ++i) {
             RESULTDATAITEM item{};
             item.mask = RDI_STR | RDI_IMAGE | RDI_PARAM;
-            item.str = MMC_CALLBACK;
+            item.str = mmcCallback();
             item.nImage = 0;
             item.lParam = static_cast<LPARAM>(i);
             result_->InsertItem(&item);
@@ -1033,7 +1183,7 @@ STDMETHODIMP ComponentData::CreateComponent(LPCOMPONENT* out) {
     if (!out) return E_POINTER;
     auto* component = new (std::nothrow) Component();
     if (!component) return E_OUTOFMEMORY;
-    const HRESULT hr = component->QueryInterface(__uuidof(IComponent), reinterpret_cast<void**>(out));
+    const HRESULT hr = component->QueryInterface(ARK_UUIDOF(IComponent), reinterpret_cast<void**>(out));
     component->Release();
     return hr;
 }
@@ -1046,7 +1196,7 @@ public:
 
     STDMETHODIMP QueryInterface(REFIID riid, void** ppv) override {
         if (!ppv) return E_POINTER;
-        if (riid == IID_IUnknown || riid == __uuidof(ISnapinAbout)) {
+        if (riid == IID_IUnknown || riid == ARK_UUIDOF(ISnapinAbout)) {
             *ppv = static_cast<ISnapinAbout*>(this);
             AddRef();
             return S_OK;
