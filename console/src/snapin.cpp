@@ -282,7 +282,14 @@ HBITMAP strip(int size) {
 void setImages(IImageList* list) {
     if (!list) return;
     HBITMAP sm = strip(16), lg = strip(32);
-    list->ImageListSetStrip(reinterpret_cast<LONG_PTR*>(sm), reinterpret_cast<LONG_PTR*>(lg), 0, kMask);
+    const HRESULT hr =
+        list->ImageListSetStrip(reinterpret_cast<LONG_PTR*>(sm), reinterpret_cast<LONG_PTR*>(lg), 0, kMask);
+    {
+        wchar_t line[128];
+        swprintf_s(line, L"значки: ImageListSetStrip -> 0x%08X (мелкая %p, крупная %p)", static_cast<unsigned>(hr),
+                   static_cast<void*>(sm), static_cast<void*>(lg));
+        logLine(line);
+    }
     DeleteObject(sm);
     DeleteObject(lg);
 }
@@ -805,6 +812,7 @@ public:
             return S_OK;
         case MMCN_ADD_IMAGES:
             // MMC отдаёт список картинок: заполняем его — иначе дерево без значков.
+            logLine(L"значки: MMCN_ADD_IMAGES");
             setImages(reinterpret_cast<IImageList*>(param));
             return S_OK;
         default:
