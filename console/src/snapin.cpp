@@ -811,9 +811,10 @@ public:
             refreshViews();
             return S_OK;
         case MMCN_ADD_IMAGES:
-            // MMC отдаёт список картинок: заполняем его — иначе дерево без значков.
-            logLine(L"значки: MMCN_ADD_IMAGES");
-            setImages(reinterpret_cast<IImageList*>(param));
+            // MMC отдаёт список картинок в arg (не в param): заполняем — иначе
+            // дерево остаётся со значками папок по умолчанию.
+            logLine(L"значки: MMCN_ADD_IMAGES (дерево)");
+            setImages(reinterpret_cast<IImageList*>(arg));
             return S_OK;
         default:
             return S_FALSE;
@@ -1035,8 +1036,13 @@ public:
         return S_OK;
     }
 
-    STDMETHODIMP Notify(LPDATAOBJECT obj, MMC_NOTIFY_TYPE event, LPARAM, LPARAM) override {
+    STDMETHODIMP Notify(LPDATAOBJECT obj, MMC_NOTIFY_TYPE event, LPARAM arg, LPARAM) override {
         switch (event) {
+        case MMCN_ADD_IMAGES:
+            // Именно компонент MMC просит картинки для списка — и именно в arg.
+            logLine(L"значки: MMCN_ADD_IMAGES (список)");
+            setImages(reinterpret_cast<IImageList*>(arg));
+            return S_OK;
         case MMCN_SHOW:
         case MMCN_SELECT:
         case MMCN_REFRESH: {
