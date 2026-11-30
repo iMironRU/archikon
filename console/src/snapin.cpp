@@ -620,7 +620,6 @@ public:
             *ppv = static_cast<IComponent*>(this);
         } else if (riid == __uuidof(IExtendContextMenu)) {
             *ppv = static_cast<IExtendContextMenu*>(this);
-            logLine(L"Component: спросили IExtendContextMenu");
         } else {
             *ppv = nullptr;
             return E_NOINTERFACE;
@@ -704,21 +703,8 @@ public:
 
     STDMETHODIMP AddMenuItems(LPDATAOBJECT obj, LPCONTEXTMENUCALLBACK menu, long* allowed) override {
         CookieData d{};
-        {
-            wchar_t line[160];
-            swprintf_s(line, L"Component::AddMenuItems allowed=0x%X узел=%d", allowed ? *allowed : 0,
-                       static_cast<int>(cookie_));
-            logLine(line);
-        }
         if (!menu || !allowed || !(*allowed & CCM_INSERTIONALLOWED_VIEW)) return S_OK;
-        const bool ours = cookieOf(obj, d);
-        {
-            wchar_t line[192];
-            swprintf_s(line, L"Component::AddMenuItems наш_объект=%d тип=%d cookie=%lld", ours ? 1 : 0,
-                       static_cast<int>(d.type), static_cast<long long>(d.cookie));
-            logLine(line);
-        }
-        if (!ours || d.type != CCT_RESULT) return S_OK;
+        if (!cookieOf(obj, d) || d.type != CCT_RESULT) return S_OK;
         // Снять копию можно только у базы — в остальных разделах строки не базы.
         if (cookie_ != kCookieBases) return S_OK;
         if (d.cookie < 0 || static_cast<size_t>(d.cookie) >= table_.cells.size()) return S_OK;
