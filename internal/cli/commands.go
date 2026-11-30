@@ -32,6 +32,10 @@ type Source struct {
 	Configuration *struct {
 		Name    string `json:"name"`
 		Version string `json:"version"`
+		// UpdateIncomplete — в базе незавершённое обновление конфигурации:
+		// восстанавливать такую копию значит вернуть базу в промежуточное
+		// состояние. Приходит только когда признак есть.
+		UpdateIncomplete bool `json:"update_incomplete"`
 	} `json:"configuration"`
 }
 
@@ -363,6 +367,9 @@ func cmdSources(client *Client, out, errOut io.Writer, asJSON, all bool) int {
 			cfg = s.Configuration.Name
 			if s.Configuration.Version != "" {
 				cfg += " " + s.Configuration.Version
+			}
+			if s.Configuration.UpdateIncomplete {
+				cfg += " (обновление не завершено)"
 			}
 		}
 		size := "—"
