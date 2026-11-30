@@ -223,20 +223,18 @@ void testMenus(IComponentData* data) {
     Check(has_refresh && has_panel, "меню корня: «Обновить» и «Открыть панель в браузере»");
 
     bool has_ack = false;
+    bool has_csv = false;
     if (IDataObject* alerts = nullptr; SUCCEEDED(data->QueryDataObject(4, CCT_SCOPE, &alerts)) && alerts) {
         FakeMenu sink;
         long allowed = CCM_INSERTIONALLOWED_TOP;
         menu->AddMenuItems(alerts, &sink, &allowed);
         for (const auto& name : sink.names) {
             if (name.rfind(L"Подтвердить все", 0) == 0) has_ack = true;
+            if (name.rfind(L"Экспортировать в CSV", 0) == 0) has_csv = true;
         }
         alerts->Release();
     }
     Check(has_ack, "меню «Алерты»: «Подтвердить все алерты…»");
-    bool has_csv = false;
-    for (const auto& name : sink.names) {
-        if (name.rfind(L"Экспортировать в CSV", 0) == 0) has_csv = true;
-    }
     Check(has_csv, "меню раздела: «Экспортировать в CSV…»");
 
     menu->Release();
