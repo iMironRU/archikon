@@ -580,19 +580,29 @@ function Register-ControlPanel {
 }
 
 function Register-Tray {
-  # Трей «Архикон» — значок состояния рядом с часами (issue #39). Ставим ярлык в
-  # автозапуск пользователя, который ставит продукт: значок нужен в его сеансе.
+  # Трей «Архикон» — значок состояния рядом с часами (issue #39).
+  #
+  # Автозапуск — общий ключ HKLM\…\Run, а не ярлык в папке «Автозагрузка»:
+  # папка принадлежит тому, кто ставил (при тихой установке это служебная
+  # учётка), и обычный пользователь значка не получал вовсе — после
+  # перезагрузки трей не появлялся, и это выглядело как «Архикон не работает».
   $tray = Join-Path $InstallDir "archikon-tray.exe"
   if (-not (Test-Path $tray)) { return }
 
-  $startup = [Environment]::GetFolderPath("Startup")
-  $link = Join-Path $startup "Архикон — значок состояния.lnk"
-  $shell = New-Object -ComObject WScript.Shell
-  $shortcut = $shell.CreateShortcut($link)
-  $shortcut.TargetPath = $tray
-  $shortcut.Description = "Архикон: состояние копий в области уведомлений"
-  $shortcut.Save()
-  Ok "Трей «Архикон» — в автозапуске"
+  $run = "HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Run"
+  try {
+    New-ItemProperty -Path $run -Name "ArchikonTray" -Value "`"$tray`"" -PropertyType String -Force | Out-Null
+    Ok "Трей «Архикон» — в автозапуске (для всех пользователей)"
+  } catch {
+    Warn "Автозапуск трея не записан: $($_.Exception.Message)"
+  }
+
+  # Ярлыки прежних версий убираем: иначе после входа поднимаются два трея.
+  foreach ($dir in @([Environment]::GetFolderPath("Startup"),
+                     (Join-Path $env:ProgramData "Microsoft\Windows\Start Menu\Programs\StartUp"))) {
+    $legacy = Join-Path $dir "Архикон — значок состояния.lnk"
+    if (Test-Path $legacy) { Remove-Item $legacy -Force -ErrorAction SilentlyContinue }
+  }
 
   # Запускаем сразу, чтобы значок был виден без перезагрузки.
   if (-not (Get-Process archikon-tray -ErrorAction SilentlyContinue)) {
@@ -600,12 +610,10 @@ function Register-Tray {
     # Ждём дольше, чем трей пытается добавить значок (10 попыток по 0,5 с): в
     # сеансе без панели задач он выйдет, и обещать «запущен» нельзя.
     Start-Sleep -Seconds 7
-    # В сеансе без панели задач (тихая установка по SSH) трей сразу выйдет — это
-    # нормально: ярлык в автозапуске поднимет его при входе пользователя.
     if (Get-Process archikon-tray -ErrorAction SilentlyContinue) {
       Ok "Трей запущен: значок в области уведомлений"
     } else {
-      Warn "Трей запустится при следующем входе: ярлык в автозапуске уже на месте"
+      Warn "Трей запустится при входе пользователя: автозапуск в реестре уже на месте"
     }
   }
 }
@@ -847,6 +855,7 @@ function Uninstall-Archikon {
   }
   $menuDir = Join-Path ([Environment]::GetFolderPath("CommonPrograms")) "Архикон"
   if (Test-Path $menuDir) { Remove-Item $menuDir -Recurse -Force -ErrorAction SilentlyContinue }
+  Remove-ItemProperty -Path "HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Run" -Name "ArchikonTray" -ErrorAction SilentlyContinue
   $cpl = "{6F1C7A3E-2B4D-4E8A-9C51-8A2F4B0D7E31}"
   Remove-Item "HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Explorer\ControlPanel\NameSpace\$cpl" -Recurse -Force -ErrorAction SilentlyContinue
   Remove-Item "HKLM:\SOFTWARE\Classes\CLSID\$cpl" -Recurse -Force -ErrorAction SilentlyContinue

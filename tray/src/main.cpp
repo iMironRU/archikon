@@ -24,6 +24,7 @@ enum Command : UINT {
     kCmdOpenPanel = 1,
     kCmdOpenConsole,
     kCmdRefresh,
+    kCmdUpdateProduct,
     kCmdAckAll,
     kCmdAutostart,
     kCmdExit,
@@ -52,8 +53,14 @@ std::wstring g_summaryLine = L"Архикон";
 // Трей не должен падать молча: причина отказа видна в %ProgramData%\Archikon\tray.log.
 
 void logLine(const std::wstring& text) {
+    // Журнал держим в профиле пользователя: %ProgramData%\Archikon создан
+    // установщиком под администратором, и обычный пользователь не может туда
+    // писать — тогда о запуске трея не остаётся ни строки, и разбирать нечего.
     wchar_t dir[MAX_PATH] = {};
-    if (GetEnvironmentVariableW(L"ProgramData", dir, MAX_PATH) == 0) return;
+    if (GetEnvironmentVariableW(L"LOCALAPPDATA", dir, MAX_PATH) == 0 &&
+        GetEnvironmentVariableW(L"ProgramData", dir, MAX_PATH) == 0) {
+        return;
+    }
     const std::wstring folder = std::wstring(dir) + L"\\Archikon";
     CreateDirectoryW(folder.c_str(), nullptr);
     const std::wstring path = folder + L"\\tray.log";
@@ -176,7 +183,22 @@ void refreshState() {
 
 // ── Автозапуск ────────────────────────────────────────────────────────────
 
-bool autostartEnabled() {
+// Автозапуск смотрим в двух местах: установщик пишет общий ключ (HKLM), а
+// переключатель в меню — там, куда пускают права.
+bool runValuePresent(HKEY root) {
+    HKEY key = nullptr;
+    if (RegOpenKeyExW(root, kRunKey, 0, KEY_READ, &key) != ERROR_SUCCESS) return false;
+    wchar_t buf[MAX_PATH * 2] = {};
+    DWORD size = sizeof(buf);
+    const bool present = RegQueryValueExW(key, kRunValue, nullptr, nullptr, reinterpret_cast<LPBYTE>(buf), &size) ==
+                         ERROR_SUCCESS;
+    RegCloseKey(key);
+    return present;
+}
+
+bool autostartEnabled() { return runValuePresent(HKEY_LOCAL_MACHINE) || runValuePresent(HKEY_CURRENT_USER); }
+
+bool autostartLegacy() {
     HKEY key = nullptr;
     if (RegOpenKeyExW(HKEY_CURRENT_USER, kRunKey, 0, KEY_READ, &key) != ERROR_SUCCESS) return false;
     wchar_t buf[MAX_PATH * 2] = {};
@@ -187,10 +209,14 @@ bool autostartEnabled() {
     return present;
 }
 
-void setAutostart(bool enabled) {
+bool setAutostart(bool enabled) {
+    // Общий ключ требует прав администратора; без них — ключ пользователя, и это
+    // честно: значок будет только у него.
+    HKEY root = HKEY_LOCAL_MACHINE;
     HKEY key = nullptr;
-    if (RegCreateKeyExW(HKEY_CURRENT_USER, kRunKey, 0, nullptr, 0, KEY_WRITE, nullptr, &key, nullptr) != ERROR_SUCCESS) {
-        return;
+    if (RegCreateKeyExW(root, kRunKey, 0, nullptr, 0, KEY_WRITE, nullptr, &key, nullptr) != ERROR_SUCCESS) {
+        root = HKEY_CURRENT_USER;
+        if (RegCreateKeyExW(root, kRunKey, 0, nullptr, 0, KEY_WRITE, nullptr, &key, nullptr) != ERROR_SUCCESS) return false;
     }
     if (enabled) {
         wchar_t path[MAX_PATH] = {};
@@ -202,6 +228,7 @@ void setAutostart(bool enabled) {
         RegDeleteValueW(key, kRunValue);
     }
     RegCloseKey(key);
+    return true;
 }
 
 // ── Меню ──────────────────────────────────────────────────────────────────
@@ -212,7 +239,8 @@ void showMenu() {
     AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
     AppendMenuW(menu, MF_STRING, kCmdOpenPanel, L"Открыть панель");
     AppendMenuW(menu, MF_STRING, kCmdOpenConsole, L"Консоль MMC");
-    AppendMenuW(menu, MF_STRING, kCmdRefresh, L"Обновить");
+    AppendMenuW(menu, MF_STRING, kCmdRefresh, L"Обновить состояние");
+    AppendMenuW(menu, MF_STRING, kCmdUpdateProduct, L"Обновить Архикон…");
     AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
     AppendMenuW(menu, MF_STRING, kCmdAutostart, autostartEnabled() ? L"Не запускать при входе" : L"Запускать при входе");
     AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
@@ -241,9 +269,26 @@ void showMenu() {
     case kCmdRefresh:
         refreshState();
         break;
-    case kCmdAutostart:
-        setAutostart(!autostartEnabled());
+    case kCmdUpdateProduct: {
+        // Обновление программы — то, что оператор ждёт от слова «обновить»:
+        // раньше пункт лишь перечитывал состояние, и это выглядело поломкой.
+        wchar_t path[MAX_PATH] = {};
+        GetModuleFileNameW(nullptr, path, MAX_PATH);
+        std::wstring dir(path);
+        const size_t cut = dir.find_last_of(L"\\");
+        if (cut != std::wstring::npos) dir = dir.substr(0, cut);
+        const std::wstring cmd = L"/k \"" + dir + L"\\update.cmd\"";
+        ShellExecuteW(nullptr, L"open", L"cmd.exe", cmd.c_str(), nullptr, SW_SHOWNORMAL);
         break;
+    }
+    case kCmdAutostart: {
+        // Общий ключ пишется только с правами администратора: без них «выключить»
+        // молча не срабатывало и значок продолжал появляться.
+        if (!setAutostart(!autostartEnabled())) {
+            balloon(L"Архикон", L"Не хватает прав: автозапуск меняется администратором.", NIIF_WARNING);
+        }
+        break;
+    }
     case kCmdExit:
         Shell_NotifyIconW(NIM_DELETE, &g_icon);
         DestroyWindow(g_window);
@@ -330,7 +375,14 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, LPWSTR, int) {
 
     refreshState();
     SetTimer(g_window, kTimerPoll, kPollSeconds * 1000, nullptr);
-    logLine(L"трей запущен");
+    {
+        wchar_t line[128];
+        DWORD session = 0;
+        ProcessIdToSessionId(GetCurrentProcessId(), &session);
+        swprintf_s(line, L"трей запущен, сеанс %lu, автозапуск %s", session,
+                   autostartEnabled() ? L"включён" : L"выключен");
+        logLine(line);
+    }
 
     MSG message{};
     while (GetMessageW(&message, nullptr, 0, 0) > 0) {
